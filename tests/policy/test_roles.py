@@ -1276,6 +1276,30 @@ def test_router_play_passes_its_checks(tmp_path):
     assert "validate | Check the role's inputs" in out, out[-3000:]
 
 
+@pytest.mark.parametrize(
+    ("local_yml", "records"),
+    [
+        pytest.param(
+            None,
+            [
+                {
+                    "hostname": "*",
+                    "domain": "homeserver.internal",
+                    "address": "192.0.2.40",
+                    "description": "the apps' domain, to Traefik",
+                }
+            ],
+            id="cluster",
+        ),
+        pytest.param(example_without_kubernetes(), [], id="no-cluster"),
+    ],
+)
+def test_the_routers_dns_records_follow_the_cluster(tmp_path, local_yml, records):
+    """With a cluster, the router answers every name under the apps' domain with Traefik's address
+    (group_vars/router/dns.yml); without one, it keeps no record of its own, which deletes one a cluster left."""
+    assert resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dns_records") == records
+
+
 def test_router_play_ends_without_an_address(tmp_path):
     rc, out = argspec_pass(example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML), "router.yml")
     assert rc == 0, out[-3000:]

@@ -153,8 +153,10 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # 0600 (k8s/README-secrets.md). A test host's copy names its own key, never the
 # home cluster's (scripts/runbooks/talos.md).
 # sops_age_key_file: ~/.config/sops/age/homeserver.agekey
-# The apps answer at <app>.<domain>; point a wildcard DNS record for
-# *.<domain> at kubernetes_lb_traefik_ip.
+# The apps answer at <app>.<domain>, through a wildcard DNS record for
+# *.<domain> at kubernetes_lb_traefik_ip, which just deploy router keeps on
+# an OPNsense router; another router needs it by hand. Not the router's own
+# domain.
 # kubernetes_domain: homeserver.internal
 # The clients Traefik serves: one IPv4 range, your LAN's or, with VLANs, your
 # own devices'. Leave it unset on a new cluster: Traefik then answers everyone

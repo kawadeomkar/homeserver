@@ -187,6 +187,7 @@ RECIPES = (
                     Step("settings", plays=(f"router.yml:{REFUSE_ROUTER}",), files=("opnsense/tasks/validate.yml",)),
                     Step("restore", files=("opnsense/tasks/restore.yml",)),
                     Step("connect", files=("opnsense/tasks/connect.yml",)),
+                    Step("DNS", files=("opnsense/tasks/dns.yml",)),
                     Step("backup", files=("opnsense/tasks/backup.yml",)),
                 ),
             ),

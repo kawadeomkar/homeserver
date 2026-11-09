@@ -2,10 +2,11 @@
 
 `just deploy router` reaches the router through its HTTPS API from this machine (`roles/opnsense`). It checks the
 router is the one the certificate pin names, accepts the key pair and runs a release the role supports, and reports
-that release and its plugins. Then it backs the router's configuration up whenever it changed, and on request
-restores a backup, onto the router or onto a fresh install: the configuration file is the source of truth for
-rebuilding the router. This runbook covers what only the router's web UI or console can do (the role's user and its
-key pair, the certificate pin, updating the router), and the backups and restores.
+that release and its plugins. With a cluster it keeps the apps' wildcard DNS record in the router's Unbound. Then it
+backs the router's configuration up whenever it changed, and on request restores a backup, onto the router or onto a
+fresh install: the configuration file is the source of truth for rebuilding the router. This runbook covers what only
+the router's web UI or console can do (the role's user and its key pair, the certificate pin, updating the router),
+the DNS record, and the backups and restores.
 
 Values are named by their variable in `group_vars/all/local.yml`; examples use RFC 5737 placeholders, `192.0.2.1` for
 the router (`opnsense_address`).
@@ -23,8 +24,13 @@ In the web UI, open System → Access → Users and add a user of its own for th
     role checks. OPNsense has no narrower one: the same privilege can also update and reboot the router.
   - "Diagnostics: Configuration History" (`page-diagnostics-configurationhistory`), which covers
     `api/core/backup/*`: the history the backups read and download. It can also revert to and delete history entries.
+  - "Services: Unbound" (`page-services-unbound`), which covers `api/unbound/*`: the DNS record (section 7). The
+    narrower "Services: Unbound DNS: Edit Host and Domain Override" covers the record but not applying it, which only
+    this one does; it covers the rest of Unbound's settings too.
 
-  So treat the key pair as an administrator's credential. Later stages of the role add the privileges they need here.
+  Not "Deny config write" (`user-config-readonly`): since 26.7 it refuses every save through the API, the DNS record's
+  too, with "denied for write access (user-config-readonly set)". So treat the key pair as an administrator's
+  credential. Later stages of the role add the privileges they need here.
 
 Save, then under the user's "API keys" add a key. The browser downloads a file holding `key=` and `secret=` lines,
 once. Put both in the vault, `just vault` (or `just init`), as `vault_opnsense_api_key` and
@@ -147,3 +153,25 @@ router` again.
 Restore, ticking "Decrypt" with the backups' password; or the installer's "Import configuration" from a USB stick
 holding `conf/config.xml`, the backup, with `conf/config.secret`, its password (`opnsense-importer(8)`), both wiped
 afterwards.
+
+## 7. The apps' DNS record
+
+With a cluster (`kubernetes_node_addresses` and `kubernetes_lb_traefik_ip` in `local.yml`), every `just deploy router`
+keeps one host override in the router's Unbound: `*` under the apps' domain (`kubernetes_domain`, `homeserver.internal`
+by default), to Traefik's address. Every name under the domain answers with it, the domain itself too, where Homepage
+is. It shows in Services → Unbound DNS → Overrides, its description starting `homeserver:`, which marks it as the
+role's: the role adds, corrects and deletes only overrides so marked, and never touches the others.
+
+- **A change restarts Unbound:** OPNsense applies overrides by stopping Unbound and starting it again, a few seconds
+  without DNS on the LAN. A run that changes nothing restarts nothing.
+- **Refused before anything is written:** a wildcard for the router's own domain (System → Settings → General) or a
+  DHCP domain, which would declare the zone twice and stop Unbound, and an override of the router's own inside the
+  apps' domain, which the wildcard would hide.
+- **Put back if Unbound does not start:** the role restores the overrides as they were, applies them again and fails,
+  saying whether Unbound started then. If it did not, the LAN has no DNS until it does: check the overrides and
+  Unbound's log in the web UI.
+- **Without a cluster** the role keeps no record, and deletes one a cluster left; a setup without the router in
+  `local.yml` needs the record made by hand.
+
+`just check router` says what it would add, correct or delete. Home Assistant keeps the name its DHCP reservation gives
+it in the router's own domain, never under the wildcard (`scripts/runbooks/haos.md`).

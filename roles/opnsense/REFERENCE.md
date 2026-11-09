@@ -219,6 +219,31 @@ Description: Configure the OPNsense router through its API - its configuration b
   
   
 
+  - **opnsense_dns_records**
+    - **Required**: False
+    - **Type**: list
+    - **Default**: none
+    - **Description**: 
+   - The router's DNS records this role keeps among Unbound's host overrides, marked as its own by opnsense_owner.
+   - A hostname of "*" is every name under the domain, the domain included.
+   - Unset (null), the role leaves Unbound alone; an empty list deletes its own records.
+  
+  
+  
+  
+    
+  
+
+  - **opnsense_owner**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: homeserver
+  
+    - **Description**: What marks the router's objects as this role's own, at the start of their description.
+  
+  
+  
+
 
 
 </details>
@@ -253,6 +278,8 @@ Description: Configure the OPNsense router through its API - its configuration b
 | [opnsense_bootstrap_cert_sha256](defaults/main.yml#L46)   | str |  |    
 | [opnsense_restore_wait](defaults/main.yml#L48)   | int | `900` |    
 | [opnsense_restore_poll](defaults/main.yml#L49)   | int | `15` |    
+| [opnsense_dns_records](defaults/main.yml#L54)   | NoneType | `None` |    
+| [opnsense_owner](defaults/main.yml#L57)   | str | `homeserver` |    
 
 
 
@@ -277,6 +304,13 @@ Description: Configure the OPNsense router through its API - its configuration b
 | connect ¦ Check the router runs a release the role supports | ansible.builtin.assert | False |
 | connect ¦ Report the router's state | ansible.builtin.debug | False |
 
+#### File: tasks/dns.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| dns ¦ Keep the router's DNS records | opnsense_unbound_hosts | False |
+| dns ¦ Say what the DNS records are | ansible.builtin.debug | False |
+
 #### File: tasks/main.yml
 
 | Name | Module | Has Conditions | Tags |
@@ -285,6 +319,7 @@ Description: Configure the OPNsense router through its API - its configuration b
 | Configure the router through its API | block | False |  |
 | Restore a backup, when asked | ansible.builtin.import_tasks | True |  |
 | Connect and report the router's state | ansible.builtin.import_tasks | False |  |
+| Keep the router's DNS records | ansible.builtin.import_tasks | True |  |
 | Back up the router's configuration | ansible.builtin.import_tasks | True |  |
 
 #### File: tasks/restore.yml
@@ -363,6 +398,26 @@ classDef rescue stroke:#665352,stroke-width:2px;
 ```
 
 
+### Graph for dns.yml
+
+```mermaid
+flowchart TD
+Start
+classDef block stroke:#3498db,stroke-width:2px;
+classDef task stroke:#4b76bb,stroke-width:2px;
+classDef includeTasks stroke:#16a085,stroke-width:2px;
+classDef importTasks stroke:#34495e,stroke-width:2px;
+classDef includeRole stroke:#2980b9,stroke-width:2px;
+classDef importRole stroke:#699ba7,stroke-width:2px;
+classDef includeVars stroke:#8e44ad,stroke-width:2px;
+classDef rescue stroke:#665352,stroke-width:2px;
+
+  Start-->|Task| dns___Keep_the_router_s_DNS_records0[dns   keep the router s dns records]:::task
+  dns___Keep_the_router_s_DNS_records0-->|Task| dns___Say_what_the_DNS_records_are1[dns   say what the dns records are]:::task
+  dns___Say_what_the_DNS_records_are1-->End
+```
+
+
 ### Graph for main.yml
 
 ```mermaid
@@ -381,9 +436,10 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Check_the_role_s_inputs_validate_yml_0-->|Block Start| Configure_the_router_through_its_API1_block_start_0[[configure the router through its api]]:::block
   Configure_the_router_through_its_API1_block_start_0-->|Import task| Restore_a_backup__when_asked_restore_yml_0[/restore a backup  when asked<br>When: **opnsense restore   length   0**<br>import_task: restore yml/]:::importTasks
   Restore_a_backup__when_asked_restore_yml_0-->|Import task| Connect_and_report_the_router_s_state_connect_yml_1[/connect and report the router s state<br>import_task: connect yml/]:::importTasks
-  Connect_and_report_the_router_s_state_connect_yml_1-->|Import task| Back_up_the_router_s_configuration_backup_yml_2[/back up the router s configuration<br>When: **opnsense backup dir   length   0**<br>import_task: backup yml/]:::importTasks
-  Back_up_the_router_s_configuration_backup_yml_2-.->|End of Block| Configure_the_router_through_its_API1_block_start_0
-  Back_up_the_router_s_configuration_backup_yml_2-->End
+  Connect_and_report_the_router_s_state_connect_yml_1-->|Import task| Keep_the_router_s_DNS_records_dns_yml_2[/keep the router s dns records<br>When: **opnsense dns records is not none**<br>import_task: dns yml/]:::importTasks
+  Keep_the_router_s_DNS_records_dns_yml_2-->|Import task| Back_up_the_router_s_configuration_backup_yml_3[/back up the router s configuration<br>When: **opnsense backup dir   length   0**<br>import_task: backup yml/]:::importTasks
+  Back_up_the_router_s_configuration_backup_yml_3-.->|End of Block| Configure_the_router_through_its_API1_block_start_0
+  Back_up_the_router_s_configuration_backup_yml_3-->End
 ```
 
 

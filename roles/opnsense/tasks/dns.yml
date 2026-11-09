@@ -1,0 +1,22 @@
+---
+# The router's own DNS records among Unbound's host overrides (library/opnsense_unbound_hosts.py): added, corrected,
+# and deleted once no longer wanted, those of the router's other overrides left alone. A change restarts Unbound, a few
+# seconds without DNS on the LAN; one Unbound would refuse is refused before anything is written.
+
+- name: dns | Keep the router's DNS records
+  opnsense_unbound_hosts:  # noqa: args
+    hosts: "{{ opnsense_dns_records }}"
+    owner: "{{ opnsense_owner }}"
+  register: opnsense_dns_state
+
+- name: dns | Say what the DNS records are
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would change' if ansible_check_mode else 'Changed') ~ " the router's DNS records: "
+         ~ ((['added ' ~ (opnsense_dns_state.added | join(', '))] if opnsense_dns_state.added else [])
+            + (['corrected ' ~ (opnsense_dns_state.updated | join(', '))] if opnsense_dns_state.updated else [])
+            + (['deleted ' ~ (opnsense_dns_state.deleted | join(', '))] if opnsense_dns_state.deleted else []))
+           | join('; ')
+         ~ ('.' if ansible_check_mode else '; Unbound restarted with them.')
+         if opnsense_dns_state.changed else
+         "The router's DNS records are as configured: " ~ (opnsense_dns_state.records | join(', ') or 'none') ~ '.' }}

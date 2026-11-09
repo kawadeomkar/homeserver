@@ -9,6 +9,7 @@
     - ../../group_vars/all/router.yml
     - ../../group_vars/router/connection.yml
     - ../../group_vars/router/backup.yml
+    - ../../group_vars/router/dns.yml
   pre_tasks:
     - name: Refuse router settings that make no sense
       ansible.builtin.assert:

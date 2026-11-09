@@ -36,7 +36,16 @@ and 26.7 the series whose API the role was written against. The role never updat
   restore left. A dry run logs in and proves the backup's password, restoring nothing; an interface mismatch stops
   the run for the console.
 
-The modules are `opnsense_info`, `opnsense_backup` and `opnsense_restore`, with one client in
+**DNS records**, with `opnsense_dns_records` (null leaves Unbound alone): `opnsense_unbound_hosts` keeps them among
+Unbound's host overrides (`api/unbound/settings/*_host_override`), marked as the role's by a description starting
+"`opnsense_owner`:", and adds, corrects and deletes only those (`module_utils/opnsense_unbound.py`). A hostname of `*`
+is a wildcard, every name under the domain: one for the router's own domain or a DHCP domain (read from the newest
+configuration revision), or one with another override inside its domain, is refused before anything is written, since
+Unbound would declare the zone twice or hide the override. A change is applied with `api/unbound/service/reconfigure`,
+which restarts Unbound; if it does not start, the overrides are put back and applied again, and the run fails. Its user
+needs "Services: Unbound" and not "Deny config write" (`scripts/runbooks/opnsense.md`, sections 1 and 7).
+
+The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore` and `opnsense_unbound_hosts`, with one client in
 `module_utils/opnsense_api.py` (the API with a key pair, the web UI with a session), shared by the modules later stages
 add, each under a tag of its own, as `roles/truenas`'s stages are. The filter `opnsense_backup_pick` orders the backups
 by their revision's time.
@@ -60,6 +69,8 @@ by their revision's time.
 | `opnsense_bootstrap_host`, `opnsense_bootstrap_port` | `""`, `443` | Where a fresh install answers; empty, the router's own address |
 | `opnsense_bootstrap_cert_sha256` | `""` | The fresh install's certificate, once checked, for one run |
 | `opnsense_restore_wait`, `opnsense_restore_poll` | `900`, `15` | Seconds to wait for the router after a restore, and between questions |
+| `opnsense_dns_records` | `null` | DNS records kept among Unbound's host overrides, each `{hostname, domain, address, description}`; null leaves Unbound alone, `[]` deletes the role's own |
+| `opnsense_owner` | `homeserver` | What marks the router's objects as the role's, at the start of their description |
 
 ## Example
 
@@ -73,6 +84,9 @@ opnsense_api_cert_sha256: "AA:BB:...:99"
 opnsense_backup_dir: ~/.opnsense/homeserver
 opnsense_backup_password: "{{ vault_opnsense_backup_password }}"
 opnsense_gui_password: "{{ vault_opnsense_root_password }}"
+# group_vars/router/dns.yml, with a cluster
+opnsense_dns_records:
+  - {hostname: "*", domain: homeserver.internal, address: 192.0.2.40, description: "the apps' domain, to Traefik"}
 ```
 
 `just deploy router -e opnsense_restore=latest` restores the newest backup.
