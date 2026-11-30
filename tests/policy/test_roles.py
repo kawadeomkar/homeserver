@@ -1742,9 +1742,9 @@ def test_home_assistant_url_is_a_setting_only_when_given(tmp_path):
     which is never tracked."""
     tree = example_tree(tmp_path)
     assert "HAOS_URL" not in resolve_on(tree, "homeserver-k8s", "flux_bootstrap_settings", *CLUSTER_ARGS)
-    given = json.dumps({**CLUSTER_VARS, "haos_url": "http://homeassistant.home.arpa:8123"})
+    given = json.dumps({**CLUSTER_VARS, "haos_url": "http://homeassistant.home.arpa/"})
     settings = resolve_on(tree, "homeserver-k8s", "flux_bootstrap_settings", "-e", given)
-    assert settings["HAOS_URL"] == "http://homeassistant.home.arpa:8123"
+    assert settings["HAOS_URL"] == "http://homeassistant.home.arpa/"
     # Homepage shows its section then, last.
     assert settings["HOMEPAGE_SERVICES"].endswith(" frigate home")
 

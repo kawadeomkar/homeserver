@@ -707,7 +707,7 @@ def test_the_report_of_a_proxmox_only_host_and_its_cluster(tree, tmp_path):
     assert apps["jellyfin"]["version"] == "10.11.11" and apps["grafana"]["version"] == "13.2.3"
     assert apps["jellyfin"]["urls"] == [{"url": "https://jellyfin.homeserver.invalid", "http": None, "error": ""}]
     assert [d["name"] for d in apps["nextcloud"]["databases"]] == ["nextcloud-db"]
-    assert apps["homeassistant"]["urls"][0]["url"] == "http://192.0.2.32:8123"
+    assert apps["homeassistant"]["urls"][0]["url"] == "http://192.0.2.32"
     cluster = report["cluster"]
     assert [n["name"] for n in cluster["nodes"] if n["ready"]] == ["homeserver-cp-1", "homeserver-worker-1"]
     assert cluster["etcd"] == {"state": "Running", "health": "OK"}

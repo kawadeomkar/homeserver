@@ -21,7 +21,8 @@ status_vms: >-
   {%-   set _ = out.append({'vmid': haos_vm_vmid | int, 'name': 'homeassistant',
                             'made_by': 'just deploy homeassistant', 'start': 'just resume --only homeassistant',
                             'guest_agent': true,
-                            'app': {'name': 'homeassistant', 'url': haos_url | default('', true), 'port': 8123}}) -%}
+                            'app': {'name': 'homeassistant', 'url': haos_url | default('', true),
+                                    'port': haos_port | int}}) -%}
   {%- endif -%}
   {%- for vmid in vm_backup_extra_vmids | default([], true) | map('int')
         if vmid not in out | map(attribute='vmid') | list -%}

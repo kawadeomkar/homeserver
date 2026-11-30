@@ -160,7 +160,7 @@ VMS = [
         "made_by": "just deploy homeassistant",
         "start": "just resume --only homeassistant",
         "guest_agent": True,
-        "app": {"name": "homeassistant", "url": "", "port": 8123},
+        "app": {"name": "homeassistant", "url": "", "port": 80},
     },
 ]
 COMMANDS = {
@@ -283,7 +283,7 @@ def test_this_setups_vms_and_every_other():
     assert vms[300]["filesystems"] == [] and vms[300]["os"] == "" and vms[300]["agent"] == ""
     # The nodes are the cluster's, and Home Assistant an app at the address its agent reports, past its bridges.
     assert vms[300]["node"] == "homeserver-cp-1" and "node" not in vms[310]
-    assert vms[310]["app"] == {"name": "homeassistant", "url": "http://192.0.2.32:8123"}
+    assert vms[310]["app"] == {"name": "homeassistant", "url": "http://192.0.2.32"}
     # Every other VM on the host is shown as Proxmox sees it: a template by its name, a running VM with its use, its
     # day's history and its boot disk.
     template, other = found()["others"]
@@ -465,9 +465,13 @@ def test_an_app_vm_with_its_own_url_or_none_yet():
     with_url = [{**VMS[2], "app": {"name": "homeassistant", "url": "http://homeassistant.home.arpa/"}}]
     host = fs.proxmox({"unread": "", "node": "pve", "results": results()}, with_url)
     assert host["vms"][0]["app"]["url"] == "http://homeassistant.home.arpa/"
-    port_80 = [{**VMS[2], "app": {"name": "homeassistant", "url": "", "port": 80}}]
-    host = fs.proxmox({"unread": "", "node": "pve", "results": results()}, port_80)
-    assert host["vms"][0]["app"]["url"] == "http://192.0.2.32"
+    # HTTP's own port 80 is left out of the URL, as a browser writes it; any other is in it.
+    assert fs.proxmox({"unread": "", "node": "pve", "results": results()}, VMS)["vms"][2]["app"]["url"] == (
+        "http://192.0.2.32"
+    )
+    port_8123 = [{**VMS[2], "app": {"name": "homeassistant", "url": "", "port": 8123}}]
+    host = fs.proxmox({"unread": "", "node": "pve", "results": results()}, port_8123)
+    assert host["vms"][0]["app"]["url"] == "http://192.0.2.32:8123"
     host = fs.proxmox({"unread": "", "node": "pve", "results": results(**{"network-310": failed("no agent")})}, VMS)
     assert host["vms"][2]["app"] == {"name": "homeassistant", "url": ""}
 
@@ -1291,7 +1295,7 @@ def test_what_the_probes_ask():
     urls = [t["url"] for t in targets]
     assert urls[:2] == ["https://frigate.homeserver.internal", "http://frigate.homeserver.internal"]
     assert all(t["address"] == TRAEFIK for t in targets if "homeserver.internal" in t["url"])
-    assert urls[-1] == "http://192.0.2.32:8123" and targets[-1]["address"] == ""
+    assert urls[-1] == "http://192.0.2.32" and targets[-1]["address"] == ""
     assert len(urls) == len(set(urls)) == 2 * 6 + 1
     assert fs.probe_targets({"proxmox": prox, "cluster": cluster_found()}, ["vms"]) == []
 
@@ -1367,7 +1371,7 @@ def test_the_apps_rows_with_what_they_answered():
         "version": "18.3",
         "urls": None,
     }
-    assert apps["homeassistant"]["urls"] == [{"url": "http://192.0.2.32:8123", "http": 200, "error": ""}]
+    assert apps["homeassistant"]["urls"] == [{"url": "http://192.0.2.32", "http": 200, "error": ""}]
     assert model["dns"] == {"state": "ok", "address": TRAEFIK, "asked": 6, "missing": [], "wrong": {}}
     assert model["tls"]["certificate"] == "traefik/wildcard" and model["traefik"] == TRAEFIK
 
@@ -3427,7 +3431,7 @@ def test_each_section_depends_only_on_its_sources(types):
 
 
 def test_the_hosts_findings_put_together():
-    one, other = {"url": "https://a.homeserver.internal"}, {"url": "http://192.0.2.32:8123"}
+    one, other = {"url": "https://a.homeserver.internal"}, {"url": "http://192.0.2.32"}
     merged = fs.merge(
         [{"cluster": {"apps": []}, "probes": [one]}, {}, None, {"proxmox": {"vms": []}, "probes": [other]}]
     )

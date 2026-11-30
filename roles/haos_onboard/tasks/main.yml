@@ -1,6 +1,6 @@
 ---
 # Gives a new Home Assistant its owner account, from the Proxmox host, which reaches the VM over its own bridge. Until
-# the account exists, whoever first reaches port 8123 can create it, or upload and restore a backup without logging in
+# the account exists, whoever first reaches Home Assistant can create it, or upload and restore a backup without logging in
 # (the onboarding API's backup views refuse only once a step is done); both close once it exists. A dry run asks once
 # and never waits; a real run waits through the first boot, while Home Assistant OS downloads Home Assistant.
 
@@ -70,18 +70,23 @@
       vars:
         _address: "{{ haos_onboard_agent.stdout | default('') | haos_guest_address(haos_onboard_mac) }}"
 
+    # Its URL leaves out HTTP's own port 80, as a browser writes it.
     - name: Use the VM's address
       ansible.builtin.set_fact:
-        haos_onboard_host: >-
+        haos_onboard_host: "{{ _host }}"
+        haos_onboard_base: >-
+          {{ 'http://' ~ _host ~ ('' if haos_onboard_port | int == 80 else ':' ~ haos_onboard_port) }}
+      vars:
+        _host: >-
           {{ haos_onboard_address
              or (haos_onboard_agent.stdout | default('') | haos_guest_address(haos_onboard_mac)) }}
 
     # While Home Assistant OS prepares, its landing page refuses every /api/ request: a 200 with the list of
-    # onboarding steps is Home Assistant itself. A GET follows redirects: Home Assistant OS 18 serves Home Assistant on
-    # port 80, and redirects 8123 there.
+    # onboarding steps is Home Assistant itself. A GET follows redirects: Home Assistant 2026.8 and later serves a new
+    # Home Assistant OS on port 80, and redirects the old 8123 there only while onboarding is open.
     - name: Wait for Home Assistant's onboarding API
       ansible.builtin.uri:
-        url: "http://{{ haos_onboard_host }}:{{ haos_onboard_port }}/api/onboarding"
+        url: "{{ haos_onboard_base }}/api/onboarding"
         method: GET
         return_content: true
         status_code: [200]
@@ -101,7 +106,7 @@
         haos_onboard_open: "{{ _answered and not (haos_onboard_steps.json | haos_onboarding_user_done) }}"
         haos_onboard_url: >-
           {{ haos_onboard_steps.url | default('') | regex_replace('/api/onboarding$', '')
-             if _answered else 'http://' ~ haos_onboard_host ~ ':' ~ haos_onboard_port }}
+             if _answered else haos_onboard_base }}
       vars:
         _answered: "{{ haos_onboard_steps is not skipped and haos_onboard_steps.status | default(0) == 200 }}"
 

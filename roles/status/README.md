@@ -601,7 +601,7 @@ Without the filter, the sections are shown at the end, and the callback says so 
       vars:
         status_vms:
           - {vmid: 310, name: homeassistant, start: qm start 310, guest_agent: true,
-             app: {name: homeassistant, port: 8123}}
+             app: {name: homeassistant, port: 80}}
         status_budget_storages: [local-lvm]
         # The Proxmox host is read through its API on its own loopback, with a read-only token
         # (scripts/runbooks/proxmox-token.md) and the node's own certificate; without them it is not read.
