@@ -2982,8 +2982,9 @@ def home_assistant():
     /api/onboarding lists the steps, POST /api/onboarding/users creates the owner account while the user step is
     not done, and refuses it once done. `not_ready` counts requests answered 401 first, as Home Assistant OS's
     landing page answers every /api/ request while it prepares. Every request to the port's /api/ is redirected
-    (307) to /ha/api/, as Home Assistant OS 18 redirects port 8123 to Home Assistant on port 80, which its first live
-    run showed."""
+    (307) to /ha/api/, as Home Assistant redirects the old 8123 to port 80 while onboarding is open
+    (homeassistant/components/http/server.py), which its first live run, on 8123, showed: the role follows a redirect
+    wherever it asks."""
     state = {"not_ready": 0, "users": [], "posted": 0}
 
     class Handler(http.server.BaseHTTPRequestHandler):

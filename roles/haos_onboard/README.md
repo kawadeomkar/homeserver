@@ -4,8 +4,8 @@ Gives a new Home Assistant its owner account before anyone else on the network c
 reaches the VM over its own bridge, after the VM is created (`roles/proxmox_vm`). With only its defaults it does
 nothing.
 
-Until a Home Assistant has an owner account, its onboarding API answers without a login: whoever first reaches port
-8123 can create that account, and so own the house, or upload and restore a backup (the path behind
+Until a Home Assistant has an owner account, its onboarding API answers without a login: whoever first reaches it
+can create that account, and so own the house, or upload and restore a backup (the path behind
 CVE-2026-64825). Both close once any onboarding step is done: the onboarding backup views refuse from then on
 (`homeassistant/components/backup/onboarding.py`). The role closes them within moments of Home Assistant answering,
 on its first boot.
@@ -17,9 +17,9 @@ on its first boot.
 - Finds the VM's IPv4 address through the QEMU guest agent (`qm guest cmd <vmid> network-get-interfaces`), on the
   interface with the VM's MAC (Home Assistant OS's Docker bridges never carry it), unless `haos_onboard_address`
   gives it.
-- Waits for Home Assistant to answer `GET /api/onboarding` with its list of steps, following any redirect (Home
-  Assistant OS 18 serves Home Assistant on port 80 and redirects 8123 there, seen on the first live run), and sends
-  the account where it answered, since a POST is never redirected. While Home Assistant OS prepares on its first
+- Waits for Home Assistant to answer `GET /api/onboarding` with its list of steps, following any redirect, and sends
+  the account where it answered, since a POST is never redirected. The port is 80 (below), and the URL leaves it out,
+  as a browser writes it. While Home Assistant OS prepares on its first
   boot, its landing page answers 401 to every `/api/` request (`home-assistant/landingpage`'s `main.go`), so a 200
   with that list is Home Assistant itself; that first boot can take half an hour (`haos_onboard_retries` times
   `haos_onboard_delay`).
@@ -46,7 +46,7 @@ devices away from the VM closes.
 | `haos_onboard_vmid` | `0` | The Home Assistant OS VM's VMID; 0 means none |
 | `haos_onboard_mac` | `""` | Its MAC, which picks its address out of the guest agent's report |
 | `haos_onboard_address` | `""` | Its address, when known: then the agent is not asked |
-| `haos_onboard_port` | `8123` | Home Assistant's port; a redirect from it (Home Assistant OS 18 sends 8123 to 80) is followed, and the account is created where Home Assistant answered |
+| `haos_onboard_port` | `80` | Home Assistant's port (below); a redirect from it is followed, and the account is created where Home Assistant answered |
 | `haos_onboard_name` | `""` | The owner's display name |
 | `haos_onboard_username` | `""` | The owner's username, lower case |
 | `haos_onboard_password` | `""` | The owner's password, at least 12 characters; never printed |
@@ -56,7 +56,23 @@ devices away from the VM closes.
 | `haos_onboard_delay` | `15` | Seconds between those questions |
 
 This repository's `homeassistant.yml` passes them from `group_vars/proxmox/haos.yml` and `group_vars/all/haos.yml`:
-the password is the vault's `vault_haos_owner_password`.
+the password is the vault's `vault_haos_owner_password`, and the port `haos_port`, which `just status` probes too.
+
+## Port 80, never 8123
+
+Home Assistant 2026.8 and later serves a Home Assistant OS install on port 80 (`SUPERVISOR_DEFAULT_PORT` in
+`homeassistant/components/http/const.py`). While onboarding is open it also listens on the old 8123, only to redirect
+there (307), and it closes 8123 for good once onboarding is finished (`http/server.py`, the "legacy redirect"). Home
+Assistant OS 18.3's landing page, which answers while Home Assistant prepares on the first boot, is on port 80 too.
+
+The first live run, on 2026-10-18, went to 8123 and followed that redirect. A role that kept asking 8123 would work
+while onboarding is open, and then wait half an hour on every run once the owner has finished it, until its retries
+ran out: a closed port never answers. So the role asks 80. On 2026-11-30, with the owner's account made and the other
+steps open, the home VM's 8123 answered `307` to port 80 from Core's own server (aiohttp), and port 80 answered
+`GET /api/onboarding` itself.
+
+Home Assistant's HTTP server settings (Settings, System, Network) can move it to another port, where neither this role
+nor `just status` would find it: keep it on 80, or change `haos_port` with it.
 
 ## This repository's Home Assistant
 

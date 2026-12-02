@@ -19,6 +19,7 @@
     proxmox_vm_move_command: "just deploy homeassistant -e proxmox_vm_move_disks=true"
     haos_onboard_vmid: "{{ haos_vm_vmid | int if haos_present else 0 }}"
     haos_onboard_mac: "{{ haos_mac | default('', true) | string | trim }}"
+    haos_onboard_port: "{{ haos_port | int }}"
     haos_onboard_name: "{{ haos_owner.name }}"
     haos_onboard_username: "{{ haos_owner.username }}"
     haos_onboard_password: "{{ haos_owner_password }}"

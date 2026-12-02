@@ -6,7 +6,7 @@ argument_specs:
       - Runs on the Proxmox host. Finds the Home Assistant OS VM's address through the QEMU guest agent, waits for
         Home Assistant itself to answer its onboarding API (the landing page Home Assistant OS shows while it
         prepares refuses it), and, while onboarding is still open, creates the owner account through it.
-      - Until then, whoever first reaches port 8123 could create that account, or upload and restore a backup
+      - Until then, whoever first reaches Home Assistant could create that account, or upload and restore a backup
         without logging in. Both close once the account exists.
       - Never prints the password. Does nothing once the account exists, so it never touches a Home Assistant
         restored from a backup or already set up.
@@ -26,8 +26,8 @@ argument_specs:
         description: Its address, when known; then the guest agent is not asked.
       haos_onboard_port:
         type: int
-        default: 8123
-        description: Home Assistant's port; a redirect from it is followed, and the account is created where Home Assistant answered.
+        default: 80
+        description: Home Assistant's port, 80 since Home Assistant 2026.8; a redirect from it is followed, and the account is created where it answered.
       haos_onboard_name:
         type: str
         default: ""
