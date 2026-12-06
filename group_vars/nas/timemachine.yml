@@ -3,6 +3,8 @@
 # a weekly snapshot task, an SMB-only login, its directory's owner and a Time Machine share, all tm-<name> or <name>, and
 # the SMB service, which roles/truenas's SMB stage starts after checking that no SMB login it does not list exists.
 # Everything here is empty without a Mac, so the stage does nothing but keep the SMB service stopped.
+# TEMPORARY (branch tmp/windows-backup): the SMB settings, users, passwords, permissions, shares and service below
+# also carry the Windows PCs of group_vars/nas/windowsbackup.yml.
 # group_vars/nas/truenas.yml takes the datasets, the snapshot tasks and the announcements in.
 
 # The Macs' datasets sit under one of their own on the redundant pool: a backup's history cannot be re-created.
@@ -56,7 +58,7 @@ truenas_snapshot_tasks_timemachine: >-
 truenas_smb_settings: >-
   {{ {'aapl_extensions': true, 'encryption': 'REQUIRED', 'enable_smb1': false, 'ntlmv1_auth': false,
       'multichannel': false, 'localmaster': false, 'smb_options': '', 'admin_group': none}
-     if timemachine_present else {} }}
+     if timemachine_present or windowsbackup_present else {} }}
 
 # A login per Mac, for SMB alone: no shell, no home. Its uid is pinned, so a reinstalled NAS that imports the pool gives
 # the files back to the same number. A retired Mac's login is closed: out of SMB, locked, its password disabled (TrueNAS
@@ -69,7 +71,7 @@ truenas_users: >-
                             'smb': not retired, 'shell': '/usr/sbin/nologin', 'locked': retired,
                             'password_disabled': retired}) -%}
   {%- endfor -%}
-  {{ out }}
+  {{ out + truenas_users_windowsbackup }}
 # Set when a login is made, and after that only when reset (scripts/runbooks/timemachine.md, rotating the password).
 truenas_user_passwords: >-
   {%- set out = [] -%}
@@ -77,9 +79,9 @@ truenas_user_passwords: >-
   {%-   set _ = out.append({'key': 'tm-' ~ mac.name,
                             'value': vault_timemachine_passwords[mac.name] | default('', true)}) -%}
   {%- endfor -%}
-  {{ out | items2dict }}
+  {{ out | items2dict | combine(truenas_user_passwords_windowsbackup) }}
 # The API key's user is a full administrator, and today an SMB login too: out of SMB before the service starts.
-truenas_api_user_smb: "{{ false if timemachine_present else none }}"
+truenas_api_user_smb: "{{ false if timemachine_present or windowsbackup_present else none }}"
 
 # One owner and 0700 on each Mac's directory, the SMB preset's template ACL stripped: in it, every SMB login could
 # modify any Mac's backup.
@@ -89,7 +91,7 @@ truenas_permissions: >-
   {%-   set _ = out.append({'path': vm_storage_mount_root ~ '/' ~ timemachine_dataset_root ~ '/' ~ mac.name,
                             'user': 'tm-' ~ mac.name, 'group': 'tm-' ~ mac.name, 'mode': '700'}) -%}
   {%- endfor -%}
-  {{ out }}
+  {{ out + truenas_permissions_windowsbackup }}
 
 # A Time Machine share per Mac. auto_snapshot has Samba's tmprotect snapshot the dataset a minute after a completed
 # backup (aapltm-<epoch>), but not within 15 minutes of its last one, and delete its snapshots older than a week when a
@@ -114,10 +116,11 @@ truenas_smb_shares: >-
                                         'timemachine_quota': 0, 'hostsallow': [], 'hostsdeny': [proxmox_address],
                                         'vuid': ('homeserver-timemachine-' ~ mac.name) | to_uuid}}) -%}
   {%- endfor -%}
-  {{ out }}
+  {{ out + truenas_smb_shares_windowsbackup }}
 
 # The SMB service, the SMB stage's alone: started while a Mac backs up, after the stage's check that no SMB login it
 # does not list exists, and stopped otherwise, with no Mac or every Mac retired, which no check stands in the way of.
 # A login made by hand that the check names goes in local.yml's truenas_smb_closed_users, read by the role directly.
 truenas_smb_service: >-
-  {{ {'enabled': true, 'state': 'started'} if timemachine_active else {'enabled': false, 'state': 'stopped'} }}
+  {{ {'enabled': true, 'state': 'started'} if timemachine_active or windowsbackup_active
+     else {'enabled': false, 'state': 'stopped'} }}

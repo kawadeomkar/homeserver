@@ -25,7 +25,7 @@ EXAMPLE = ROOT / "group_vars" / "all" / "local.vault.yml.example"
 NEVER_IN_THE_VAULT = {"vault_talos_secrets"}
 # The keys that hold a mapping, empty as {} rather than "": each Mac's name to its SMB password. Every reader takes
 # either for unset.
-MAPPINGS = {"vault_timemachine_passwords"}
+MAPPINGS = {"vault_timemachine_passwords", "vault_windowsbackup_passwords"}
 
 
 def git(*args: str) -> subprocess.CompletedProcess:

@@ -9,7 +9,8 @@ truenas_network_mode: static
 # serve Windows clients, of which there are none.
 truenas_network_settings: >-
   {{ {'hostname': 'truenas', 'domain': 'local'}
-     | combine({'service_announcement': {'netbios': false, 'mdns': true, 'wsd': false}} if timemachine_present else {}) }}
+     | combine({'service_announcement': {'netbios': false, 'mdns': true, 'wsd': false}}
+             if timemachine_present or windowsbackup_present else {}) }}
 # truenas_static_address, truenas_gateway and truenas_nameservers are set in local.yml.
 
 # --------------------------------------------------------------------- pools ---
@@ -48,7 +49,7 @@ truenas_ntp_server_defaults: {iburst: true, burst: false, prefer: false, minpoll
 # Linux client; the pools' roots carry NFSv4 ACLs from TrueNAS CORE.
 truenas_datasets: >-
   {{ truenas_datasets_vm_classes + truenas_datasets_vm_consumers + truenas_datasets_kubernetes
-     + truenas_datasets_timemachine }}
+     + truenas_datasets_timemachine + truenas_datasets_windowsbackup }}
 truenas_datasets_vm_classes:
   - name: "{{ vm_storage.persistent.dataset | dirname }}"
     properties: {compression: LZ4, atime: "OFF", acltype: POSIX, aclmode: DISCARD}
@@ -123,7 +124,7 @@ truenas_snapshot_tasks: >-
                             common | combine(daily, {'dataset': d.name, 'lifetime_value': 30}),
                             common | combine(weekly, {'dataset': d.name, 'lifetime_value': 12})]) -%}
   {%- endfor -%}
-  {%- set _ = out.extend(truenas_snapshot_tasks_timemachine) -%}
+  {%- set _ = out.extend(truenas_snapshot_tasks_timemachine + truenas_snapshot_tasks_windowsbackup) -%}
   {{ out }}
 
 # ----------------------------------------------------------------------- NFS ---

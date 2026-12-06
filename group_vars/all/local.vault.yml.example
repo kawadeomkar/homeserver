@@ -29,6 +29,14 @@ vault_truenas_mail_password: ""
 # Changing one here is not enough: scripts/runbooks/timemachine.md says how.
 vault_timemachine_passwords: {}
 
+# TEMPORARY (branch tmp/windows-backup). With Windows backups (windows_backups in
+# local.yml): each PC's SMB password, 20 characters at least, long and random
+# (openssl rand -base64 30 | pbcopy, which prints nothing), kept in your
+# password manager. Replace the {} with an indented line per PC:
+#   vault_windowsbackup_passwords:
+#     desktop: <password>
+vault_windowsbackup_passwords: {}
+
 # ------------------------------------------------------------------- Router ---
 # With the router (opnsense_address in local.yml): the API key pair of its user
 # for this project, made under System > Access > Users
