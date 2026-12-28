@@ -196,7 +196,7 @@ just vault new     # what is missing: a random .vault_pass readable by you alone
 just vault         # fill in or change a secret
 ```
 
-A new vault is `local.vault.yml.example` as it is: every key, each empty (`""`, or `{}` for the Macs' passwords) and
+A new vault is `local.vault.yml.example` as it is: every key, each empty (`""`, the Macs' passwords too) and
 explained by the comment above it. An
 empty key counts as unset, so fill in only those your setup uses (`just init` asks for them) and leave the others.
 `just vault` lays a vault made before the template, or from an older one, out the same way before it opens it: every
