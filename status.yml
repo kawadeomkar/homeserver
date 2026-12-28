@@ -107,7 +107,7 @@
     status_now: "{{ status_settings.now }}"
   tasks:
     # A host refused before its reads, or by status_read, left no findings, unlike one that did not answer: no half
-    # report then, and ansible-playbook's own failure tells make the run failed.
+    # report then, and ansible-playbook's own failure tells just status the run failed.
     - name: End without a report after a refusal
       ansible.builtin.meta: end_play
       when: _refused | length > 0

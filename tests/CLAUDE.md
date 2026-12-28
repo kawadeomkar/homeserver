@@ -66,5 +66,7 @@ wrote, for the tests that run one on a pseudo-terminal.
   named exceptions.
 
 `test_claude_md.py` keeps the `CLAUDE.md` files and `.claude/rules/` small, scoped and free of imports, and gives each
-role a rule. The manifests keep theirs where kube-linter cannot check them (`test_k8s.py`, described in its docstring and in
-`k8s/CLAUDE.md`).
+role a rule. `test_commands_in_text.py` holds every `just` command written in tracked text, a message or a comment as
+much as a page, to a recipe the justfile has, and finds no `make` command left; its docstring says what counts as a
+command, and its `PROSE` the words after just that are English. The manifests keep theirs where kube-linter cannot
+check them (`test_k8s.py`, described in its docstring and in `k8s/CLAUDE.md`).
