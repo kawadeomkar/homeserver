@@ -115,8 +115,9 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
   when it says false), an address or a fresh install's address that is not an IPv4 address, a restore, an accept or
   a bootstrap pin asked for without an address (the run would otherwise leave the router alone without a word about
   it), and the section's other settings without an address, which is what a misspelt address looks like.
-- `router.yml`'s first play, on localhost, asserts `router_settings_error` first, so a `router_present` given with
-  `-e` is refused for what it is, and refuses an inventory without the `router` group, which an inventory made before
+- `router.yml`'s first play, on localhost, asserts `switches_error` first, as every playbook does
+  (`group_vars/all/switches.yml`), so a `router_present` given with `-e` is refused for what it is; then it asserts
+  `router_settings_error`, and refuses an inventory without the `router` group, which an inventory made before
   it lacks: the router play would match no host and end without a word. The router play asserts it again, and without
   `opnsense_address` says so and ends the host before the role runs: the router stays configured by hand.
 - `group_vars/router/connection.yml` says how the role reaches the router: the address from `opnsense_address`, the

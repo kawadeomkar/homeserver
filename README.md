@@ -47,6 +47,7 @@ group_vars/all/storage.yml        VM storage layout shared by both plays, and th
 group_vars/all/kubernetes.yml     the Kubernetes cluster's shape, its NAS datasets, and the checks on local.yml's Kubernetes section
 group_vars/all/haos.yml           Home Assistant's switch, size and owner, and the checks on local.yml's Home Assistant section
 group_vars/all/router.yml         the router's switch, and the checks on local.yml's router section
+group_vars/all/switches.yml       the refusal every playbook asserts first: a switch (*_present) given with -e
 group_vars/nas/, group_vars/router/, group_vars/proxmox/  connection and per-machine configuration
 inventory.example        template for inventory (no addresses in it)
 .gitleaks.toml           gitleaks rules for the identifiers this public repo must never hold

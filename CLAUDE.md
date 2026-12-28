@@ -109,13 +109,13 @@ only reads `local.yml`'s settings. A host sees only its own groups' files, so wh
 `group_vars/all/`.
 
 **The switches.** `nas_present` (a NAS address in `local.yml`), `kubernetes_present` (node addresses), `router_present`
-(`opnsense_address`) and `haos_present` (`haos_mac`) are worked out, never set: each guard refuses one given with `-e`,
-which would be a string that counts as true even when it says `false`. A misspelt address would look exactly like no NAS
-or no cluster, so every playbook first asserts the guards it depends on (`nas_section_error` and the `*_settings_error`
-of what it reaches), whose messages are the list of what each refuses. Without a NAS every VM disk is on the installer's
-storage. In both setups the cluster is a control plane, which runs Talos, etcd and the API alone and keeps Talos's
-taint, and a worker that runs the apps; until 2026-10-19 a setup without a NAS had a single schedulable control plane,
-and one shape keeps the two setups from drifting apart.
+(`opnsense_address`), `haos_present` (`haos_mac`) and every other `*_present` are worked out, never set: each playbook's
+first task (`switches_error`) refuses one given with `-e`, a string that counts as true even when it says `false`. A
+misspelt address would look like no NAS or no cluster, so each playbook then asserts the guards it depends on
+(`nas_section_error` and the `*_settings_error` of what it reaches), whose messages are the list of what each refuses.
+Without a NAS every VM disk is on the installer's storage. In both setups the cluster is a control plane, which runs
+Talos, etcd and the API alone and keeps Talos's taint, and a worker that runs the apps; until 2026-10-19 a setup
+without a NAS had a single schedulable control plane, and one shape keeps the two setups from drifting apart.
 
 **Storage.** The NAS's two pools are named by class, `persistent` and `ephemeral`, never by hardware, and storage ids
 say who owns a storage and what it is for, never the backend (`roles/truenas/README.md`,
