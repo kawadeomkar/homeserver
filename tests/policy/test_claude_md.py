@@ -106,8 +106,13 @@ def test_no_rule_imports_a_file():
     assert imports == {}, "Claude Code loads what a rule imports in every session, whatever its paths: say it in words"
 
 
-# The group_vars files every play reads and no role owns: local.yml's and the vault's examples.
-SHARED = {"group_vars/all/local.yml.example", "group_vars/all/local.vault.yml.example"}
+# The group_vars files every play reads and no role owns: local.yml's and the vault's examples, and the switch guard
+# every playbook asserts first.
+SHARED = {
+    "group_vars/all/local.yml.example",
+    "group_vars/all/local.vault.yml.example",
+    "group_vars/all/switches.yml",
+}
 ROLE_TASKS = ("ansible.builtin.import_role", "ansible.builtin.include_role", "import_role", "include_role")
 
 

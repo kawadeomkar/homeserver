@@ -551,6 +551,11 @@ def test_the_macs_are_asked_with_a_nas_and_their_passwords_go_to_the_vault(repo)
     assert "vault_timemachine_passwords/studio" not in console.topics
     assert read_vault(repo)["vault_timemachine_passwords"] == {"studio": studio}
 
+    # The last password cleared: the key is "", as the template leaves every key, never {}.
+    path.write_text(path.read_text().replace("name: studio, retired: true", "name: studio"))
+    init_run(repo, Scripted({"vault_timemachine_passwords/laptop": "-", "vault_timemachine_passwords/studio": "-"}))
+    assert read_vault(repo)["vault_timemachine_passwords"] == ""
+
 
 def test_time_machine_is_not_asked_without_a_nas(repo):
     console = Scripted(first_run_answers())
