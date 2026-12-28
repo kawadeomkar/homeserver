@@ -260,6 +260,22 @@ def fill(value):
         ("git_ref", "my-branch", "refs/heads/my-branch"),
         ("usb", "10C4:EA60, mapping:zigbee", [{"host": "10c4:ea60"}, {"mapping": "zigbee"}]),
         ("fingerprint", "ab" * 32, ":".join(["AB"] * 32)),
+        # The whole line `openssl x509 -noout -fingerprint -sha256` prints, as REBUILD.md has the owner run it: OpenSSL
+        # 3 writes "sha256", macOS's LibreSSL "SHA256".
+        pytest.param(
+            "fingerprint",
+            "sha256 Fingerprint=" + ":".join(["ab"] * 32),
+            ":".join(["AB"] * 32),
+            id="openssl_line",
+            marks=pytest.mark.xfail(strict=True, reason="the F and e of 'Fingerprint' are kept as hex digits"),
+        ),
+        pytest.param(
+            "fingerprint",
+            "SHA256 Fingerprint=" + ":".join(["AB"] * 32),
+            ":".join(["AB"] * 32),
+            id="libressl_line",
+            marks=pytest.mark.xfail(strict=True, reason="the F and e of 'Fingerprint' are kept as hex digits"),
+        ),
         ("api_token_id", " homeserver@pve!homeserver ", "homeserver@pve!homeserver"),
         ("mail_security", "tls", "TLS"),
         ("vmid_list", "320 330", [320, 330]),
