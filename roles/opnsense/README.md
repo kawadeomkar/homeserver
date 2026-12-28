@@ -15,7 +15,8 @@ business; the firmware information lists what the router already knows of, and r
 validation is off and `opnsense_api_cert_sha256` pins its SHA-256. The client opens a connection for each request,
 compares the certificate the server presents, and only then sends the request, with the key pair or, for a restore, a
 password. Another certificate stops the run before anything is sent. With neither a pin nor validation, the input
-checks and the client refuse before connecting. Replacing the router's certificate means updating the pin.
+checks and the client refuse before connecting. Replacing the router's certificate means updating the pin. The
+client speaks TLS 1.2 or later, as Python's default already does, and says so for code scanning.
 
 **An older router is refused, in a dry run too.** 26.7.2 is the first release with FreeBSD-SA-26:52's WireGuard fix,
 and 26.7 the series whose API the role was written against. A development release has no release number to compare,
