@@ -1645,6 +1645,7 @@ async def serve_forever(args):
     if not Path(args.state).exists():
         Path(args.state).write_text(json.dumps(initial_state(args.address), indent=1, sort_keys=True))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
 
     async def handler(ws):
