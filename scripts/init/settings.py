@@ -297,7 +297,9 @@ def _pool_name(text: str) -> str:
 
 
 def _fingerprint(text: str) -> str:
-    hexes = re.sub(r"[^0-9A-Fa-f]", "", text.strip().removeprefix("sha256").removeprefix("SHA256"))
+    # openssl prints "sha256 Fingerprint=AA:…", and the F and e of its label are hex digits: keep what follows the =.
+    text = text.strip().rpartition("=")[2]
+    hexes = re.sub(r"[^0-9A-Fa-f]", "", text.removeprefix("sha256").removeprefix("SHA256"))
     if len(hexes) != 64:
         raise ValueError("a SHA-256 fingerprint is 32 bytes, such as AA:BB:...:99 (64 hex digits)")
     return ":".join(hexes[i : i + 2] for i in range(0, 64, 2)).upper()
