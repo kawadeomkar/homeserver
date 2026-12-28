@@ -426,6 +426,19 @@ def test_an_empty_vault_becomes_the_template(text):
     assert laid == TEMPLATE and added == list(TEMPLATE_KEYS) and not own_keys and not own_comments
 
 
+def test_an_older_templates_empty_mapping_is_laid_out_as_the_templates_empty_string():
+    """Until 2026-12-28 the template left vault_timemachine_passwords as {}: laid out, it is "", as every key the
+    template holds; a mapping that holds passwords is left as it is."""
+    key = 'vault_timemachine_passwords: ""'
+    assert key in TEMPLATE
+    laid, added, own_keys, own_comments = setups.onto_template(
+        TEMPLATE.replace(key, "vault_timemachine_passwords: {}"), TEMPLATE
+    )
+    assert laid == TEMPLATE and not added and not own_keys and not own_comments
+    filled_in = TEMPLATE.replace(key, "vault_timemachine_passwords:\n  laptop: smb-password-of-the-test")
+    assert setups.onto_template(filled_in, TEMPLATE) is None
+
+
 def test_a_comment_line_the_template_no_longer_holds_is_kept_at_the_end():
     """An older template's wording: the person deletes it, once."""
     older = TEMPLATE.replace("# TrueNAS shows it once.", "# TrueNAS shows it only once.")

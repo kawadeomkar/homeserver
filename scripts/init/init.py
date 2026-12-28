@@ -432,7 +432,7 @@ class Init:
                     self.vault.set(s.key, answer, self.order)
                 elif has_value(self.current(s)):
                     # Emptied, as just vault new writes it, so its line stays under its comment.
-                    self.vault.set(s.key, {} if s.kind == "mac_passwords" else "", self.order)
+                    self.vault.set(s.key, "", self.order)
                 return
             if answer is CLEAR:
                 if self.local.unset(s.key):
