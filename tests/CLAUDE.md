@@ -51,8 +51,10 @@ wrote, for the tests that run one on a pseudo-terminal.
 `tests/policy` checks the repo's own rules: the lock matches `pyproject.toml` and hashes every package
 (`test_lock.py`), no vault is tracked, its path is ignored and its example lists every secret the group_vars read
 (`test_vault.py`), the ruleset body requires the workflow's gate job and each lint and test type runs in some CI job
-(`test_github.py`), and `local.yml`'s settings, its example and `just init`'s questions agree
-(`test_make_init_settings.py`). The roles keep their conventions (`test_roles.py`):
+(`test_github.py`), `local.yml`'s settings, its example and `just init`'s questions agree, every setting the group_vars
+read from `local.yml` among them (`test_make_init_settings.py`), and the lists kept by hand beside the tree name what
+they list: each stand-in's `vars_files` the group_vars its roles read, `REBUILD.md` every role `site.yml` runs
+(`test_synced_lists.py`). The roles keep their conventions (`test_roles.py`):
 
 - each role default matches its argument-spec entry;
 - each module's documentation matches its argument spec and documents its check-mode, diff-mode and platform support
@@ -65,6 +67,6 @@ wrote, for the tests that run one on a pseudo-terminal.
 - every option whose name looks like a secret (ansible-test's `no-log-needed` pattern) is `no_log`, bar a short list of
   named exceptions.
 
-`test_claude_md.py` keeps the `CLAUDE.md` files and `.claude/rules/` small, scoped and free of imports, and gives each
-role a rule. The manifests keep theirs where kube-linter cannot check them (`test_k8s.py`, described in its docstring and in
-`k8s/CLAUDE.md`).
+`test_claude_md.py` keeps the `CLAUDE.md` files and `.claude/rules/` small, scoped and free of imports, gives each
+role a rule, and puts each group_vars file, and each playbook of one role, in a rule's paths. The manifests keep
+theirs where kube-linter cannot check them (`test_k8s.py`, described in its docstring and in `k8s/CLAUDE.md`).

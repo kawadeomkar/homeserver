@@ -1116,8 +1116,9 @@ class Init:
         return data.get("kubernetes_node_shape", [])
 
     def checks(self) -> list[str]:
-        """What the playbooks' own settings checks say: validate.yml, run on this machine alone. A check is a message
-        (nas_section_error) or a list of them (the others), empty when it passes."""
+        """What the playbooks' own settings checks say: validate.yml, run on this machine alone, which finds them by
+        name. A check is a message (nas_section_error, router_settings_error) or a list of them (the others), empty
+        when it passes."""
         playbook = Path(sys.executable).parent / "ansible-playbook"
         with tempfile.TemporaryDirectory(prefix="init-") as scratch:
             out = Path(scratch) / "checks.json"
