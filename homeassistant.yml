@@ -24,6 +24,12 @@
     haos_onboard_username: "{{ haos_owner.username }}"
     haos_onboard_password: "{{ haos_owner_password }}"
   pre_tasks:
+    - name: Refuse a switch given on the command line
+      ansible.builtin.assert:
+        that: switches_error | length == 0
+        fail_msg: "{{ switches_error | join(' ') }}"
+        quiet: true
+      tags: [always]
     - name: Refuse NAS settings that come without a NAS address
       ansible.builtin.assert:
         that: nas_section_error | length == 0

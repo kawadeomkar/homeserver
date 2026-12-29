@@ -53,7 +53,9 @@ wrote, for the tests that run one on a pseudo-terminal.
 (`test_vault.py`), the ruleset body requires the workflow's gate job and each lint and test type runs in some CI job
 (`test_github.py`), `local.yml`'s settings, its example and `just init`'s questions agree
 (`test_make_init_settings.py`), and every TLS context the Python makes sets TLS 1.2 as its floor, as code scanning
-wants (`test_tls.py`). The roles keep their conventions (`test_roles.py`):
+wants (`test_tls.py`). Every playbook's first task refuses each switch, any `*_present` that `group_vars/all/` defines,
+given with `-e` (`test_switches.py`, which reads the switches and the playbooks from the tree). The roles keep their
+conventions (`test_roles.py`):
 
 - each role default matches its argument-spec entry;
 - each module's documentation matches its argument spec and documents its check-mode, diff-mode and platform support

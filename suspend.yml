@@ -13,6 +13,12 @@
   hosts: localhost
   gather_facts: false
   tasks:
+    - name: Refuse a switch given on the command line
+      ansible.builtin.assert:
+        that: switches_error | length == 0
+        fail_msg: "{{ switches_error | join(' ') }}"
+        quiet: true
+      tags: [always]
     - name: Refuse a cluster without the kubernetes inventory group
       ansible.builtin.assert:
         that: not kubernetes_present or (groups['kubernetes'] | default([]) | length == 1)
