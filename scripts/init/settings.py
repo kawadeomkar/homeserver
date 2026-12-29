@@ -19,6 +19,7 @@ SECTIONS = {
     "proxmox": "Proxmox host",
     "nas": "TrueNAS NAS",
     "timemachine": "Time Machine backups of the Macs",
+    "windowsbackup": "Windows PCs' backups",
     "router": "OPNsense router",
     "remote": "Remote access through Tailscale",
     "cluster": "Kubernetes cluster",
@@ -31,14 +32,19 @@ SECTIONS = {
 SWITCHES = {
     "nas": ("Is there a TrueNAS NAS, for the VMs' disks, the backups and the apps' data?", "truenas_static_address"),
     "timemachine": ("Should Macs back up to the NAS with Time Machine, over SMB on the LAN?", "timemachine_backups"),
+    "windowsbackup": (
+        "Should Windows PCs back up to the NAS with Veeam Agent, over SMB on the LAN?",
+        "windows_backups",
+    ),
     "router": ("Is the LAN's router OPNsense, for Ansible to configure through its API?", "opnsense_address"),
     "remote": ("Should the Proxmox host join your tailnet through Tailscale, for remote access?", "tailscale_enabled"),
     "cluster": ("Should the Proxmox host run the Kubernetes cluster (Talos and Flux)?", "kubernetes_node_addresses"),
     "homeassistant": ("Should the Proxmox host run Home Assistant OS in a VM of its own?", "haos_mac"),
 }
 
-# A section that means something only with another on, whose switch is asked only then: Time Machine needs the NAS.
-NEEDS = {"timemachine": "nas"}
+# A section that means something only with another on, whose switch is asked only then: the Macs' and the PCs' backups
+# need the NAS.
+NEEDS = {"timemachine": "nas", "windowsbackup": "nas"}
 
 CONTROL_PLANE = "homeserver-cp-1"
 WORKER = "homeserver-worker-1"
@@ -223,8 +229,9 @@ def _count(text: str) -> int:
     return value
 
 
-def _mac_names(text: str) -> list[str]:
-    """timemachine_backups' names: each names a dataset, a login and a share (tm-<name>)."""
+def _machine_names(text: str) -> list[str]:
+    """timemachine_backups' or windows_backups' names: each names a dataset, a login and a share (tm-<name> for a Mac,
+    wb-<name> for a PC)."""
     names = _split(text.lower())
     if not names:
         raise ValueError("give at least one name, separated by commas")
@@ -399,7 +406,7 @@ PARSERS = {
     "secret": _secret,
     "owner_password": _owner_password,
     "positive_int": _count,
-    "mac_names": _mac_names,
+    "machine_names": _machine_names,
     "quota_gib": _quota_gib,
     "uid": _uid,
     "smb_password": _smb_password,
@@ -408,11 +415,40 @@ PARSERS = {
 }
 
 # Composite kinds, asked part by part: node_map (each node's value, of fields' kind), node_sizes, haos_size,
-# pool_disks, macs (the Macs' names, then each one's quota and uid), mac_passwords (each Mac's, in the vault), and bool.
-COMPOSITE = {"node_map_ipv4", "node_map_mac", "node_sizes", "haos_size", "pool_disks", "macs", "mac_passwords", "bool"}
-# What just init offers a new Mac: a quota of 2048 GiB (give the Mac a limit of about half), and uids from 3101 up.
-MAC_QUOTA_GIB = 2048
-MAC_FIRST_UID = 3101
+# pool_disks, macs and pcs (the machines' names, then each one's quota and uid), mac_passwords and pc_passwords (each
+# machine's, in the vault), and bool.
+COMPOSITE = {
+    "node_map_ipv4",
+    "node_map_mac",
+    "node_sizes",
+    "haos_size",
+    "pool_disks",
+    "macs",
+    "pcs",
+    "mac_passwords",
+    "pc_passwords",
+    "bool",
+}
+
+
+@dataclass(frozen=True)
+class Machines:
+    """What differs between the Macs and the PCs that back up to the NAS, for just init's questions."""
+
+    key: str  # the setting that lists them
+    names: str  # what the question for their names calls them
+    quota_gib: int  # the quota offered a new one
+    first_uid: int  # the first uid offered a new one
+
+
+# Keyed by the kind of the setting that lists them. A Mac is offered 2048 GiB (give the Mac a limit of about half) and
+# uids from 3101 up, a PC 1024 GiB and uids from 3201 up.
+MACHINES = {
+    "macs": Machines("timemachine_backups", "the Macs' names", 2048, 3101),
+    "pcs": Machines("windows_backups", "the PCs' names", 1024, 3201),
+}
+# Each password kind's machines.
+PASSWORDS = {"mac_passwords": "macs", "pc_passwords": "pcs"}
 
 NODE_SIZE_FIELDS = {
     CONTROL_PLANE: ("cores", "memory_mib", "system_disk_gib"),
@@ -600,14 +636,40 @@ SETTINGS: tuple[Setting, ...] = (
         "which never leaves the Mac. Changing one here is not enough: scripts/runbooks/timemachine.md says how to send "
         "a new one.",
     ),
+    # ----------------------------------------------------------------------------------------- Windows backups ---
+    S(
+        "windows_backups",
+        "windowsbackup",
+        "pcs",
+        "The PCs that back up to the NAS: each one's name, its dataset's quota in GiB and its login's uid",
+        need="required",
+        help="Each gets a dataset named <name>, and an SMB share and a login named wb-<name>; its backup job is made "
+        "on the PC with Veeam Agent (scripts/runbooks/windowsbackup.md). The quota counts the snapshots. The uid is "
+        "the login's, never a Mac's, which a rebuilt NAS gives it again. A PC retired by hand (retired: true) keeps "
+        "its entry.",
+    ),
+    S(
+        "vault_windowsbackup_passwords",
+        "windowsbackup",
+        "pc_passwords",
+        "Each PC's SMB password, 20 characters or more",
+        need="required",
+        secret=True,
+        after="windows_backups",
+        help="Long and random (openssl rand -base64 30 | pbcopy, which prints nothing, or your password manager's "
+        "generator), kept in your password manager and Veeam's job on the PC. Not the backup's own encryption "
+        "password, which never leaves the PC. Changing one here is not enough: scripts/runbooks/windowsbackup.md says "
+        "how to give the job the new one.",
+    ),
+    # A NAS setting, asked by --full alone, written after the Macs' and the PCs' as local.yml.example has it.
     S(
         "truenas_smb_closed_users",
-        "timemachine",
+        "nas",
         "usernames",
         "Logins on the NAS to take out of SMB, such as one made by hand that the deploy names",
-        after="timemachine_backups",
-        help="While a Mac backs up, just deploy truenas refuses an SMB login it does not know, which could log in over "
-        "SMB. Each login named here is taken out of SMB and otherwise left as it is (scripts/runbooks/timemachine.md).",
+        help="While a Mac or a PC backs up, just deploy truenas refuses an SMB login it does not know, which could log "
+        "in over SMB. Each login named here is taken out of SMB and otherwise left as it is "
+        "(scripts/runbooks/timemachine.md).",
     ),
     # -------------------------------------------------------------------------------------------------- Router ---
     S(
