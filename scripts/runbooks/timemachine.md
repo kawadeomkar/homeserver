@@ -190,11 +190,12 @@ one shows, report it to Apple, set Time Machine to back up daily, and lean on a 
 
 ## When the deploy refuses an SMB login
 
-While a Mac backs up, `just deploy truenas` refuses to start or keep SMB while a local login it does not know has SMB
-on, since that login could log in over the network; the message names it and says whether SMB runs already.
+While a Mac or a Windows PC backs up (`windowsbackup.md`), `just deploy truenas` refuses to start or keep SMB while a
+local login it does not know has SMB on, since that login could log in over the network; the message names it and says
+whether SMB runs already.
 
-- **A `tm-<name>` login**: a Mac whose entry left `local.yml` while it still backed up. Put the entry back with
-  `retired: true`, which closes its login.
+- **A `tm-<name>` or `wb-<name>` login**: a Mac or a PC whose entry left `local.yml` (`timemachine_backups` or
+  `windows_backups`) while it still backed up. Put the entry back with `retired: true`, which closes its login.
 - **Any other**, such as a user made in TrueNAS's web UI, which makes every new user an SMB login unless told: name it
   in `local.yml`'s `truenas_smb_closed_users: [<name>]` and deploy. It is taken out of SMB and otherwise left alone.
-- **To stop SMB meanwhile**, retire every Mac: a run that stops SMB is never refused.
+- **To stop SMB meanwhile**, retire every Mac and every PC: a run that stops SMB is never refused.
