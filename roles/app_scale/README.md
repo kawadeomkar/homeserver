@@ -123,10 +123,11 @@ upgrade migrates for that long (their startup probes). The platform under `k8s/i
 plane before the worker (refusing `--only` there); the apps' play, which with `--all` first waits for every node to
 be Ready (45 tries ten seconds apart, each waiting up to 20 seconds; a dry run asks once and, the cluster still down,
 says that a real run starts its VMs, waits for every node and then brings the apps back, and ends there); then Home
-Assistant's VM started (`qm start`), under the same conditions as in `suspend.yml`. `resume.yml` passes neither
-`app_scale_skip_unanswered` nor a note: bringing the apps back needs the API, so one that does not answer is refused,
-now in seconds rather than after kubectl's retries. With `--all` its node wait (above) comes first, and refuses on
-its own.
+Assistant's VM started (`qm start`), under the same conditions as in `suspend.yml`. `resume.yml` never passes
+`app_scale_skip_unanswered`: bringing the apps back needs the API, so one that does not answer is refused, in seconds
+rather than after kubectl's retries. Its note names the usual cause, the cluster's VMs left stopped by `just suspend
+--all`, and `just resume --all`, which starts them. With `--all` its node wait (above) comes first, and refuses on its
+own.
 
 The `power` entry point leaves a VM already as asked alone, refuses a VMID that does not exist, and changes nothing
 else about any VM. A VM shut down here stays down until `just resume` starts it, or `just deploy homeassistant` and
@@ -150,6 +151,7 @@ server its kubeconfig names. `tests/integration/test_suspend.py` runs the real `
 against both fakes, with that API: without `--all` it is refused before any VM is touched; with it, the apps are left
 as they are and said so, Home Assistant's VM is shut down, then the cluster's, the worker first (the fake host's
 `shutdowns` keeps their order), and the run succeeds, its dry run changing nothing and a second run nothing more.
+Then the real `resume.yml` without `--all` is refused, naming `just resume --all`, and starts no VM.
 The fake models a Deployment's pods by its replicas: they go the moment it is scaled to zero unless the state's
 `pods_linger` names it, and it is available once scaled up unless `never_available` names it. Every patch and wait
 is appended to the state's `events`, so a test sees their order.

@@ -1,8 +1,9 @@
 """Runs the real suspend.yml, as just suspend and just suspend --all run it, when the cluster's API does not answer (the
-control plane's address leased to another device): in a copy of the tree with a Proxmox-only cluster's local.yml,
-against the fake Proxmox host (fake_pve_bin/) and fake_talos.py's kubectl, both first on PATH. The test playbooks
-apps.yml and haos_power.yml cover each play's role on its own (test_idempotence.py); this proves the plays together:
-that the apps' play, when it leaves the apps as they are, lets the run go on to the VMs.
+control plane's address leased to another device), then the real resume.yml as just resume runs it: in a copy of the
+tree with a Proxmox-only cluster's local.yml, against the fake Proxmox host (fake_pve_bin/) and fake_talos.py's
+kubectl, both first on PATH. The test playbooks apps.yml and haos_power.yml cover each play's role on its own
+(test_idempotence.py); this proves the plays together: that the apps' play, when it leaves the apps as they are, lets
+the run go on to the VMs.
 
 Needs the project virtualenv. Run: just test idempotence
 """
@@ -33,9 +34,10 @@ REFUSED = f"The cluster's API at {SERVER} did not answer within 10 s, so no app 
 REASON = "kubectl: Unable to connect to the server: dial tcp 192.0.2.30:6443: connect: network is unreachable"
 
 
-def suspend(tmp_path, *args):
-    """suspend.yml in the tree, with the arguments just suspend gives it (--all as {"cluster_vms": true}) and the
-    variables the setup's placeholders need; return (return code, {host: changed}, combined output)."""
+def run(tmp_path, playbook, *args):
+    """A playbook in the tree, with the arguments just suspend or just resume gives it (--all as
+    {"cluster_vms": true}) and the variables the setup's placeholders need; return (return code, {host: changed},
+    combined output)."""
     env = {k: v for k, v in os.environ.items() if k != "ANSIBLE_FORCE_COLOR"} | {
         "ANSIBLE_CONFIG": str(tmp_path / "tree" / "ansible.cfg"),
         "ANSIBLE_NOCOLOR": "1",
@@ -53,7 +55,7 @@ def suspend(tmp_path, *args):
         "talos_config_dir": str(tmp_path / "talos"),
         **CLUSTER_VARS,
     }
-    cmd = [PLAYBOOK, "-i", "inventory.example", "suspend.yml", "--diff", "-e", json.dumps(extra), *args]
+    cmd = [PLAYBOOK, "-i", "inventory.example", playbook, "--diff", "-e", json.dumps(extra), *args]
     proc = subprocess.run(cmd, cwd=tmp_path / "tree", env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     out = proc.stdout + proc.stderr
     return proc.returncode, {h: int(c) for h, _, c, _, _ in RECAP.findall(out)}, out
@@ -67,12 +69,17 @@ def next_steps(out):
     return {}
 
 
+def suspend(tmp_path, *args):
+    return run(tmp_path, "suspend.yml", *args)
+
+
 @pytest.mark.cluster
 def test_suspend_all_shuts_the_vms_down_when_the_cluster_api_does_not_answer(tmp_path):
     """Without --all, the run is refused at the apps' play, naming the server it tried and what to do, before any VM
     is touched. With --all, the apps are left as they are and the run says so, then shuts Home Assistant's VM down and
     the cluster's after it, the worker first and the control plane last, and succeeds; its dry run changes nothing,
-    and a second run nothing more."""
+    and a second run nothing more. Then just resume, without --all, is refused, naming just resume --all, and starts
+    no VM."""
     tree = example_tree(tmp_path / "tree", PROXMOX_ONLY_CLUSTER_LOCAL_YML)
     (tmp_path / "home").mkdir()
     (tmp_path / "talos").mkdir()
@@ -129,3 +136,10 @@ def test_suspend_all_shuts_the_vms_down_when_the_cluster_api_does_not_answer(tmp
     stopped = ", ".join(sorted(order))
     assert f"VM {HAOS_VMID} already stopped." in out and f"VM {stopped} already stopped." in out, out[-6000:]
     assert host()["shutdowns"] == [HAOS_VMID, *order]
+
+    # The VMs stopped, just resume without --all cannot reach the API either, and says how to start them.
+    for check in ((), ("--check",)):
+        rc, _, out = run(tmp_path, "resume.yml", *check)
+        assert rc != 0 and f"{REFUSED} {REASON}" in out, out[-3000:]
+        assert "just resume --all starts them first, then waits for every node." in out, out[-3000:]
+        assert statuses() == dict.fromkeys(running, "stopped")

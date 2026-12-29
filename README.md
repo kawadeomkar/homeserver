@@ -369,7 +369,8 @@ databases stop after their apps and start before them. Home Assistant's VM start
 cluster's VMs down too, the worker first and the control plane last, each through its own orderly shutdown, even
 when the cluster's API does not answer (the apps then left as they are, to stop with the VMs, and the run says so);
 without `--all`, such a cluster is refused in seconds, before any VM is touched. `just resume --all` starts them, the
-control plane first, waits until every node is Ready, then brings everything else back. `--all` takes no `--only`.
+control plane first, waits until every node is Ready, then brings everything else back; `just resume` without it, while
+they are stopped, is refused in seconds, naming `--all`. `--all` takes no `--only`.
 
 A node that stays down: `scripts/runbooks/dead-worker.md`. The playbook moves their disks only when told to (below),
 deleting the old copy once the VM uses the new one, never shrinks or otherwise deletes them, and it refuses to create a VM over the disks or backups an
