@@ -400,10 +400,12 @@ def test_a_vault_from_before_the_template_is_laid_out_as_it_every_value_kept():
     assert yaml.safe_load(text) == {**TEMPLATE_KEYS, **yaml.safe_load(OLD)}
     assert added == [
         "vault_truenas_mail_password",
+        "vault_timemachine_passwords",
         "vault_opnsense_api_key",
         "vault_opnsense_api_secret",
         "vault_opnsense_backup_password",
         "vault_opnsense_root_password",
+        "vault_proxmox_token_secret",
         "vault_tailscale_auth_key",
     ]
     assert own_keys == ["vault_discord_token"] and own_comments == 2
@@ -422,6 +424,19 @@ def test_an_empty_vault_becomes_the_template(text):
     """As the first just vault new wrote it, {} before there was a template."""
     laid, added, own_keys, own_comments = setups.onto_template(text, TEMPLATE)
     assert laid == TEMPLATE and added == list(TEMPLATE_KEYS) and not own_keys and not own_comments
+
+
+def test_an_older_templates_empty_mapping_is_laid_out_as_the_templates_empty_string():
+    """Until 2026-12-28 the template left vault_timemachine_passwords as {}: laid out, it is "", as every key the
+    template holds; a mapping that holds passwords is left as it is."""
+    key = 'vault_timemachine_passwords: ""'
+    assert key in TEMPLATE
+    laid, added, own_keys, own_comments = setups.onto_template(
+        TEMPLATE.replace(key, "vault_timemachine_passwords: {}"), TEMPLATE
+    )
+    assert laid == TEMPLATE and not added and not own_keys and not own_comments
+    filled_in = TEMPLATE.replace(key, "vault_timemachine_passwords:\n  laptop: smb-password-of-the-test")
+    assert setups.onto_template(filled_in, TEMPLATE) is None
 
 
 def test_a_comment_line_the_template_no_longer_holds_is_kept_at_the_end():
@@ -450,10 +465,12 @@ def test_a_laid_out_vault_keeps_its_password_vault_id_and_mode(root, capsys):
     added = ", ".join(
         [
             "vault_truenas_mail_password",
+            "vault_timemachine_passwords",
             "vault_opnsense_api_key",
             "vault_opnsense_api_secret",
             "vault_opnsense_backup_password",
             "vault_opnsense_root_password",
+            "vault_proxmox_token_secret",
             "vault_tailscale_auth_key",
         ]
     )

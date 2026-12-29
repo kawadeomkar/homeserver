@@ -68,7 +68,8 @@ scheduled, Flux stops, and `kubectl` does not answer: use the Proxmox console an
   that is still running"): it has the system disk alone, so nothing needs parking. Its etcd comes back as of 02:00,
   and so does every Kubernetes object: a claim made since is gone, and Flux re-creates it on a new, empty
   directory while the data written since sits orphaned on the worker's data volume. Compare `kubectl get pvc -A`
-  with what the apps hold afterwards.
+  with what the apps hold afterwards. Not when etcd's database is what broke: every backup taken since holds it too
+  (below).
 - **If only etcd is lost**, restore it from a snapshot. The snapshot's age is the point every Kubernetes object
   goes back to: a claim made since is gone, and Flux re-creates it on a new, empty directory while the data
   written since sits orphaned on the worker's data volume. Snapshots come only from `just etcd-snapshot` and from
@@ -84,4 +85,54 @@ scheduled, Flux stops, and `kubectl` does not answer: use the Proxmox console an
   ```
 
   Never any other `--system-labels-to-wipe` or `--wipe-mode`. `--recover-from` alone, on a node whose etcd is
-  running or failing, is refused. This path is not yet tried on a real host; try it on a test host first.
+  running or failing, is refused. Tried on the home host on 2026-11-30, from a repaired copy of etcd's database
+  rather than a snapshot (below).
+
+### A corrupt etcd database
+
+etcd restarts every few seconds, the API refuses connections, and each try in
+`talosctl -n <control plane address> logs etcd` ends in a bbolt panic, such as `panic: assertion failed: Page
+expected to be: 7756, but self identifies as …`. etcd writes nothing from then on, so **every VM backup taken since
+holds the same database**, and restoring last night's brings the same panic back. The database's last write is when
+it broke; the backup to fall back on is the newest one older than that:
+
+```bash
+talosctl -n <control plane address> ls -l /var/lib/etcd/member/snap   # the LASTMOD of db
+pvesm list <backup storage> --content backup --vmid 300   # on the Proxmox host; homeserver-backup with a NAS
+```
+
+One bad page costs less than that backup or a snapshot. Copy etcd's data off the node, drop the one reference to
+the page with bbolt's own surgery tool, and recover etcd from the result. bbolt is built with Go (`brew install go`),
+at the version the panic's stack trace names (`go.etcd.io/bbolt@v…`), and lands in `~/go/bin`:
+
+```bash
+go install go.etcd.io/bbolt/cmd/bbolt@<version>
+mkdir -m 700 etcd-member && cd etcd-member
+talosctl -n <control plane address> cp /var/lib/etcd/member .         # snap/db and wal/
+bad=<the page the panic names>
+bbolt page --all snap/db 2>/dev/null |
+  awk -v bad="$bad" '/^Page ID:/ {id = $3; i = -1} /: <pgid=/ {i++} $0 ~ "<pgid=" bad ">" {print id, i}' |
+  while read -r parent i; do
+    bbolt surgery clear-page-elements snap/db --output "db-without-$parent" \
+      --pageId "$parent" --from-index "$i" --to-index "$((i + 1))" >/dev/null 2>&1 &&
+      bbolt check "db-without-$parent" 2>/dev/null | grep -qx OK && echo "repaired: db-without-$parent"
+  done
+```
+
+`bbolt page --all` prints stale copies of old branch pages too, so several pages may name the bad one; only the
+live parent's copy passes `bbolt check`. When nothing prints, the damage is wider than one page: fall back on the
+backup or a snapshot. What goes is what the dropped page held. `bbolt page snap/db <parent>` lists the parent's
+elements, and in etcd's `key` bucket each key starts with a revision in hex, so the gap between the dropped element's
+key and the next one's is the number of revisions lost. A revision its object has since superseded costs nothing; an
+object whose newest revision was there is gone, and Flux re-creates what Git holds. The repaired copy is no snapshot
+and has no hash, so the recovery skips the check:
+
+```bash
+talosctl reset -n <control plane address> --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL
+talosctl service etcd -n <control plane address>                       # wait for STATE Preparing
+talosctl bootstrap -n <control plane address> --recover-from=db-without-<parent> --recover-skip-hash-check
+just etcd-snapshot
+```
+
+The copy holds every Secret: keep it where the snapshots are kept, or delete it. Tried on the home host on
+2026-11-30: one leaf of the `key` bucket, two superseded revisions; every claim was still bound afterwards.

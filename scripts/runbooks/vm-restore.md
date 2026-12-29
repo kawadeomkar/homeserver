@@ -161,7 +161,9 @@ hand, with the app scaled to 0 meanwhile, from a debug pod in `kube-system` (whi
 
 Prefer the paths that keep the disks: a node whose system is broken gets a new system disk
 (`scripts/runbooks/dead-worker.md`). Restore from a backup when its disks are lost or bad, or, for the control
-plane, to take etcd back to last night (`dead-worker.md` says what that costs).
+plane, to take etcd back to last night (`dead-worker.md` says what that costs). Not for a corrupt etcd database:
+etcd writes nothing once it breaks, so every backup taken since holds the same database, and `dead-worker.md`, "A
+corrupt etcd database", says how to tell and what to do instead.
 
 While the VM is defined, `qmrestore <archive> <vmid>` refuses, and with `--force` it replaces the VM and every
 disk it owns, with the backup's copies: the worker's data disk too, on the NAS or not, which is newer than the

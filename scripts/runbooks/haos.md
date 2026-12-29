@@ -11,8 +11,9 @@ NAS; `roles/proxmox_vm` builds the VM and `roles/haos_onboard` gives a new Home 
    not a cluster node's), put it in `group_vars/all/local.yml` as `haos_mac`, and in the router reserve an address
    for it with the hostname `homeassistant`, so it is reachable as `homeassistant.<the router's local domain>`.
    Never under the cluster's wildcard: a `*.<domain>` record answers every name below it with Traefik's address.
-   Home Assistant serves on its own ports, never through the cluster: Home Assistant OS 18 serves it on 80 and
-   redirects the classic 8123 there.
+   Home Assistant serves on its own port, never through the cluster: 80, its default on Home Assistant OS since
+   Home Assistant 2026.8. The classic 8123 only redirects there while onboarding is open, and is closed once it is
+   finished, so never bookmark it.
 2. **The owner's password**, at least 12 characters, a long random one kept in your password manager:
    `just vault`, then set `vault_haos_owner_password: <password>`. The run refuses to start a Home Assistant
    without it (below says why).
@@ -48,7 +49,7 @@ its address through the QEMU guest agent, waits for Home Assistant (half an hour
 it), and creates the owner account.
 
 **Why the account is made for you.** Until a Home Assistant has an owner, its onboarding API answers without a
-login: whoever first reaches port 8123 could create the owner account, and so own the house, or upload and restore a
+login: whoever first reaches it could create the owner account, and so own the house, or upload and restore a
 backup (the path behind CVE-2026-64825). Both close once the account exists, which the run makes within moments of
 Home Assistant answering. While Home Assistant OS prepares on its first boot its landing page refuses the onboarding
 API, but still forwards a few Supervisor calls (network, resolution, job status) without a login, for some minutes:
@@ -58,6 +59,8 @@ Then log in at `http://homeassistant.<local domain>/` as the owner, and either f
 a backup (Settings, System, Backups). Home Assistant updates itself; the pinned OVA only ever makes a new VM. A later
 run corrects the VM's size, USB devices and other settings, reports what waits for a restart, and leaves Home
 Assistant itself alone: a Home Assistant that has its owner, set up by hand or restored, is never onboarded again.
+Each run still asks Home Assistant on `haos_port` (`group_vars/all/haos.yml`, 80), and so does `just status`: leave
+its port alone in its HTTP server settings (Settings, System, Network), or change `haos_port` with it.
 
 ## Stopping it for a while
 
@@ -80,8 +83,10 @@ such as `http://homeassistant.<local domain>/`, never tracked. Without it the ti
 
 ## TLS
 
-Home Assistant keeps its own certificate (its Let's Encrypt or NGINX add-on), since it is not behind Traefik. The
-cluster's private CA (`scripts/runbooks/tls.md`) is limited to the cluster's domain and cannot sign for it.
+Home Assistant keeps its own certificate (its Let's Encrypt or NGINX app; add-ons are called apps since Home
+Assistant 2026.2), since it is not behind Traefik. The cluster's private CA (`scripts/runbooks/tls.md`) is limited to
+the cluster's domain and cannot sign for it. A certificate of its own moves Home Assistant to HTTPS, which the runs and
+`just status` do not follow yet: they ask plain HTTP on `haos_port`.
 
 ## A new HAOS version
 

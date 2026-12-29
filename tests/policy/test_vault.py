@@ -40,13 +40,23 @@ def test_the_vault_is_ignored_and_its_example_is_not():
 
 
 def test_the_example_lists_every_secret_the_playbooks_read():
-    """The example is the template just vault new encrypts: every key the group_vars read, each empty, which
-    every reader takes for unset, where a placeholder secret would pass for a real one."""
+    """The example is the template just vault new encrypts: every key the group_vars read, each "", which every
+    reader takes for unset, where a placeholder secret would pass for a real one. A key that holds a mapping is ""
+    too, its indented form shown in its comment: one empty value for every key is what just vault and the person
+    filling the vault in follow."""
     read = set()
     for path in (ROOT / "group_vars").rglob("*.yml"):
         if "vault" not in path.name and path.name != "local.yml":
             read |= set(re.findall(r"\bvault_[a-z0-9_]+\b", path.read_text()))
-    assert yaml.safe_load(EXAMPLE.read_text()) == dict.fromkeys(sorted(read - NEVER_IN_THE_VAULT), "")
+    example = yaml.safe_load(EXAMPLE.read_text())
+    missing = sorted(read - NEVER_IN_THE_VAULT - set(example))
+    assert not missing, f'{EXAMPLE.name} lacks {", ".join(missing)}: add each as "" under a comment saying what it is'
+    unread = sorted(set(example) - (read - NEVER_IN_THE_VAULT))
+    assert not unread, f"{EXAMPLE.name} holds {', '.join(unread)}, which no group_vars file reads"
+    not_empty = [f"{key}: {value!r}" for key, value in example.items() if value != ""]
+    assert not not_empty, (
+        f'{EXAMPLE.name}: every key is "", a mapping too, with its indented form in its comment: {", ".join(not_empty)}'
+    )
 
 
 def test_each_key_of_the_example_says_what_it_is_for():

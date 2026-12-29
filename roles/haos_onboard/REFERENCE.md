@@ -20,7 +20,7 @@ Description: Give a new Home Assistant its owner account before anyone else on t
 
 **Description**: 
 - Runs on the Proxmox host. Finds the Home Assistant OS VM's address through the QEMU guest agent, waits for Home Assistant itself to answer its onboarding API (the landing page Home Assistant OS shows while it prepares refuses it), and, while onboarding is still open, creates the owner account through it.
-- Until then, whoever first reaches port 8123 could create that account, or upload and restore a backup without logging in. Both close once the account exists.
+- Until then, whoever first reaches Home Assistant could create that account, or upload and restore a backup without logging in. Both close once the account exists.
 - Never prints the password. Does nothing once the account exists, so it never touches a Home Assistant restored from a backup or already set up.
 - The defaults do nothing.
 
@@ -61,9 +61,9 @@ Description: Give a new Home Assistant its owner account before anyone else on t
   - **haos_onboard_port**
     - **Required**: false
     - **Type**: int
-    - **Default**: 8123
+    - **Default**: 80
   
-    - **Description**: Home Assistant's port; a redirect from it is followed, and the account is created where Home Assistant answered.
+    - **Description**: Home Assistant's port, 80 since Home Assistant 2026.8; a redirect from it is followed, and the account is created where it answered.
   
   
   
@@ -156,14 +156,14 @@ Description: Give a new Home Assistant its owner account before anyone else on t
 | [haos_onboard_vmid](defaults/main.yml#L5)   | int | `0` |    
 | [haos_onboard_mac](defaults/main.yml#L7)   | str |  |    
 | [haos_onboard_address](defaults/main.yml#L8)   | str |  |    
-| [haos_onboard_port](defaults/main.yml#L9)   | int | `8123` |    
-| [haos_onboard_name](defaults/main.yml#L11)   | str |  |    
-| [haos_onboard_username](defaults/main.yml#L12)   | str |  |    
-| [haos_onboard_password](defaults/main.yml#L13)   | str |  |    
-| [haos_onboard_language](defaults/main.yml#L14)   | str | `en` |    
-| [haos_onboard_agent_retries](defaults/main.yml#L17)   | int | `40` |    
-| [haos_onboard_retries](defaults/main.yml#L18)   | int | `120` |    
-| [haos_onboard_delay](defaults/main.yml#L19)   | int | `15` |    
+| [haos_onboard_port](defaults/main.yml#L11)   | int | `80` |    
+| [haos_onboard_name](defaults/main.yml#L13)   | str |  |    
+| [haos_onboard_username](defaults/main.yml#L14)   | str |  |    
+| [haos_onboard_password](defaults/main.yml#L15)   | str |  |    
+| [haos_onboard_language](defaults/main.yml#L16)   | str | `en` |    
+| [haos_onboard_agent_retries](defaults/main.yml#L19)   | int | `40` |    
+| [haos_onboard_retries](defaults/main.yml#L20)   | int | `120` |    
+| [haos_onboard_delay](defaults/main.yml#L21)   | int | `15` |    
 
 
 

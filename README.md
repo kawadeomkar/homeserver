@@ -47,6 +47,7 @@ group_vars/all/storage.yml        VM storage layout shared by both plays, and th
 group_vars/all/kubernetes.yml     the Kubernetes cluster's shape, its NAS datasets, and the checks on local.yml's Kubernetes section
 group_vars/all/haos.yml           Home Assistant's switch, size and owner, and the checks on local.yml's Home Assistant section
 group_vars/all/router.yml         the router's switch, and the checks on local.yml's router section
+group_vars/all/switches.yml       the refusal every playbook asserts first: a switch (*_present) given with -e
 group_vars/nas/, group_vars/router/, group_vars/proxmox/  connection and per-machine configuration
 inventory.example        template for inventory (no addresses in it)
 .gitleaks.toml           gitleaks rules for the identifiers this public repo must never hold
@@ -118,32 +119,37 @@ just status                       # what runs and what needs doing, read without
 runs every type and names each failure at the end, rather than stopping at the first.
 
 Each TrueNAS stage can be run on its own with `--tags truenas_network`, `truenas_pools`, `truenas_system`,
-`truenas_datasets`, `truenas_snapshots`, `truenas_nfs`, `truenas_alerts` or `truenas_services`. Always run the check first: the idempotence tests use
+`truenas_datasets`, `truenas_snapshots`, `truenas_nfs`, `truenas_smb`, `truenas_alerts` or `truenas_services`. Always run the check first: the idempotence tests use
 fakes, which cannot prove the real machines behave the same. Every `just deploy proxmox` also refreshes the package
 lists and upgrades the Proxmox host, and says when an upgrade of the kernel, its firmware, the CPU's microcode or dbus
 waits for a reboot, which is then done by hand.
 
-`just status` reads the Proxmox host (and its Tailscale), the cluster and the NAS, and changes nothing. It shows each
-app (its state, version and URLs, with what each answered from this machine, through Traefik's address whatever DNS
-says, and how they answer from the tailnet), the admin pages (on the tailnet too), the Proxmox host's Tailscale (its
-tailnet name, routes, guard, forwarding and preferences), each of this setup's VMs (CPU over the last day, memory and
-disks: a node's from kubelet, Home Assistant's from its guest agent), each storage's use with the worker's own volumes,
-the backups (the nightly job and its next run, each VM's newest backup with its size and how many are kept, why a run
-failed, and the cluster's etcd snapshots), the cluster (nodes, pins, Flux's commit against the branch, addresses, GPU,
-TLS, credentials, alerts), and the NAS (pools, snapshot tasks, NFS, alerts), then, last, above its exit line, what needs
-doing, each with the command that deals with it (an app failing or waiting for its Secret, apps `just suspend` stopped,
-Traefik's allowed range still closed, DNS missing for the apps' names, a reboot an upgrade asked for, upgrades waiting,
-a VM stopped or waiting for a restart, a storage filling up or provisioned beyond its size, a VM's backup that failed or
-was missed, the backup job not as configured or missing, a node not Ready, etcd or Flux in trouble, the nodes behind the
-pins, a certificate or credential running out, Alertmanager's firing alerts, Tailscale down, unguarded or with a route
-not approved, the tailnet's split DNS missing, a NAS pool degraded, filling up or behind on its scrub, a snapshot task
-failing, TrueNAS's own alerts). On a terminal, each section shows as soon as the machines it needs are read, always in
-the same order, with a line for each still to come, and the line on what is being read, kept up to date below. `just
-status vms storage` shows some sections (of apps, admin, tailscale, vms, storage, backups, cluster and nas), reading
-only the machines they need, and `--json` prints the report as JSON. It exits with the report's own code: 0 when nothing
-is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run failed; the code also ends its last line
-and is the `exit` field of `--json`. Another project's VMs on the host are counted, never named. It reads no Secret and
-checks no certificate, and never uses a kubeconfig of another cluster.
+`just status` reads the Proxmox host (and its Tailscale), the cluster and the NAS, and changes nothing. It reads the
+Proxmox host through Proxmox's API with the project's read-only API token, made by hand once per host
+(`scripts/runbooks/proxmox-token.md`), its secret in the vault as `vault_proxmox_token_secret`: until then it says
+the Proxmox host could not be read and points there. It shows the
+admin pages (on the tailnet too), the VMs (each of this setup's with its CPU over the last day, memory and disks: a
+node's from kubelet, Home Assistant's from its guest agent; then every other VM on the host, another project's or one
+made by hand, as Proxmox sees it, marked as not this repo's and never named as a problem), the NAS (pools, snapshot
+tasks, NFS, alerts), each storage's use with the worker's own volumes, the cluster (nodes, pins, Flux's commit against
+the branch, addresses, GPU, TLS, credentials, alerts), each app (its state, version and URLs, with what each answered
+from this machine, through Traefik's address whatever DNS says, and how they answer from the tailnet), the Proxmox
+host's Tailscale (its tailnet name, routes, guard, forwarding and preferences) and the backups (the nightly job and its
+next run, each VM's newest backup with its size and how many are kept, why a run failed, and the cluster's etcd
+snapshots), then, last, above its exit line, what needs doing, each with the command that deals with it (a reboot an
+upgrade asked for, upgrades waiting, a VM stopped or waiting for a restart, a NAS pool degraded, filling up or behind on
+its scrub, a snapshot task failing, TrueNAS's own alerts, a storage filling up or provisioned beyond its size, a node
+not Ready, etcd or Flux in trouble, the nodes behind the pins, a certificate or credential running out, Alertmanager's
+firing alerts, an app failing or waiting for its Secret, apps `just suspend` stopped, Traefik's allowed range still
+closed, DNS missing for the apps' names, Tailscale down, unguarded or with a route not approved, the tailnet's split DNS
+missing, a VM's backup that failed or was missed, the backup job not as configured or missing). On a terminal, each
+section shows as soon as the machines it needs are read, always in the same order, with a line for each still to come,
+and the line on what is being read, kept up to date below. `just status vms storage` shows some sections (of admin,
+vms, nas, storage, cluster, apps, tailscale and backups), reading only the machines they need, `--json` prints the
+report as JSON, and `--mask` shows every address in its text as `<addr>`, for pasting where others read it. It exits
+with the report's own code: 0 when nothing is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run
+failed; the code also ends its last line and is the `exit` field of `--json`. It reads no Secret and checks no
+certificate, and never uses a kubeconfig of another cluster.
 
 **What a run shows.** Every playbook run is drawn as it goes, whether just starts it or you run `ansible-playbook`
 yourself. At a terminal, the bottom of the screen shows each stage (the NAS, the Proxmox host, Home Assistant, the
@@ -175,9 +181,13 @@ addresses and serials in the git-ignored `all/local.yml`. Each role's `README.md
 ### Setups and the vault
 
 Secrets go in the vault, `group_vars/all/local.vault.yml`, an Ansible Vault file encrypted with the password in
-`.vault_pass`, which `ansible.cfg` names: `vault_truenas_api_key` with a NAS, `vault_truenas_mail_password` with alert
-mail, `vault_opnsense_api_key`, `vault_opnsense_api_secret`, `vault_opnsense_backup_password` and `vault_opnsense_root_password` with the router, `vault_tailscale_auth_key` with remote access and `vault_haos_owner_password` with Home Assistant
-(`local.vault.yml.example` lists them, each explained). Both files are gitignored, like `local.yml`: nothing reads them
+`.vault_pass`, which `ansible.cfg` names: `vault_proxmox_token_secret` (the project's Proxmox API token, which `just
+status` reads the host with: `scripts/runbooks/proxmox-token.md`), `vault_truenas_api_key` with a NAS,
+`vault_truenas_mail_password` with alert mail, `vault_opnsense_api_key`, `vault_opnsense_api_secret`,
+`vault_opnsense_backup_password` and `vault_opnsense_root_password` with the router, `vault_tailscale_auth_key` with
+remote access, `vault_haos_owner_password` with Home Assistant and `vault_timemachine_passwords`, each Mac's SMB
+password under its name, with Time Machine (`local.vault.yml.example` lists them, each explained). Both files are
+gitignored, like `local.yml`: nothing reads them
 from the repository, and this public repository would publish even the vault's ciphertext, for anyone to guess its
 password at leisure. Every run decrypts the vault, so both must exist even when they hold nothing a setup uses:
 
@@ -186,7 +196,8 @@ just vault new     # what is missing: a random .vault_pass readable by you alone
 just vault         # fill in or change a secret
 ```
 
-A new vault is `local.vault.yml.example` as it is: every key, each empty and explained by the comment above it. An
+A new vault is `local.vault.yml.example` as it is: every key, each empty (`""`, the Macs' passwords too) and
+explained by the comment above it. An
 empty key counts as unset, so fill in only those your setup uses (`just init` asks for them) and leave the others.
 `just vault` lays a vault made before the template, or from an older one, out the same way before it opens it: every
 comment and key of the template, each value you set kept, and what the template does not hold (a key no playbook reads
@@ -440,6 +451,11 @@ in `vm_backup_storage`: a USB disk added as a directory storage, set up as a che
 Server. Without it nothing is backed up, and every `just deploy proxmox` says so. Restoring, and the drill that
 proves a backup restores without disturbing the running cluster: `scripts/runbooks/vm-restore.md`.
 
+With a NAS, the Macs listed in `local.yml`'s `timemachine_backups` back up to it with Time Machine, over SMB on the
+LAN: a dataset, a share and an SMB-only login per Mac, the backup encrypted by the Mac itself, and snapshots after every
+completed backup and weekly, so a damaged disk image can be rolled back. Each Mac's SMB password goes in the vault, and
+adding the disk on the Mac is by hand: `scripts/runbooks/timemachine.md`.
+
 ### Home Assistant
 
 Home Assistant runs as a VM of its own, Home Assistant OS, which `just deploy homeassistant` creates from the
@@ -453,7 +469,8 @@ Zigbee stick) and what comes after.
 ### After a hardware failure
 
 `scripts/runbooks/REBUILD.md` is the recovery procedure. A reinstalled NAS needs a new API user and key and an
-updated certificate pin before Ansible can reach it, and a reinstalled Proxmox host needs root SSH access. Keep a
+updated certificate pin before Ansible can reach it, and a reinstalled Proxmox host needs root SSH access and, for
+`just status`, its API token made again (`scripts/runbooks/proxmox-token.md`), the new secret in the vault. Keep a
 copy of what is not in this repo in your password manager: `group_vars/all/local.yml`, the vault
 (`group_vars/all/local.vault.yml`) and `.vault_pass`, or with named setups their directory,
 `~/.config/homeserver/setups`; with a cluster, also the age key
@@ -485,7 +502,7 @@ a merged change reaches the cluster without anyone running anything. To see what
 `flux get kustomizations` (KUBECONFIG as in `scripts/runbooks/talos.md`).
 
 Monitoring is kube-prometheus-stack: Grafana answers at `https://grafana.<domain>`, with the admin password the
-chart generated (CLAUDE.md, Monitoring, says how to read it). The Proxmox host is on the Node Exporter dashboards
+chart generated (`k8s/CLAUDE.md`, Monitoring, says how to read it). The Proxmox host is on the Node Exporter dashboards
 beside the nodes, by its address, once `just deploy proxmox` has run with the cluster in `local.yml`: its CPU and
 memory across every guest, its disks, temperatures and systemd units.
 
@@ -572,4 +589,4 @@ ruleset to require; `.github/rulesets/main.json` holds that ruleset's body, appl
 job gets a secret, and none reaches the home network: the roles are tested only against the fakes in
 `tests/integration`. Dependabot proposes weekly updates to the SHA-pinned actions and every package in the
 Python lock. The actionlint, kubeconform and gitleaks versions and the schema pins are bumped by hand;
-CLAUDE.md lists them.
+`scripts/runbooks/dependency-bumps.md` lists them.

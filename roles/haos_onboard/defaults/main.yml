@@ -6,7 +6,9 @@ haos_onboard_vmid: 0
 # Its MAC, which picks its address out of what the QEMU guest agent reports. Or its address, given outright.
 haos_onboard_mac: ""
 haos_onboard_address: ""
-haos_onboard_port: 8123
+# Home Assistant's port: 80 under the Supervisor since Home Assistant 2026.8. The old 8123 answers only while onboarding
+# is open, and only with a redirect to 80; a redirect is followed.
+haos_onboard_port: 80
 # The owner account the role creates while onboarding is open: display name, username and password. Never printed.
 haos_onboard_name: ""
 haos_onboard_username: ""

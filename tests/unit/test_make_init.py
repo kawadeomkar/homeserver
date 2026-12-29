@@ -3,6 +3,9 @@
 Addresses and MACs are built at run time: gitleaks flags any written out in a tracked file.
 """
 
+import json
+import os
+import re
 import shutil
 import stat
 import subprocess
@@ -260,6 +263,21 @@ def fill(value):
         ("git_ref", "my-branch", "refs/heads/my-branch"),
         ("usb", "10C4:EA60, mapping:zigbee", [{"host": "10c4:ea60"}, {"mapping": "zigbee"}]),
         ("fingerprint", "ab" * 32, ":".join(["AB"] * 32)),
+        # The whole line `openssl x509 -noout -fingerprint -sha256` prints, as REBUILD.md has the owner run it: OpenSSL
+        # 3 writes "sha256", macOS's LibreSSL "SHA256".
+        pytest.param(
+            "fingerprint",
+            "sha256 Fingerprint=" + ":".join(["ab"] * 32),
+            ":".join(["AB"] * 32),
+            id="openssl_line",
+        ),
+        pytest.param(
+            "fingerprint",
+            "SHA256 Fingerprint=" + ":".join(["AB"] * 32),
+            ":".join(["AB"] * 32),
+            id="libressl_line",
+        ),
+        ("api_token_id", " homeserver@pve!homeserver ", "homeserver@pve!homeserver"),
         ("mail_security", "tls", "TLS"),
         ("vmid_list", "320 330", [320, 330]),
         ("size_or_none", "0", 0),
@@ -282,6 +300,9 @@ def test_answers_are_read_as_the_playbooks_want_them(kind, text, value):
         ("https_url", "http://example.invalid/repo.git"),
         ("owner_password", "short"),
         ("storage_id", "Local ZFS"),
+        ("api_token_id", "homeserver@pve"),
+        ("api_token_id", "homeserver@pve!homeserver=secret"),
+        ("api_token_id", "homeserver@pve!h"),
         ("vmid", "99"),
         ("positive_int", "0"),
         ("size_or_none", "-1"),
@@ -474,6 +495,86 @@ def test_secrets_go_to_the_vault_and_never_to_the_screen(repo):
     assert "vault_truenas_api_key" in console.out[-1].split("STILL REQUIRED")[1]
 
 
+def nas_answers(**more) -> dict:
+    """A setup with a NAS and nothing else, its addresses and the vault's API key left to the test."""
+    return {
+        "switch:nas": "y",
+        "switch:remote": "n",
+        "switch:cluster": "n",
+        "switch:homeassistant": "n",
+        "proxmox_address": lan(10),
+        "truenas_static_address": f"{lan(5)}/24",
+        "truenas_bootstrap_address": "-",
+        "truenas_api_cert_sha256": "-",
+        "truenas_pool_disks/persistent": "-",
+        "truenas_pool_disks/ephemeral": "-",
+        **more,
+    }
+
+
+def test_the_macs_are_asked_with_a_nas_and_their_passwords_go_to_the_vault(repo):
+    """Time Machine is asked only with a NAS: the Macs' names, then each one's quota (2048 offered) and uid (3101 up
+    offered), and each Mac's SMB password into the vault, never to the screen, 20 characters at least."""
+    make_vault(repo, {"vault_other": "left-alone"})
+    laptop, studio = ("-".join([name, "smb", "password", "for", "the", "test"]) for name in ("laptop", "studio"))
+    answers = nas_answers(
+        **{
+            "switch:timemachine": "y",
+            "timemachine_backups/names": "laptop, studio",
+            "timemachine_backups/studio.quota_gib": ["10", "1024"],
+            "vault_timemachine_passwords/laptop": laptop,
+            "vault_timemachine_passwords/studio": ["too-short", studio],
+        }
+    )
+    console = Scripted(answers)
+    init_run(repo, console)
+    assert local(repo)["timemachine_backups"] == [
+        {"name": "laptop", "quota_gib": 2048, "uid": 3101},
+        {"name": "studio", "quota_gib": 1024, "uid": 3102},
+    ]
+    assert read_vault(repo) == {
+        "vault_other": "left-alone",
+        "vault_timemachine_passwords": {"laptop": laptop, "studio": studio},
+    }
+    assert "give a whole number of GiB, 64 or more" in console.text
+    assert "at least 20 characters" in console.text
+    assert laptop not in console.text and studio not in console.text and "too-short" not in console.text
+    assert "each Mac's own steps" in console.out[-1]
+
+    # A Mac retired by hand keeps its entry and wants no password; "-" clears laptop's, and the retired Mac's stays in
+    # the vault, which the runbook says it may leave once retired.
+    path = repo / "group_vars/all/local.yml"
+    path.write_text(path.read_text().replace("name: studio", "name: studio, retired: true"))
+    console = Scripted({"vault_timemachine_passwords/laptop": "-"})
+    init_run(repo, console)
+    assert {"name": "studio", "quota_gib": 1024, "uid": 3102, "retired": True} in local(repo)["timemachine_backups"]
+    assert "vault_timemachine_passwords/studio" not in console.topics
+    assert read_vault(repo)["vault_timemachine_passwords"] == {"studio": studio}
+
+    # The last password cleared: the key is "", as the template leaves every key, never {}.
+    path.write_text(path.read_text().replace("name: studio, retired: true", "name: studio"))
+    init_run(repo, Scripted({"vault_timemachine_passwords/laptop": "-", "vault_timemachine_passwords/studio": "-"}))
+    assert read_vault(repo)["vault_timemachine_passwords"] == ""
+
+
+def test_time_machine_is_not_asked_without_a_nas(repo):
+    console = Scripted(first_run_answers())
+    init_run(repo, console)
+    assert "switch:timemachine" not in console.topics and "timemachine_backups" not in local(repo)
+
+
+def test_macs_left_after_the_nas_is_turned_off_are_deleted_by_default(repo):
+    # Without a NAS every playbook refuses them, so Enter deletes them rather than keeping a setup none accepts.
+    init_run(repo, Scripted(first_run_answers()))
+    path = repo / "group_vars/all/local.yml"
+    path.write_text(path.read_text() + "timemachine_backups:\n  - {name: laptop, quota_gib: 2048, uid: 3101}\n")
+    console = Scripted(first_run_answers())
+    init_run(repo, console)
+    assert "switch:timemachine" not in console.topics and "clear:timemachine" in console.topics
+    assert "Without the TrueNAS NAS the playbooks refuse them." in "\n".join(console.out), console.out[-5:]
+    assert "timemachine_backups" not in local(repo)
+
+
 @pytest.mark.parametrize("routes", [True, False], ids=["subnet-router", "host-only"])
 def test_remote_access_requires_the_auth_key_for_the_hosts_first_login(repo, routes):
     # proxmox.yml refuses a host that is not logged in without the key, after changing it, and a dry run cannot tell;
@@ -588,6 +689,44 @@ def test_the_summary_carries_the_playbooks_own_refusals(repo):
     (repo / "group_vars/all/local.yml").write_text(text.replace("kubernetes_lb_frigate_ip", "kubernetes_lb_frigate_x"))
     messages = init.checks()
     assert len(messages) == 1 and "kubernetes_lb_frigate_ip" in messages[0]
+
+
+def test_the_settings_checks_are_every_one_the_group_vars_define(repo):
+    """validate.yml reports each *_settings_error and *_section_error of group_vars/all, found by name, so a check
+    added there reaches the summary with no change to validate.yml: a hand-kept list of them lacked the router's from
+    its first day. The implicit localhost validate.yml runs on reads group_vars/all alone, so none is defined in a
+    group's own directory."""
+    pattern = re.compile(r"[a-z_]+_(settings|section)_error")
+    defined = {
+        name: str(path.relative_to(ROOT))
+        for path in sorted((ROOT / "group_vars").glob("*/*.yml"))
+        for name in yaml.safe_load(path.read_text()) or {}
+        if pattern.fullmatch(name)
+    }
+    assert [f"{name} ({path})" for name, path in defined.items() if "/all/" not in path] == []
+    make_vault(repo, {})
+    (repo / "group_vars/all/local.yml").write_text("---\nrouter_backup_dir: /srv/router-backups\n")
+    out = repo / "checks.json"
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).parent / "ansible-playbook"),
+            str(wizard.VALIDATE),
+            "-e",
+            json.dumps({"init_checks_file": str(out)}),
+        ],
+        cwd=repo,
+        env={**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    checks = json.loads(out.read_text())
+    assert sorted(checks) == sorted(defined), (
+        f"scripts/init/validate.yml reports {sorted(checks)}, and group_vars/all defines {sorted(defined)}: report "
+        "every one, by its own name"
+    )
+    assert "sets router_backup_dir but no opnsense_address" in checks["router_settings_error"]
 
 
 def owner_password_answers(password: str) -> dict:

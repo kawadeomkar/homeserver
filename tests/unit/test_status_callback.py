@@ -29,17 +29,18 @@ SETTINGS = {
 
 
 def findings(**changes):
-    """What each host's play leaves, by host: the Proxmox host's (its Tailscale early too), the cluster's, the NAS's,
-    the probes split between the first two as each asks them."""
+    """What each host's play leaves, by host: the Proxmox host's (its Tailscale early too), the cluster's (with this
+    machine's view of the tailnet's DNS), the NAS's, the probes split between the first two as each asks them."""
     full = tsf.everything() | changes
     vm = [p for p in full["probes"] if "homeserver.internal" not in p["url"]]
-    early = {"tailscale": full["tailscale"], "tailnet_dns": full["tailnet_dns"]}
+    early = {"tailscale": full["tailscale"]}
     return {
         "homeserver": ({**early, "proxmox": full["proxmox"], "probes": vm}, early),
         "homeserver-k8s": (
             {
                 "cluster": full["cluster"],
                 "etcd_snapshots": full["etcd_snapshots"],
+                "tailnet_dns": full["tailnet_dns"],
                 "probes": [p for p in full["probes"] if p not in vm],
             },
             None,
@@ -48,8 +49,8 @@ def findings(**changes):
     }
 
 
-def report_text(hosts, settings=SETTINGS):
-    """The report play's own text, from the same findings."""
+def report_text(hosts, settings=SETTINGS, mask=False):
+    """The report play's own text, from the same findings, every address as <addr> with `mask`."""
     found = fs.merge([found for found, _ in hosts.values()])
     model = fs.report(
         found,
@@ -60,7 +61,7 @@ def report_text(hosts, settings=SETTINGS):
         commands=settings["commands"],
         now=settings["now"],
     )
-    return fs.text(model)
+    return fs.text(model, mask=mask)
 
 
 def printed(progress, blocks, end, reading="reading  proxmox ok 4.1 s"):
@@ -88,18 +89,22 @@ def test_the_sections_come_in_order_whatever_host_answers_first():
     progress = callback.Progress(fs, SETTINGS)
     seen = []
 
-    # The NAS first: its section waits for every section before it, the apps first, which need both other hosts.
+    # The NAS first: its section waits for every section before it, the admin pages first, which the Proxmox host's
+    # Tailscale says.
     progress.update("truenas", found=hosts["truenas"][0])
     blocks, end = progress.advance()
     assert blocks == [] and end is None
-    assert states(progress)[0] == ("waiting", "apps") and ("todo", "nas") in states(progress)
-    assert progress.lines()[0][2] == "waiting for the Proxmox host and the cluster"
+    assert states(progress)[0] == ("waiting", "admin") and ("todo", "nas") in states(progress)
+    assert progress.lines()[0][2] == "waiting for the Proxmox host"
     assert dict((s, t) for _, s, t in progress.lines())["nas"] == "read · 1 to do"
 
-    # The Proxmox host's Tailscale, early: the admin pages are read, and wait for the apps.
+    # The Proxmox host's Tailscale, early: the admin pages, first, show at once, and the VMs wait for both other hosts.
     progress.update("homeserver", early=hosts["homeserver"][1])
     blocks, end = progress.advance()
-    assert blocks == [] and ("read", "admin") in states(progress)
+    seen += blocks
+    assert [block[0].split()[0] for block in blocks] == ["ADMIN"] and end is None
+    assert states(progress)[0] == ("waiting", "vms")
+    assert progress.lines()[0][2] == "waiting for the Proxmox host and the cluster"
 
     progress.update("homeserver-k8s", found=hosts["homeserver-k8s"][0])
     blocks, end = progress.advance()
@@ -117,7 +122,8 @@ def test_the_sections_come_in_order_whatever_host_answers_first():
 
 
 def test_a_section_shows_once_the_sections_before_it_have():
-    """With the Proxmox host and the cluster read, every section but the NAS's is printed, and the NAS's waits."""
+    """With the Proxmox host and the cluster read, the sections before the NAS's are printed; the NAS's waits for it,
+    and every section after it, read, waits behind it with its problems and things to do."""
     hosts = findings()
     progress = callback.Progress(fs, SETTINGS)
     seen = []
@@ -126,21 +132,36 @@ def test_a_section_shows_once_the_sections_before_it_have():
         blocks, end = progress.advance()
         seen += blocks
         assert end is None
-    assert [block[0].split()[0] for block in seen] == [
-        "APPS",
-        "ADMIN",
-        "TAILSCALE",
-        "VMS",
-        "STORAGE",
-        "BACKUPS",
-        "CLUSTER",
+    assert [block[0].split()[0] for block in seen] == ["ADMIN", "VMS"]
+    assert states(progress) == [
+        ("waiting", "nas"),
+        ("read", "storage"),
+        ("read", "cluster"),
+        ("todo", "apps"),
+        ("read", "tailscale"),
+        ("read", "backups"),
+        ("waiting", "attention"),
     ]
-    assert states(progress) == [("waiting", "nas"), ("waiting", "attention")]
     assert progress.lines()[0][2] == "waiting for the NAS"
     progress.update("truenas", found=hosts["truenas"][0])
     blocks, end = progress.advance()
     seen += blocks
     assert printed(progress, seen, end) == with_reading(report_text(hosts))
+
+
+def test_masked_on_a_terminal_too():
+    """just status --mask on a terminal: what the callback prints, block by block, is the report play's own text with
+    every address as <addr>."""
+    hosts = findings()
+    progress = callback.Progress(fs, SETTINGS, mask=True)
+    seen, end = [], None
+    for host in ("homeserver-k8s", "homeserver", "truenas"):
+        progress.update(host, found=hosts[host][0])
+        blocks, end = progress.advance()
+        seen += blocks
+    text = printed(progress, seen, end)
+    assert text == with_reading(report_text(hosts, mask=True))
+    assert "<addr>" in text and report_text(hosts) != report_text(hosts, mask=True)
 
 
 def test_a_host_that_could_not_be_read_says_so():
@@ -187,7 +208,7 @@ def test_the_live_lines_fit_the_terminal():
     module._hosts = {"homeserver": {"label": "proxmox", "state": "ok", "done": False, "since": 0.0, "seconds": 0.0}}
     lines = module._frame(100, 40, "⠋")
     assert len(lines) == 10 and lines[-1].startswith("reading  proxmox ⠋")
-    assert lines[0].startswith(" ⠋ ") and "APPS       waiting for the Proxmox host and the cluster · " in lines[0]
+    assert lines[0].startswith(" ⠋ ") and "ADMIN      waiting for the Proxmox host · " in lines[0]
     assert lines[-2].endswith("ATTENTION  once every section is read")
     assert [line[:9] for line in module._frame(100, 8, "⠋")] == ["reading  "]
     # Each cut short of the terminal's width, so that none wraps.
@@ -197,4 +218,4 @@ def test_the_live_lines_fit_the_terminal():
 def test_the_callbacks_documentation_is_yaml():
     """Ansible reads it as it loads the callback, and ends the run with an error if it is not YAML."""
     doc = yaml.safe_load(callback.DOCUMENTATION)
-    assert doc["name"] == "homeserver_status" and doc["type"] == "stdout" and len(doc["description"]) == 4
+    assert doc["name"] == "homeserver_status" and doc["type"] == "stdout" and len(doc["description"]) == 5
