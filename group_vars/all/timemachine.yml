@@ -89,11 +89,6 @@ timemachine_settings_error: >-
   {%-       endif -%}
   {%-     endif -%}
   {%-   endfor -%}
-  {%-   if names and proxmox_address | default('') | string is not match('^(\\d{1,3}\\.){3}\\d{1,3}\\Z') -%}
-  {%-     set _ = errors.append('group_vars/all/local.yml: proxmox_address must be an IPv4 address with a Mac listed:'
-                               ~ " each Mac's share refuses SMB from it (hostsdeny), and TrueNAS matches no host name.")
-                               -%}
-  {%-   endif -%}
   {%-   if passwords is not mapping -%}
   {%-     set _ = errors.append("the vault's vault_timemachine_passwords must be a mapping of each Mac's name to its SMB"
                                ~ ' password.') -%}

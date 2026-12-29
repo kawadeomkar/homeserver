@@ -17,8 +17,10 @@ nas_present: "{{ (truenas_static_address | default('', true) | trim | length > 0
 # so a section with every value blank still means no NAS. It also refuses nas_present given on the command
 # line, as in -e nas_present=false: that makes it the string "false", which counts as true. With a NAS, it refuses
 # alert mail TrueNAS would refuse: a mail server without a sender address (truenas_mail_from, or truenas_mail_user
-# when that is an address), and an alert address without a mail server to send through; and vm_backup_storage,
-# which only a setup without a NAS reads.
+# when that is an address), and an alert address without a mail server to send through; vm_backup_storage,
+# which only a setup without a NAS reads; and a proxmox_address that is not an IPv4 address, matched to its end with
+# \Z, not $, which also matches before a final newline (a YAML block scalar gives one): the NAS exports the VM and
+# backup shares to that address alone, every SMB share refuses it (hostsdeny), and TrueNAS matches no host name.
 nas_section_error: >-
   {%- set given = {'truenas_api_cert_sha256': truenas_api_cert_sha256 | default(''),
                    'truenas_gateway': truenas_gateway | default(''),
@@ -46,6 +48,11 @@ nas_section_error: >-
   {%- if truenas_alert_email | default('', true) and not truenas_mail_server | default('', true) -%}
   {%-   set _ = mail.append('group_vars/all/local.yml sets truenas_alert_email but no truenas_mail_server for the '
                             ~ 'alerts to go through: set it, or remove the alert address.') -%}
+  {%- endif -%}
+  {%- if proxmox_address | default('') | string is not match('^(\\d{1,3}\\.){3}\\d{1,3}\\Z') -%}
+  {%-   set _ = mail.append('group_vars/all/local.yml: proxmox_address must be an IPv4 address with a NAS: the NAS '
+                            ~ 'exports the VM and backup shares to it alone, every SMB share refuses it (hostsdeny), '
+                            ~ 'and TrueNAS matches no host name.') -%}
   {%- endif -%}
   {%- if vm_backup_storage | default('', true) -%}
   {%-   set _ = mail.append('group_vars/all/local.yml sets vm_backup_storage, which is for a setup without a NAS: with '

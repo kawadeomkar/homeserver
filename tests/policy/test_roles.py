@@ -821,6 +821,21 @@ def test_backup_storage_is_for_a_setup_without_a_nas(tmp_path):
     assert resolve_on(tree, "truenas", "nas_section_error") == ""
 
 
+@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n", ""])
+def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_nas(tmp_path, address):
+    """The NAS exports the VM and backup shares to the Proxmox host's address alone and every SMB share refuses it, and
+    TrueNAS matches no host name: a host name is refused with a NAS, by every playbook, Macs and PCs listed or not, and
+    so is an address that ends in a newline, as a YAML block scalar gives it, the check holding to the very end.
+    Without a NAS it is left to the roles that read it."""
+    message = "proxmox_address must be an IPv4 address with a NAS"
+    given = json.dumps({"proxmox_address": address})
+    tree = example_tree(tmp_path / "nas")
+    assert message in resolve_on(tree, "truenas", "nas_section_error", "-e", given)
+    assert resolve_on(tree, "truenas", "nas_section_error", "-e", json.dumps({"proxmox_address": "192.0.2.20"})) == ""
+    alone = example_tree(tmp_path / "alone", PROXMOX_ONLY_LOCAL_YML)
+    assert resolve_on(alone, "truenas", "nas_section_error", "-e", given) == ""
+
+
 def test_alert_mail_follows_local_yml(tmp_path):
     """No mail server in local.yml, no mail settings and no alert service; with one, both, with authentication
     only when a user is given. The password comes from the vault."""
@@ -997,19 +1012,6 @@ def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
     secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
     secrets += [key for mac in macs if isinstance(mac, dict) for key in mac] if isinstance(macs, list) else []
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
-
-
-@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n"])
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_mac(tmp_path, address):
-    """Each share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there; an address that
-    ends in a newline, as a YAML block scalar gives it, is no address either, so the check holds to the very end."""
-    given = {
-        "timemachine_backups": [MAC],
-        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
-        "proxmox_address": address,
-    }
-    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
-    assert any("proxmox_address must be an IPv4 address with a Mac listed" in error for error in errors), errors
 
 
 def test_timemachine_present_given_with_e_is_refused(tmp_path):
@@ -1330,20 +1332,6 @@ def test_windows_backup_settings_are_checked(tmp_path, pcs, passwords, macs, exp
         [str(v) for pc in pcs if isinstance(pc, dict) for v in (*pc, pc.get("name"))] if isinstance(pcs, list) else []
     )
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
-
-
-@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n"])
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_pc(tmp_path, address):
-    """Each PC's share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there; an address
-    that ends in a newline, as a YAML block scalar gives it, is no address either, so the check holds to the very
-    end."""
-    given = {
-        "windows_backups": [PC],
-        "vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD},
-        "proxmox_address": address,
-    }
-    errors = resolve_on(example_tree(tmp_path), "truenas", "windowsbackup_settings_error", "-e", json.dumps(given))
-    assert any("proxmox_address must be an IPv4 address with a PC listed" in error for error in errors), errors
 
 
 def test_windowsbackup_present_given_with_e_is_refused(tmp_path):
