@@ -1641,11 +1641,21 @@ def test_router_play_ends_without_an_address(tmp_path):
             "asks for opnsense_backup_accept and opnsense_bootstrap_cert_sha256, but",
             id="backup-options-without-address",
         ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML).replace(
+                "kubernetes_node_addresses", "kubernetes_node_adresses"
+            ),
+            (),
+            "but no kubernetes_node_addresses, which usually means it is misspelt",
+            id="misspelt-cluster",
+        ),
     ],
 )
 def test_router_settings_that_make_no_sense_are_refused(tmp_path, local_yml, extra, message):
     """Refused before the role runs, by the play on localhost, so an inventory without the router group cannot hide
-    them."""
+    them. The cluster's settings are refused too: the DNS record follows them, and a misspelt
+    kubernetes_node_addresses would read as no cluster and delete it."""
     rc, out = argspec_pass(example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + local_yml), "router.yml", *extra)
     assert rc != 0, out[-3000:]
     assert message in out and "TASK [opnsense :" not in out, out[-3000:]

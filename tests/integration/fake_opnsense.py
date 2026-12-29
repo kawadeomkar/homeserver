@@ -128,10 +128,19 @@ def initial_state(version=RELEASE, plugins=("os-isc-dhcp",), revisions=3):
         "restores": [],
         "domain": DOMAIN,
         "dhcp_domains": [],
-        # Unbound's host overrides as saved, and as the running Unbound serves them (the last apply that started it).
-        # privileged: the key's user has "Services: Unbound"; readonly: it has "Deny config write"; fail_starts: how
-        # many applies to come Unbound fails to start after.
-        "unbound": {"hosts": [], "running": [], "applies": 0, "privileged": True, "readonly": False, "fail_starts": 0},
+        # Unbound's host overrides and their aliases as saved, and the overrides as the running Unbound serves them
+        # (the last apply that started it; None while it is stopped). privileged: the key's user has "Services:
+        # Unbound"; readonly: it has "Deny config write"; fail_starts: how many applies to come Unbound fails to start
+        # after.
+        "unbound": {
+            "hosts": [],
+            "aliases": [],
+            "running": [],
+            "applies": 0,
+            "privileged": True,
+            "readonly": False,
+            "fail_starts": 0,
+        },
     }
 
 
@@ -184,16 +193,42 @@ def host_validations(host):
     return found
 
 
+def alias(host, **given):
+    """An alias of a host override as the model keeps it: its hostname and domain empty to take the override's."""
+    entry = {"uuid": str(uuid.uuid4()), "enabled": "1", "host": host["uuid"], "hostname": "", "domain": ""}
+    return entry | {"description": ""} | {k: str(v) for k, v in given.items()}
+
+
+def unbound_names(state):
+    """Each (hostname, domain) the saved overrides and their aliases answer for, as unbound.inc's
+    unbound_add_host_entries writes them: enabled ones only, an alias taking its override's hostname or domain where it
+    gives none."""
+    unbound = state["unbound"]
+    names = []
+    for host in unbound["hosts"]:
+        if host["enabled"] != "1":
+            continue
+        names.append((host["hostname"], host["domain"]))
+        for entry in unbound["aliases"]:
+            if entry["host"] == host["uuid"] and entry["enabled"] == "1":
+                names.append((entry["hostname"] or host["hostname"], entry["domain"] or host["domain"]))
+    return names
+
+
 def unbound_starts(state):
-    """Whether Unbound starts with the saved overrides: not when one wildcard's zone is the router's own domain, a
-    DHCP domain or another wildcard's (a zone declared twice), nor while fail_starts says it fails."""
+    """Whether Unbound starts with the saved overrides, from what unbound.inc writes: a wildcard is a redirect zone,
+    the router's own domain is a zone, and the router's own name is local data under its domain or the domain of a
+    DHCP interface. Unbound stops at a zone declared twice and at local data inside a redirect zone, and while
+    fail_starts says it fails."""
     unbound = state["unbound"]
     if unbound["fail_starts"] > 0:
         unbound["fail_starts"] -= 1
         return False
-    zones = [h["domain"] for h in unbound["hosts"] if h["hostname"] == "*" and h["enabled"] == "1"]
-    taken = {state["domain"], *state["dhcp_domains"]}
-    return len(zones) == len(set(zones)) and not taken & set(zones)
+    names = unbound_names(state)
+    zones = [domain for hostname, domain in names if hostname == "*"]
+    inside = [domain for hostname, domain in names if hostname != "*"] + [state["domain"], *state["dhcp_domains"]]
+    beneath = any(domain == zone or domain.endswith("." + zone) for domain in inside for zone in zones)
+    return len(zones) == len(set(zones)) and state["domain"] not in zones and not beneath
 
 
 def running(state):
@@ -422,11 +457,24 @@ def handler(state_path, call_log, sessions, address):
                 return
             path = self.path.split("?", 1)[0]
             if path == UNBOUND + "search_host_override":
-                rows = [
-                    h | {"%rr": {"A": "A (IPv4 address)"}.get(h["rr"], h["rr"]), "isAlias": False}
-                    for h in unbound["hosts"]
-                ]
+                # searchHostOverrideAction: each override's aliases under its _children, as copies of the override
+                # with the alias's uuid, enabled, hostname, domain and description.
+                rows = []
+                for h in unbound["hosts"]:
+                    row = h | {"%rr": {"A": "A (IPv4 address)"}.get(h["rr"], h["rr"]), "isAlias": False}
+                    children = [
+                        row
+                        | {k: a[k] for k in ("uuid", "enabled", "hostname", "domain", "description")}
+                        | {"isAlias": True}
+                        for a in unbound["aliases"]
+                        if a["host"] == h["uuid"]
+                    ]
+                    rows.append(row | ({"_children": children} if children else {}))
                 self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+                return
+            if path == "/api/unbound/service/status":
+                status = "running" if unbound["running"] is not None else "stopped"
+                self.send(200, json.dumps({"status": status, "widget": {}}))
                 return
             if self.command != "POST":
                 self.send(404, json.dumps({"errorMessage": "Endpoint not found", "errorTitle": "Error"}))
@@ -454,21 +502,20 @@ def handler(state_path, call_log, sessions, address):
                     save_revision(state, "/api/unbound/settings/set_host_override made changes")
                     answer = {"result": "saved"}
             elif path.startswith(UNBOUND + "del_host_override/"):
+                # delHostOverrideAction deletes the aliases bound to the override with it.
                 answer = {"result": "not found"}
                 if found:
+                    unbound["aliases"] = [a for a in unbound["aliases"] if a["host"] != found["uuid"]]
                     unbound["hosts"].remove(found)
                     save_revision(state, "/api/unbound/settings/del_host_override made changes")
                     answer = {"result": "deleted"}
             elif path == "/api/unbound/service/reconfigure":
-                # Stop, then start: what runs after is the saved overrides, or nothing when Unbound refused them.
+                # Stop, then start: what runs after is the saved overrides, or nothing when Unbound refused them. The
+                # answer is ok either way: unbound.inc starts Unbound in the background, and pluginctl -c exits 0.
                 unbound["applies"] += 1
                 started = unbound_starts(state)
                 unbound["running"] = [dict(h) for h in unbound["hosts"]] if started else None
-                answer = (
-                    {"status": "ok"}
-                    if started
-                    else {"status": "failed", "status_msg": 'Service "unbound" failed to start.'}
-                )
+                answer = {"status": "ok"}
             else:
                 answer = {"result": "failed"}
             with LOCK:

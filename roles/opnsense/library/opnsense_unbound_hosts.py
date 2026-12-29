@@ -10,10 +10,14 @@ description:
     the rest of its own. Every other override is left alone.
   - A host named C(*) is a wildcard, every name under its domain and the domain itself. Before writing anything, it
     refuses one for the router's own domain or a DHCP domain (read from the router's newest configuration revision,
-    C(GET /api/core/backup/download/this/<id>)) or a domain another override uses, any of which would stop Unbound.
+    C(GET /api/core/backup/download/this/<id>)), or a domain another override or an alias of one uses, any of which
+    would stop Unbound. It refuses to delete a record of its own that carries aliases it did not make, which the
+    deletion would delete too; a record that moves to another domain is corrected in place, keeping them.
   - When something changed it applies the change (C(POST /api/unbound/service/reconfigure)), which stops Unbound and
-    starts it again, a few seconds without DNS on the LAN. If Unbound does not start, it puts the overrides back as
-    they were, applies them again, and fails.
+    starts it again, a few seconds without DNS on the LAN, then reads Unbound's status
+    (C(GET /api/unbound/service/status)), since the restart answers ok whether Unbound starts or not. If Unbound is
+    not running within O(service_wait) seconds, it puts the overrides back as they were, applies them again, and
+    fails.
 options:
   hosts:
     description: The records wanted. An empty list deletes the role's own and adds none.
@@ -41,6 +45,10 @@ options:
     description: What marks the overrides as this role's, at the start of their description.
     type: str
     default: homeserver
+  service_wait:
+    description: Seconds to wait for Unbound to run again after a restart.
+    type: int
+    default: 30
 attributes:
   check_mode:
     support: full
@@ -61,7 +69,7 @@ added:
   elements: str
   returned: success
 updated:
-  description: The records corrected.
+  description: The records corrected, each with the fields that change.
   type: list
   elements: str
   returned: success
@@ -84,14 +92,27 @@ records:
 import xml.etree.ElementTree as ET
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client
-from ansible.module_utils.opnsense_unbound import FIELDS, UnboundError, conflicts, name, owned, plan, record
+from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client, service_status
+from ansible.module_utils.opnsense_unbound import (
+    FIELDS,
+    UnboundError,
+    bound_aliases,
+    change,
+    conflicts,
+    fields,
+    line,
+    name,
+    owned,
+    plan,
+    record,
+)
 
 SEARCH = "/api/unbound/settings/search_host_override"
 ADD = "/api/unbound/settings/add_host_override"
 SET = "/api/unbound/settings/set_host_override/"
 DELETE = "/api/unbound/settings/del_host_override/"
 APPLY = "/api/unbound/service/reconfigure"
+STATUS = "/api/unbound/service/status"
 
 
 def router_domains(api):
@@ -118,10 +139,14 @@ def saved(answer, what):
     return answer
 
 
-def apply(api):
-    """Restart Unbound with the saved overrides: '' when it started, else what the router said."""
+def apply(api, wait):
+    """Restart Unbound with the saved overrides: '' once it runs, else what went wrong. The restart answers ok
+    whether Unbound starts or not, so its status says."""
     answer = api.post(APPLY)
-    return "" if answer.get("status") == "ok" else str(answer.get("status_msg") or answer)
+    if answer.get("status") != "ok":
+        return str(answer.get("status_msg") or answer)
+    status = service_status(api, STATUS, "running", timeout=wait)
+    return "" if status == "running" else f"Unbound is {status} after the restart"
 
 
 def undo(api, journal):
@@ -155,6 +180,7 @@ def main():
             ),
         ),
         owner=dict(type="str", default="homeserver"),
+        service_wait=dict(type="int", default=30),
     )
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
     owner = module.params["owner"]
@@ -174,17 +200,19 @@ def main():
         module.fail_json(msg="Nothing was written to the router. " + " ".join(problems))
 
     add, update, delete = plan(rows, wanted, owner)
-    mine = sorted(name(row) for row in rows if owned(row, owner))
+    problems = bound_aliases(rows, delete)
+    if problems:
+        module.fail_json(msg="Nothing was written to the router. " + " ".join(problems))
+    mine = sorted(line(fields(row)) for row in rows if owned(row, owner))
+    after = sorted(line(entry) for entry in wanted)
     result = dict(
         changed=bool(add or update or delete),
         added=[name(entry) for entry in add],
-        updated=[name(entry) for _, _, entry in update],
+        updated=[change(before, entry) for _, before, entry in update],
         deleted=[name(before) for _, before in delete],
         applied=False,
         records=sorted(name(entry) for entry in wanted),
-        diff=dict(
-            before="\n".join(mine) + "\n" if mine else "", after="\n".join(sorted(name(e) for e in wanted)) + "\n"
-        ),
+        diff=dict(before="\n".join(mine) + "\n" if mine else "", after="\n".join(after) + "\n" if after else ""),
     )
     if not result["changed"] or module.check_mode:
         if not result["changed"]:
@@ -217,23 +245,31 @@ def main():
         )
 
     try:
-        refused = apply(api)
-        if refused:
-            left = undo(api, journal)
-            again = apply(api)
-            module.fail_json(
-                msg=f"Unbound did not start with the changed overrides ({refused}). The role put them back"
-                + (f", but could not undo everything ({'; '.join(left)})" if left else "")
-                + (
-                    " and Unbound started again with them."
-                    if not again
-                    else f" and Unbound did not start again either ({again}): the LAN has no DNS until it does. "
-                    "Check Services > Unbound DNS > Host Overrides and its log in the web UI."
-                ),
-                **result,
-            )
+        refused = apply(api, module.params["service_wait"])
     except OPNsenseError as exc:
-        module.fail_json(msg=f"the overrides were saved, but applying them failed: {exc}", **result)
+        module.fail_json(
+            msg=f"The overrides were saved, but restarting Unbound with them failed ({exc}): whether it runs is "
+            "unknown, and the LAN has no DNS while it does not. Check Services > Unbound DNS and its log in the web "
+            "UI.",
+            **result,
+        )
+    if refused:
+        left = undo(api, journal)
+        try:
+            again = apply(api, module.params["service_wait"])
+        except OPNsenseError as exc:
+            again = str(exc)
+        module.fail_json(
+            msg=f"Unbound did not start with the changed overrides ({refused}). The role put them back"
+            + (f", but could not undo everything ({'; '.join(left)})" if left else "")
+            + (
+                " and Unbound started again with them."
+                if not again
+                else f" and Unbound did not start again either ({again}): the LAN has no DNS until it does. "
+                "Check Services > Unbound DNS > Host Overrides and its log in the web UI."
+            ),
+            **result,
+        )
     result["applied"] = True
     module.exit_json(**result)
 

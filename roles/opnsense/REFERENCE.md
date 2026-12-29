@@ -219,6 +219,16 @@ Description: Configure the OPNsense router through its API - its configuration b
   
   
 
+  - **opnsense_service_wait**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 30
+  
+    - **Description**: Seconds to wait for a service the role restarts to run again before putting its change back.
+  
+  
+  
+
   - **opnsense_dns_records**
     - **Required**: False
     - **Type**: list
@@ -278,8 +288,9 @@ Description: Configure the OPNsense router through its API - its configuration b
 | [opnsense_bootstrap_cert_sha256](defaults/main.yml#L46)   | str |  |    
 | [opnsense_restore_wait](defaults/main.yml#L48)   | int | `900` |    
 | [opnsense_restore_poll](defaults/main.yml#L49)   | int | `15` |    
-| [opnsense_dns_records](defaults/main.yml#L54)   | NoneType | `None` |    
-| [opnsense_owner](defaults/main.yml#L57)   | str | `homeserver` |    
+| [opnsense_service_wait](defaults/main.yml#L52)   | int | `30` |    
+| [opnsense_dns_records](defaults/main.yml#L57)   | NoneType | `None` |    
+| [opnsense_owner](defaults/main.yml#L60)   | str | `homeserver` |    
 
 
 

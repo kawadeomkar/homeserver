@@ -7,6 +7,7 @@
   opnsense_unbound_hosts:  # noqa: args
     hosts: "{{ opnsense_dns_records }}"
     owner: "{{ opnsense_owner }}"
+    service_wait: "{{ opnsense_service_wait }}"
   register: opnsense_dns_state
 
 - name: dns | Say what the DNS records are

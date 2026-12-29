@@ -165,9 +165,11 @@ role's: the role adds, corrects and deletes only overrides so marked, and never 
 - **A change restarts Unbound:** OPNsense applies overrides by stopping Unbound and starting it again, a few seconds
   without DNS on the LAN. A run that changes nothing restarts nothing.
 - **Refused before anything is written:** a wildcard for the router's own domain (System → Settings → General) or a
-  DHCP domain, which would declare the zone twice and stop Unbound, and an override of the router's own inside the
-  apps' domain, which the wildcard would hide.
-- **Put back if Unbound does not start:** the role restores the overrides as they were, applies them again and fails,
+  DHCP domain, under which Unbound already answers for the router's own name, and an override or an alias inside the
+  apps' domain: Unbound does not start with either. Give the apps another domain (`kubernetes_domain`). The role does
+  not delete its record while an alias you made is bound to it, since that would delete the alias too.
+- **Put back if Unbound does not start:** the restart answers ok either way, so the role reads Unbound's status for
+  half a minute; if it is not running, the role restores the overrides as they were, applies them again and fails,
   saying whether Unbound started then. If it did not, the LAN has no DNS until it does: check the overrides and
   Unbound's log in the web UI.
 - **Without a cluster** the role keeps no record, and deletes one a cluster left; a setup without the router in

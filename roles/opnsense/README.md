@@ -62,11 +62,19 @@ downloads; the router keeps the last 100.
 **DNS records**, with `opnsense_dns_records` (null leaves Unbound alone): `opnsense_unbound_hosts` keeps them among
 Unbound's host overrides (`api/unbound/settings/*_host_override`), marked as the role's by a description starting
 "`opnsense_owner`:", and adds, corrects and deletes only those (`module_utils/opnsense_unbound.py`). A hostname of `*`
-is a wildcard, every name under the domain: one for the router's own domain or a DHCP domain (read from the newest
-configuration revision), or one with another override inside its domain, is refused before anything is written, since
-Unbound would declare the zone twice or hide the override. A change is applied with `api/unbound/service/reconfigure`,
-which restarts Unbound; if it does not start, the overrides are put back and applied again, and the run fails. Its user
-needs "Services: Unbound" and not "Deny config write" (`scripts/runbooks/opnsense.md`, sections 1 and 7).
+is a wildcard, every name under the domain, which OPNsense writes as a redirect zone. One for the router's own domain
+or a DHCP domain (read from the newest configuration revision), under which Unbound keeps the router's own name, or one
+with another override or an alias of one inside its domain (the search lists an override's aliases under its
+`_children`), is refused before anything is written: Unbound does not start with a zone declared twice or a name inside
+a redirect zone. A record that moves to another domain is corrected in place, and one carrying aliases the role did not
+make is not deleted, since deleting an override deletes its aliases. A change is applied with
+`api/unbound/service/reconfigure`, which restarts Unbound and answers ok whether it starts or not: in 26.7 Unbound
+starts in the background and `pluginctl -c` exits 0 either way, so the module then asks `api/unbound/service/status`
+until it says running, for `opnsense_service_wait` seconds. If it does not, the overrides are put back and applied
+again, and the run fails. Its user needs "Services: Unbound" and not "Deny config write"
+(`scripts/runbooks/opnsense.md`, sections 1 and 7). The play asserts the cluster's settings
+(`kubernetes_settings_error`) as well as the router's: a misspelt `kubernetes_node_addresses` would read as no cluster
+and delete the record.
 
 The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore` and `opnsense_unbound_hosts`, with one client in
 `module_utils/opnsense_api.py` (the API with a key pair, the web UI with a session; Python's standard library only),
@@ -95,6 +103,7 @@ the stages before it left. The filter `opnsense_backup_pick` orders the backups 
 | `opnsense_bootstrap_host`, `opnsense_bootstrap_port` | `""`, `443` | Where a fresh install answers; empty, the router's own address |
 | `opnsense_bootstrap_cert_sha256` | `""` | The fresh install's certificate, once checked, for one run |
 | `opnsense_restore_wait`, `opnsense_restore_poll` | `900`, `15` | Seconds to wait for the router after a restore, and between questions |
+| `opnsense_service_wait` | `30` | Seconds to wait for Unbound to run again after a restart before putting the change back |
 | `opnsense_dns_records` | `null` | DNS records kept among Unbound's host overrides, each `{hostname, domain, address, description}`; null leaves Unbound alone, `[]` deletes the role's own |
 | `opnsense_owner` | `homeserver` | What marks the router's objects as the role's, at the start of their description |
 
@@ -155,7 +164,7 @@ for the router, and the router play's pre-tasks and role, which `tests/policy/te
 against
 `tests/integration/fake_opnsense.py`, an HTTPS server written from OPNsense 26.7's source (opnsense/core
 `stable/26.7`: `FirmwareController::infoAction`, `BackupController`'s backups and download, Unbound's host overrides
-and its reconfigure, and `www/diag_backup.php`'s restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s
+with their aliases, its reconfigure (ok whether Unbound starts or not) and its status, and `www/diag_backup.php`'s restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s
 CSRF check). It listens on two ports, the router's
 own address with the pinned certificate and a fresh install's with a certificate of its own, and serves the history,
 the download, the login form, the CSRF check (403 without the session's token) and the Restore page, a wrong key pair
@@ -165,13 +174,14 @@ server whose certificate was not the pinned one. The tests cover the read and th
 no pin, a refused key, no address, the backups (first, unchanged, a new revision, a router that does not descend from
 the newest backup) and the restores (onto the router as it is known, onto one that runs the backup already, onto a
 fresh install, a wrong root password, an interface mismatch), and the DNS record (added, unchanged, drift corrected,
-moved to another domain, deleted without a cluster, an override made by hand left alone; refused for the router's own
-domain, a DHCP domain or an override inside the domain; put back when Unbound does not start, once or twice; a key
-without "Services: Unbound" or with "Deny config write"); no password, key or secret the configuration holds may
-reach Ansible's output.
+moved to another domain with an alias made by hand kept, deleted without a cluster but not while it carries that
+alias, an override made by hand left alone; refused for the router's own domain, a DHCP domain, an override or an
+alias inside the domain; put back when Unbound does not start, once or twice; kept when the cluster's section is
+misspelt; a key without "Services: Unbound" or with "Deny config write"); no password, key or secret the configuration
+holds may reach Ansible's output.
 
 `tests/unit/test_opnsense_client.py` covers the client, `opnsense_info`'s parsing, the encrypted format against the
-openssl command both ways, and the web pages' parsing; `tests/unit/test_opnsense_filters.py` the backups' names and
+openssl command both ways, the web pages' parsing, and the wait for a service's status; `tests/unit/test_opnsense_filters.py` the backups' names and
 order; `tests/unit/test_opnsense_unbound.py` the DNS records' plan and refusals. `tests/policy/test_roles.py` runs
 the play's argument-spec pass, the DNS records with and without a cluster, and checks each of `router_settings_error`'s
 refusals and the inventory without the `router` group.

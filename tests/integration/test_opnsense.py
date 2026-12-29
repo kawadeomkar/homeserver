@@ -33,7 +33,7 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fake_opnsense  # noqa: E402
-from test_idempotence import expect, free_port, read, run, write  # noqa: E402
+from test_idempotence import NODE_MACS, SMALL_SIZES, expect, free_port, read, run, write  # noqa: E402
 
 PLAYBOOK = "router.yml"
 ROUTER = "127.0.0.1"
@@ -123,6 +123,7 @@ def router_vars(router, **more):
         "opnsense_bootstrap_port": router["bootstrap"],
         "opnsense_restore_poll": 1,
         "opnsense_restore_wait": 30,
+        "opnsense_service_wait": 1,
         # group_vars/router/dns.yml reads the cluster's switch from group_vars/all/kubernetes.yml: without node
         # addresses, as here, there is no cluster and the role keeps no DNS record of its own.
         **more,
@@ -384,7 +385,17 @@ def test_restore_stops_for_the_console_when_the_interfaces_do_not_match(router):
 
 
 # ---------------------------------------------------------------------------------------------- the DNS record ---
-CLUSTER = {"kubernetes_node_addresses": {"homeserver-cp-1": "192.0.2.30"}, "kubernetes_lb_traefik_ip": "192.0.2.40"}
+# A cluster without a NAS that passes kubernetes_settings_error, which router.yml asserts.
+CLUSTER = {
+    "proxmox_address": "192.0.2.20",
+    "kubernetes_node_addresses": {"homeserver-cp-1": "192.0.2.30", "homeserver-worker-1": "192.0.2.31"},
+    "kubernetes_node_macs": NODE_MACS,
+    "kubernetes_node_sizes": SMALL_SIZES,
+    "kubernetes_lb_range": "192.0.2.40-192.0.2.49",
+    "kubernetes_lb_traefik_ip": "192.0.2.40",
+    "kubernetes_lb_frigate_ip": "192.0.2.41",
+    "flux_sync_url": "https://github.com/example/homeserver.git",
+}
 WILDCARD = "*.homeserver.internal → 192.0.2.40"
 
 
@@ -400,6 +411,14 @@ def by_hand(router, **host):
     """An override made in the web UI, which the role must leave alone."""
     state = read(router["state"])
     state["unbound"]["hosts"].append(fake_opnsense.host_override(**host))
+    write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
+
+
+def alias_by_hand(router, hostname, **given):
+    """An alias made in the web UI on the override of that hostname, which the role must leave alone."""
+    state = read(router["state"])
+    host = next(h for h in state["unbound"]["hosts"] if h["hostname"] == hostname)
+    state["unbound"]["aliases"].append(fake_opnsense.alias(host, **given))
     write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
 
 
@@ -438,12 +457,28 @@ def test_dns_record_follows_the_cluster(router):
     write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
     drifted = run(PLAYBOOK, router_vars(router, **CLUSTER))
     expect(drifted, "opnsense", changed=True, note="drift corrected")
-    assert f"corrected {WILDCARD}" in drifted[2] and ours(router)[0]["server"] == "192.0.2.40"
+    assert f"corrected {WILDCARD} (server 192.0.2.41 → 192.0.2.40)" in drifted[2], drifted[2][-3000:]
+    assert ours(router)[0]["server"] == "192.0.2.40"
 
+    # Another domain corrects the same override, keeping an alias made on it by hand.
+    alias_by_hand(router, "*", hostname="", domain="apps.example.net")
+    uuid = ours(router)[0]["uuid"]
     moved = run(PLAYBOOK, router_vars(router, **CLUSTER, kubernetes_domain="apps.example"))
     expect(moved, "opnsense", changed=True, note="another domain")
-    assert "added *.apps.example → 192.0.2.40; deleted *.homeserver.internal → 192.0.2.40" in moved[2], moved[2][-3000:]
-    assert [h["domain"] for h in ours(router)] == ["apps.example"]
+    said = "corrected *.apps.example → 192.0.2.40 (domain homeserver.internal → apps.example)"
+    assert said in moved[2], moved[2][-3000:]
+    assert [(h["uuid"], h["domain"]) for h in ours(router)] == [(uuid, "apps.example")]
+    assert [a["domain"] for a in unbound(router)["aliases"]] == ["apps.example.net"]
+
+    # Deleting the record would delete that alias too: refused, nothing written.
+    before_gone = read(router["state"])
+    rc, _, out = run(PLAYBOOK, router_vars(router))
+    assert rc != 0 and "Nothing was written to the router." in out, out[-3000:]
+    assert "aliases bound to it (*.apps.example.net)" in out, out[-3000:]
+    assert read(router["state"])["unbound"] == before_gone["unbound"]
+    state = read(router["state"])
+    state["unbound"]["aliases"] = []
+    write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
 
     gone = run(PLAYBOOK, router_vars(router))
     expect(gone, "opnsense", changed=True, note="no cluster any more")
@@ -466,14 +501,25 @@ def test_dns_record_follows_the_cluster(router):
         pytest.param(
             {"host": {"hostname": "ha", "domain": "homeserver.internal", "server": "192.0.2.30"}},
             {},
-            "The router's own override ha.homeserver.internal (no description) is inside homeserver.internal",
+            "The router's override ha.homeserver.internal (no description) is inside homeserver.internal",
             id="inside",
+        ),
+        pytest.param(
+            {
+                "host": {"hostname": "nas", "domain": "lan.example", "server": "192.0.2.20"},
+                "alias": {"hostname": "files", "domain": "homeserver.internal"},
+            },
+            {},
+            "The router's alias files.homeserver.internal (no description) is inside homeserver.internal",
+            id="alias-inside",
         ),
     ],
 )
 def test_dns_record_that_would_stop_unbound_is_refused(router, setup, more, message):
     if "host" in setup:
         by_hand(router, **setup["host"])
+    if "alias" in setup:
+        alias_by_hand(router, setup["host"]["hostname"], **setup["alias"])
     if "dhcp_domains" in setup:
         state = read(router["state"])
         state["dhcp_domains"] = setup["dhcp_domains"]
@@ -487,12 +533,26 @@ def test_dns_record_that_would_stop_unbound_is_refused(router, setup, more, mess
 
 @pytest.mark.parametrize(("failures", "said"), [(1, "and Unbound started again with them."), (2, "the LAN has no DNS")])
 def test_dns_record_is_put_back_when_unbound_does_not_start(router, failures, said):
+    """The restart answers ok whether Unbound starts or not, as 26.7's does: its status says it is stopped."""
     state = read(router["state"])
     state["unbound"]["fail_starts"] = failures
     write(router["state"], state)
     rc, _, out = run(PLAYBOOK, router_vars(router, **CLUSTER))
     assert rc != 0 and "Unbound did not start with the changed overrides" in out and said in out, out[-3000:]
+    assert "(Unbound is stopped after the restart)" in out, out[-3000:]
     assert ours(router) == [] and unbound(router)["applies"] == 2
+
+
+def test_dns_record_is_kept_when_the_cluster_section_is_misspelt(router):
+    """A misspelt kubernetes_node_addresses would read as no cluster, and delete the record: router.yml asserts the
+    cluster's settings, as kubernetes.yml does."""
+    first = run(PLAYBOOK, router_vars(router, **CLUSTER))
+    expect(first, "opnsense", changed=True, note="the record added")
+    before = read(router["state"])
+    misspelt = {("kubernetes_node_adresses" if k == "kubernetes_node_addresses" else k): v for k, v in CLUSTER.items()}
+    rc, _, out = run(PLAYBOOK, router_vars(router, **misspelt))
+    assert rc != 0 and "but no kubernetes_node_addresses, which usually means it is misspelt" in out, out[-3000:]
+    assert read(router["state"])["unbound"] == before["unbound"]
 
 
 @pytest.mark.parametrize(

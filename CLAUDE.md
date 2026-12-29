@@ -82,7 +82,7 @@ Thirteen roles, run by the playbooks at the top of the tree. The inventory has f
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
-| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked, touch an object it did not mark as its own |
+| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked, change an object it did not mark as its own, bar the whole configuration in a restore it is asked for |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
 | `proxmox_storage` | the NFS storages (`pvesm`), the boot delay and the wait for them at boot | remove a storage |

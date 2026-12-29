@@ -16,6 +16,7 @@ import json
 import re
 import secrets
 import ssl
+import time
 from urllib.parse import urlencode
 
 
@@ -334,6 +335,18 @@ def open_client(module):
         cert_sha256=params["api_cert_sha256"],
         timeout=params["api_timeout"],
     )
+
+
+def service_status(api, path, want, timeout=30, poll=2, sleep=time.sleep, clock=time.monotonic):
+    """A service's status (GET api/<module>/service/status: running, stopped, disabled or unknown) once it is want,
+    or as it is when timeout seconds have passed. A reconfigure answers before the service it starts is up, and answers
+    ok when it never comes up: Unbound's start runs in the background, and pluginctl exits 0 either way."""
+    deadline = clock() + timeout
+    while True:
+        status = str(api.get(path).get("status") or "unknown")
+        if status == want or clock() >= deadline:
+            return status
+        sleep(poll)
 
 
 def pick(source, keys):

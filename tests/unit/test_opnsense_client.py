@@ -169,3 +169,38 @@ def test_the_pages_messages_are_read_without_their_buttons():
     assert api.alerts(RESTORED, "info") == ["The configuration has been restored. The system is rebooting now."]
     assert api.alerts(REFUSED, "danger") == ["The uploaded file could not be decrypted.", "Another & more."]
     assert api.alerts(RESTORED, "danger") == [] and api.alerts(REFUSED, "info") == []
+
+
+class Statuses:
+    """An API client whose service status answers come from a list, the last one repeated, and a clock that moves only
+    when the caller sleeps."""
+
+    def __init__(self, *answers):
+        self.answers, self.asked, self.now = list(answers), 0, 0.0
+
+    def get(self, path):
+        assert path == "/api/unbound/service/status"
+        self.asked += 1
+        return {"status": self.answers[min(self.asked, len(self.answers)) - 1]}
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize(
+    ("answers", "status", "asked"),
+    [
+        (["running"], "running", 1),
+        (["stopped", "stopped", "running"], "running", 3),
+        (["stopped"], "stopped", 4),
+        ([None], "unknown", 4),
+    ],
+)
+def test_a_service_status_is_waited_for_until_the_deadline(answers, status, asked):
+    """A restart answers before the service is up, so its status is asked again every poll seconds until it says
+    want or timeout seconds have passed, and the last answer is returned."""
+    client = Statuses(*answers)
+    found = api.service_status(
+        client, "/api/unbound/service/status", "running", 6, 2, sleep=client.sleep, clock=lambda: client.now
+    )
+    assert (found, client.asked) == (status, asked)

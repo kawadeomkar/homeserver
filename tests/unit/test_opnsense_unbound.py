@@ -23,6 +23,11 @@ def row(uuid, **given):
     return base | given
 
 
+def alias(domain, enabled="1"):
+    """An alias as search_host_override lists it under its override's _children: no hostname takes the override's."""
+    return {"uuid": "a", "enabled": enabled, "hostname": "", "domain": domain, "description": "", "isAlias": True}
+
+
 def ours(uuid, **given):
     entry = unbound.record(WILDCARD, "homeserver") | given
     return row(uuid, **entry)
@@ -68,10 +73,14 @@ def test_the_plan_adds_corrects_and_deletes_only_its_own():
     add, update, delete = unbound.plan([drifted], wanted, "homeserver")
     assert (add, delete) == ([], []) and update == [("o", unbound.fields(drifted), wanted[0])]
 
-    # Another domain is another record: the old one goes.
+    # Another domain is the same override corrected, which keeps any alias bound to it.
     moved = [unbound.record({**WILDCARD, "domain": "apps.example"}, "homeserver")]
     add, update, delete = unbound.plan([ours("o")], moved, "homeserver")
-    assert add == moved and update == [] and [uuid for uuid, _ in delete] == ["o"]
+    assert add == [] and delete == [] and update == [("o", unbound.fields(ours("o")), moved[0])]
+    # Another name, or another type, is another record: the old one goes.
+    named = [unbound.record({**WILDCARD, "hostname": "apps"}, "homeserver")]
+    add, update, delete = unbound.plan([ours("o")], named, "homeserver")
+    assert add == named and update == [] and [uuid for uuid, _ in delete] == ["o"]
 
     # Nothing wanted: its own go, the rest stay. A duplicate of its own goes too.
     assert [u for u, _ in unbound.plan([by_hand, ours("o")], [], "homeserver")[2]] == ["o"]
@@ -86,6 +95,11 @@ def test_the_plan_adds_corrects_and_deletes_only_its_own():
         ([], ["HomeServer.Internal."], ["is the router's own domain or a DHCP domain"]),
         ([row("h", hostname="*", domain="homeserver.internal", server="192.0.2.9")], [], ["is inside homeserver"]),
         ([row("h", hostname="ha", domain="lab.homeserver.internal", description="HA")], [], ["(HA) is inside"]),
+        ([row("h", hostname="nas", domain="lan.example", _children=[alias("homeserver.internal")])], [], ["alias"]),
+        ([row("h", hostname="nas", domain="homeserver.internal", enabled="0", _children=[alias("")])], [], []),
+        ([row("h", hostname="nas", domain="lan.example", _children=[alias("homeserver.internal", "0")])], [], []),
+        ([row("h", hostname="nas", domain="lan.example", _children=[alias("")])], [], []),
+        ([ours("o", _children=[alias("")])], [], ["alias *.homeserver.internal"]),
         ([row("h", hostname="ha", domain="homeserver.internal", enabled="0")], [], []),
         ([row("h", hostname="ha", domain="otherhomeserver.internal")], [], []),
         ([ours("o", server="192.0.2.41")], [], []),
@@ -103,3 +117,24 @@ def test_a_record_wanted_twice_is_found():
 
 def test_a_record_is_said_with_its_address():
     assert unbound.name(unbound.record(WILDCARD, "homeserver")) == "*.homeserver.internal → 192.0.2.40"
+
+
+def test_a_correction_says_every_field_that_changes():
+    entry = unbound.record(WILDCARD, "homeserver")
+    before = entry | {"addptr": "1", "description": ""}
+    assert unbound.change(before, entry) == (
+        "*.homeserver.internal → 192.0.2.40 (addptr 1 → 0, description (empty) → homeserver: the apps)"
+    )
+    assert unbound.line(before) == "*.homeserver.internal → 192.0.2.40 (A, enabled, PTR) "
+    disabled = unbound.line(entry | {"enabled": "0"})
+    assert disabled == "*.homeserver.internal → 192.0.2.40 (A, disabled) homeserver: the apps"
+
+
+def test_a_record_carrying_aliases_is_not_deleted():
+    """del_host_override deletes the aliases bound to the override with it, so a record of the role's own that holds
+    any is not deleted."""
+    bound = ours("o", _children=[alias("") | {"hostname": "files"}])
+    _, _, delete = unbound.plan([bound], [], "homeserver")
+    (problem,) = unbound.bound_aliases([bound], delete)
+    assert "*.homeserver.internal → 192.0.2.40" in problem and "(files.homeserver.internal)" in problem
+    assert unbound.bound_aliases([ours("o")], unbound.plan([ours("o")], [], "homeserver")[2]) == []

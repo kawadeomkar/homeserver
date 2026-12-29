@@ -94,6 +94,10 @@ argument_specs:
         type: int
         default: 15
         description: Seconds between the questions while waiting.
+      opnsense_service_wait:
+        type: int
+        default: 30
+        description: Seconds to wait for a service the role restarts to run again before putting its change back.
       opnsense_dns_records:
         type: list
         elements: dict
