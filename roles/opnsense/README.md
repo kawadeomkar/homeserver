@@ -120,8 +120,8 @@ opnsense_dns_records:
 ## This repo's router
 
 `router.yml` runs the role, and `site.yml` leaves it out. `just check router` is its dry run: the router's release
-against `opnsense_min_version`, its plugins, and its configuration against the newest backup; `just deploy router`
-backs it up when it changed; `-e opnsense_restore=latest` (or a backup's name) restores, `-e
+against `opnsense_min_version`, its plugins, the apps' DNS record, and its configuration against the newest backup;
+`just deploy router` keeps the record and backs the router up when it changed; `-e opnsense_restore=latest` (or a backup's name) restores, `-e
 opnsense_backup_accept=true` keeps a router that does not descend from the newest backup, and `-e
 opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for one run.
 
@@ -143,6 +143,10 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
   `vault_opnsense_root_password` for a restore's login as root. On a fresh install that is the password set in its
   installer, which should be the router's own root password, so that the one in the vault serves both. A fresh
   install's address is `local.yml`'s `opnsense_bootstrap_address`, or else the router's own.
+- `group_vars/router/dns.yml` holds the DNS records: with a cluster (`kubernetes_present`, from
+  `group_vars/all/kubernetes.yml`, and `local.yml`'s `kubernetes_lb_traefik_ip`), `*` under the apps' domain
+  (`kubernetes_domain`, `homeserver.internal` by default) to Traefik's address; without one, none, so a record a
+  cluster left is deleted.
 
 ## Tests
 
@@ -150,8 +154,9 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
 for the router, and the router play's pre-tasks and role, which `tests/policy/test_roles.py` holds to the real play's)
 against
 `tests/integration/fake_opnsense.py`, an HTTPS server written from OPNsense 26.7's source (opnsense/core
-`stable/26.7`: `FirmwareController::infoAction`, `BackupController`'s backups and download, and `www/diag_backup.php`'s
-restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s CSRF check). It listens on two ports, the router's
+`stable/26.7`: `FirmwareController::infoAction`, `BackupController`'s backups and download, Unbound's host overrides
+and its reconfigure, and `www/diag_backup.php`'s restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s
+CSRF check). It listens on two ports, the router's
 own address with the pinned certificate and a fresh install's with a certificate of its own, and serves the history,
 the download, the login form, the CSRF check (403 without the session's token) and the Restore page, a wrong key pair
 answered 401. It decrypts an upload with the openssl command, as the router does, answers anything else 404, so an
@@ -159,12 +164,16 @@ unexpected call fails the test, and logs whether each request carried credential
 server whose certificate was not the pinned one. The tests cover the read and the release floor, another certificate,
 no pin, a refused key, no address, the backups (first, unchanged, a new revision, a router that does not descend from
 the newest backup) and the restores (onto the router as it is known, onto one that runs the backup already, onto a
-fresh install, a wrong root password, an interface mismatch); no password, key or secret the configuration holds may
+fresh install, a wrong root password, an interface mismatch), and the DNS record (added, unchanged, drift corrected,
+moved to another domain, deleted without a cluster, an override made by hand left alone; refused for the router's own
+domain, a DHCP domain or an override inside the domain; put back when Unbound does not start, once or twice; a key
+without "Services: Unbound" or with "Deny config write"); no password, key or secret the configuration holds may
 reach Ansible's output.
 
 `tests/unit/test_opnsense_client.py` covers the client, `opnsense_info`'s parsing, the encrypted format against the
 openssl command both ways, and the web pages' parsing; `tests/unit/test_opnsense_filters.py` the backups' names and
-order. `tests/policy/test_roles.py` runs the play's argument-spec pass and checks each of `router_settings_error`'s
+order; `tests/unit/test_opnsense_unbound.py` the DNS records' plan and refusals. `tests/policy/test_roles.py` runs
+the play's argument-spec pass, the DNS records with and without a cluster, and checks each of `router_settings_error`'s
 refusals and the inventory without the `router` group.
 
 ## Reference
