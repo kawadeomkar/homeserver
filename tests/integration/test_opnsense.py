@@ -123,11 +123,8 @@ def router_vars(router, **more):
         "opnsense_bootstrap_port": router["bootstrap"],
         "opnsense_restore_poll": 1,
         "opnsense_restore_wait": 30,
-        # group_vars/router/dns.yml reads the cluster's settings, which group_vars/all/kubernetes.yml holds: without
-        # a cluster, as here, the role keeps no DNS record of its own.
-        "kubernetes_present": False,
-        "kubernetes_domain_default": "homeserver.internal",
-        "kubernetes_lb_traefik_ip": "",
+        # group_vars/router/dns.yml reads the cluster's switch from group_vars/all/kubernetes.yml: without node
+        # addresses, as here, there is no cluster and the role keeps no DNS record of its own.
         **more,
     }
 
@@ -387,7 +384,7 @@ def test_restore_stops_for_the_console_when_the_interfaces_do_not_match(router):
 
 
 # ---------------------------------------------------------------------------------------------- the DNS record ---
-CLUSTER = {"kubernetes_present": True, "kubernetes_lb_traefik_ip": "192.0.2.40"}
+CLUSTER = {"kubernetes_node_addresses": {"homeserver-cp-1": "192.0.2.30"}, "kubernetes_lb_traefik_ip": "192.0.2.40"}
 WILDCARD = "*.homeserver.internal → 192.0.2.40"
 
 

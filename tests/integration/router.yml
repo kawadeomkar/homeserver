@@ -6,6 +6,7 @@
   hosts: router
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/kubernetes.yml
     - ../../group_vars/all/router.yml
     - ../../group_vars/router/connection.yml
     - ../../group_vars/router/backup.yml
