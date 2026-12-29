@@ -64,6 +64,31 @@ def test_each_declaration_names_playbooks_plays_roles_files_and_tasks_the_tree_h
                     assert (ROOT / "roles" / file).is_file(), f"{stage.label} · {step.label}: no file roles/{file}"
 
 
+def test_every_role_a_declared_play_runs_has_a_step():
+    """A role added to a play needs a step of its stage, by the role, the play or one of the role's task files: a task
+    that matches no step is drawn inside its neighbour's (Step's docstring), so the new role's work would show as the
+    step before it."""
+    missing = []
+    for recipe in recipes.RECIPES:
+        plays = {
+            f"{file}:{play['name']}": (file, play) for playbook in recipe.playbooks for file, play in plays_of(playbook)
+        }
+        for named, (file, play) in plays.items():
+            stages = [stage for stage in recipe.stages if file in stage.plays or named in stage.plays]
+            for entry in play.get("roles") or []:
+                role = entry["role"] if isinstance(entry, dict) else entry
+                if not any(
+                    role in step.roles or named in step.plays or any(f.startswith(f"{role}/tasks/") for f in step.files)
+                    for stage in stages
+                    for step in stage.steps
+                ):
+                    where = " or ".join(repr(stage.label) for stage in stages) or "no stage (add one)"
+                    missing.append(
+                        f"{named} runs {role}: add Step(<label>, roles=({role!r},)) to {recipe.name}'s {where}"
+                    )
+    assert missing == [], "filter_plugins/live_recipes.py:\n" + "\n".join(missing)
+
+
 # The playbooks just deploy runs that site.yml does not import yet, each a stage after site's.
 DEPLOY_ALONE = ["router.yml"]
 

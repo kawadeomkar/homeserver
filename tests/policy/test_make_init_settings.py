@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import yaml
-from helpers import example_tree, resolve_on
+from helpers import example_tree, resolve_on, template_names
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "init"))
@@ -103,3 +103,87 @@ def test_every_setting_is_of_a_kind_make_init_can_ask():
         assert s.section in cfg.SECTIONS, s.key
         assert s.need in ("required", "recommended", "optional"), s.key
         assert s.after is None or s.after in cfg.BY_KEY, s.key
+
+
+# What a template may read that no file of the repo sets and local.yml does not give either: Ansible's own variables
+# and Jinja's globals.
+ANSIBLE_NAMES = {
+    "groups",
+    "group_names",
+    "hostvars",
+    "inventory_hostname",
+    "inventory_hostname_short",
+    "inventory_dir",
+    "playbook_dir",
+    "role_path",
+    "omit",
+    "lookup",
+    "query",
+    "q",
+    "now",
+    "range",
+    "dict",
+    "lipsum",
+    "cycler",
+    "joiner",
+    "namespace",
+}
+
+
+def set_in_tasks(item) -> set[str]:
+    """What plays and tasks set: their vars, set_fact's facts, register's results and loop_control's loop_var."""
+    names = set()
+    if isinstance(item, list):
+        for inner in item:
+            names |= set_in_tasks(inner)
+    elif isinstance(item, dict):
+        names |= set(item.get("vars") or {}) if isinstance(item.get("vars"), dict) else set()
+        for key in ("ansible.builtin.set_fact", "set_fact"):
+            names |= set(item.get(key) or {}) - {"cacheable"} if isinstance(item.get(key), dict) else set()
+        names |= {item["register"]} if isinstance(item.get("register"), str) else set()
+        names |= {(item.get("loop_control") or {}).get("loop_var") or "item"}
+        for value in item.values():
+            names |= set_in_tasks(value)
+    return names
+
+
+def set_by_the_repo() -> set[str]:
+    """Every variable a tracked file sets: the group_vars, each role's options, defaults and vars, and what the
+    playbooks and the roles' tasks set."""
+    names = set()
+    for path in (ROOT / "group_vars").glob("*/*.yml"):
+        names |= set(yaml.safe_load(path.read_text()) or {})
+    for role in (ROOT / "roles").iterdir():
+        for part in ("defaults", "vars"):
+            if (role / part / "main.yml").is_file():
+                names |= set(yaml.safe_load((role / part / "main.yml").read_text()) or {})
+        specs = role / "meta" / "argument_specs.yml"
+        if specs.is_file():
+            for entry in yaml.safe_load(specs.read_text())["argument_specs"].values():
+                names |= set(entry.get("options") or {})
+        for path in (role / "tasks").glob("*.yml"):
+            names |= set_in_tasks(yaml.safe_load(path.read_text()))
+    for path in ROOT.glob("*.yml"):
+        names |= set_in_tasks(yaml.safe_load(path.read_text()))
+    return names
+
+
+def test_every_setting_the_group_vars_read_from_local_yml_is_in_the_example():
+    """A variable the tracked group_vars read that no tracked file sets is a setting of local.yml (the vault's secrets
+    are checked above): it is in local.yml.example, and so in just init's questions, or a misspelt or new setting
+    would read as unset with no question asking for it."""
+    read = {}
+    for path in sorted((ROOT / "group_vars").glob("*/*.yml")):
+        for name in sorted(template_names(yaml.safe_load(path.read_text()) or {})):
+            read.setdefault(name, str(path.relative_to(ROOT)))
+    unset = set(read) - set_by_the_repo() - ANSIBLE_NAMES
+    missing = sorted(
+        f"{name} ({read[name]})"
+        for name in unset
+        if not name.startswith(("ansible_", "vault_")) and name not in example_keys()
+    )
+    assert missing == [], (
+        "the group_vars read these from local.yml, but group_vars/all/local.yml.example does not show them, so just "
+        "init never asks for them: add each to the example, with its comment, and to scripts/init/settings.py: "
+        + ", ".join(missing)
+    )

@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jinja2
+import jinja2.nodes
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,3 +117,24 @@ def resolve_on(tree, host, expression, *extra):
     )
     assert rc == 0, out[-3000:]
     return json.JSONDecoder().raw_decode(out[out.index("{") :])[0]["msg"]
+
+
+# The template syntax of Ansible's own extensions, so every value the group_vars hold parses.
+TEMPLATES = jinja2.Environment(extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"])
+# What Jinja itself gives a template: a for loop's loop, a macro's own.
+JINJA_OWN = {"loop", "self", "caller", "varargs", "kwargs"}
+
+
+def template_names(value):
+    """The variables the templates in a value (a string, or any string inside a list or mapping) read and do not set
+    themselves, by name: what the value needs from elsewhere. A name a template sets anywhere, in a set or a for, is
+    its own wherever it is read, which Jinja's own find_undeclared_variables does not grant one set inside an if."""
+    if isinstance(value, dict):
+        return set().union(*(template_names(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(template_names(v) for v in value))
+    if isinstance(value, str) and ("{{" in value or "{%" in value):
+        names = list(TEMPLATES.parse(value).find_all(jinja2.nodes.Name))
+        own = {name.name for name in names if name.ctx in ("store", "param")}
+        return {name.name for name in names if name.ctx == "load"} - own - JINJA_OWN
+    return set()
