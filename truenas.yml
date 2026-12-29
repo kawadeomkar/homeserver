@@ -35,7 +35,6 @@
         fail_msg: "{{ timemachine_settings_error | join(' ') }}"
         quiet: true
       tags: [always]
-    # TEMPORARY (branch tmp/windows-backup).
     - name: Refuse an incomplete Windows backups section
       ansible.builtin.assert:
         that: windowsbackup_settings_error | length == 0

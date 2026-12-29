@@ -1,0 +1,40 @@
+---
+# The SMB stage (roles/truenas's truenas_smb) for every machine that backs up to the NAS over SMB: the Macs, with Time
+# Machine (group_vars/nas/timemachine.yml), and the Windows PCs, with Veeam Agent (group_vars/nas/windowsbackup.yml).
+# Each of those files makes its own machines' logins, passwords, directory owners and shares; this one hands the stage
+# them together, with what they share: the SMB settings, the API key's user out of SMB, and the service, which the stage
+# starts after checking that no SMB login it does not list exists. Everything here is empty without a Mac or a PC, so
+# the stage does nothing but keep the SMB service stopped.
+
+# The SMB service with a Mac or a PC. aapl_extensions is required for a Time Machine share. Transport encryption is
+# required, which makes signing mandatory too: the LAN is flat, and signing stops a relayed or tampered session; Windows
+# 10 and 11 support both. SMB1 and NTLMv1 stay off; multichannel stays off (one network path, and the setting a reported
+# smbfs kernel panic suspected); no master-browser election, which serves NetBIOS browsing, which nothing here uses: a
+# PC types its share's path. Two settings are pinned to TrueNAS's defaults, since either set by hand would undo the
+# rest unseen: auxiliary parameters (smb_options) come after encryption and NTLM in smb.conf, and a group in
+# admin_group gets Samba's override of every file's permissions, every machine's backup included.
+truenas_smb_settings: >-
+  {{ {'aapl_extensions': true, 'encryption': 'REQUIRED', 'enable_smb1': false, 'ntlmv1_auth': false,
+      'multichannel': false, 'localmaster': false, 'smb_options': '', 'admin_group': none}
+     if timemachine_present or windowsbackup_present else {} }}
+
+# A login per machine, for SMB alone, the Macs' first.
+truenas_users: "{{ truenas_users_timemachine + truenas_users_windowsbackup }}"
+# Each active machine's login password, set when a login is made, and after that only when reset (each runbook's
+# rotating the password: scripts/runbooks/timemachine.md, scripts/runbooks/windowsbackup.md).
+truenas_user_passwords: "{{ truenas_user_passwords_timemachine | combine(truenas_user_passwords_windowsbackup) }}"
+# The API key's user is a full administrator, and today an SMB login too: out of SMB before the service starts.
+truenas_api_user_smb: "{{ false if timemachine_present or windowsbackup_present else none }}"
+
+# One owner and 0700 on each machine's directory.
+truenas_permissions: "{{ truenas_permissions_timemachine + truenas_permissions_windowsbackup }}"
+
+# Each machine's share, the Macs' first.
+truenas_smb_shares: "{{ truenas_smb_shares_timemachine + truenas_smb_shares_windowsbackup }}"
+
+# The SMB service, the SMB stage's alone: started while a Mac or a PC backs up, after the stage's check that no SMB
+# login it does not list exists, and stopped otherwise, with none or every one retired, which no check stands in the way
+# of. A login made by hand that the check names goes in local.yml's truenas_smb_closed_users, read by the role directly.
+truenas_smb_service: >-
+  {{ {'enabled': true, 'state': 'started'} if timemachine_active or windowsbackup_active
+     else {'enabled': false, 'state': 'stopped'} }}

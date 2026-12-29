@@ -13,7 +13,8 @@ It is stricter than TrueNAS in two places: an update's purpose without its optio
 options in from their defaults (normalize_legacy_fields), which would quietly reset them; and an update whose Time
 Machine options name no vuid gets a new one, as the API's description says, where 25.10.7 keeps the old. Users'
 password hashes are stand-ins
-(password_hash), not TrueNAS's, and the SMB shares know the TIMEMACHINE_SHARE purpose alone. The periodic snapshot
+(password_hash), not TrueNAS's, and the SMB shares know two purposes alone, TIMEMACHINE_SHARE and DEFAULT_SHARE, each
+with its own options (api/v25_10_5/smb.py). The periodic snapshot
 tasks, mail and alert services, alert.list, and the pools' health, capacity and scan follow the TrueNAS API v25.10
 reference (api.truenas.com) rather than a capture, times as the API sends them ({"$date": milliseconds}), and
 mail.config returns the password as set, as the reference documents. The disks follow TrueNAS 25.10.7's middleware
@@ -1454,31 +1455,54 @@ class FakeTrueNAS:
             "hostsdeny": [],
         }
     )
+    # A plain share's options: exactly these three. Its mDNS and Apple-extension checks are a Time Machine share's.
+    DEFAULT_OPTIONS = types.MappingProxyType({"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": []})
+    PURPOSE_OPTIONS = types.MappingProxyType(
+        {"TIMEMACHINE_SHARE": TIMEMACHINE_OPTIONS, "DEFAULT_SHARE": DEFAULT_OPTIONS}
+    )
+
+    def purpose_options(self, purpose, where):
+        """The options a purpose has, with their defaults; a purpose the fake does not know is refused."""
+        if purpose not in self.PURPOSE_OPTIONS:
+            raise CallError(f"{where}.purpose: the fake knows only {' and '.join(sorted(self.PURPOSE_OPTIONS))}")
+        return self.PURPOSE_OPTIONS[purpose]
+
+    def share_options(self, purpose, given, where):
+        """A share's options, replaced whole: each one not given its purpose's default. Only a Time Machine share has
+        a vuid, and one not given is made anew."""
+        options = {**self.purpose_options(purpose, where), **(given or {})}
+        if purpose == "TIMEMACHINE_SHARE":
+            options["vuid"] = options["vuid"] or str(uuid.uuid4())
+        return options
 
     def check_smb_share(self, data, where):
-        """sharing.smb's model and validation, for what the fake knows: a Time Machine share."""
+        """sharing.smb's model and validation, for what the fake knows: a Time Machine share and a plain one."""
         unknown = set(data) - self.SMB_SHARE_FIELDS
         if unknown:
             raise CallError(f"{where}: Extra inputs are not permitted: {sorted(unknown)}")
         # api/v25_10_5/smb.py refuses options without purpose. Purpose without options it fills in from their defaults
         # (normalize_legacy_fields); the fake refuses that too, so no test passes on an update that would reset them.
+        # So the purpose is always there to choose the options by.
         if "purpose" in data and "options" not in data:
             raise CallError(f"{where}: Value error, You must set `options` if you set `purpose`.")
         if "options" in data and "purpose" not in data:
             raise CallError(f"{where}: Value error, You must set `purpose` if you set `options`.")
-        if "options" in data and set(data["options"] or {}) - set(self.TIMEMACHINE_OPTIONS):
-            extra = sorted(set(data["options"]) - set(self.TIMEMACHINE_OPTIONS))
-            raise CallError(f"{where}.options: Extra inputs are not permitted: {extra}")
+        if "options" in data:
+            known = self.purpose_options(data["purpose"], where)
+            extra = sorted(set(data["options"] or {}) - set(known))
+            if extra:
+                raise CallError(f"{where}.options: Extra inputs are not permitted: {extra}")
 
     def validate_smb_share(self, share, where):
-        if share["purpose"] != "TIMEMACHINE_SHARE":
-            raise CallError(f"{where}.purpose: the fake knows only TIMEMACHINE_SHARE")
+        self.purpose_options(share["purpose"], where)
         others = [sh for sh in self.s["smb_shares"] if sh["id"] != share.get("id")]
         if any(sh["name"].casefold() == share["name"].casefold() for sh in others):
             raise CallError(f"{where}.name: Share names are case-insensitive and must be unique", errname="EEXIST")
         path = share["path"]
         if not path.startswith("/mnt/") or path[5:] not in self.s["datasets"]:
             raise CallError(f"{where}.path: {path}: path does not exist.", errname="ENOENT")
+        if share["purpose"] != "TIMEMACHINE_SHARE":
+            return
         if share["enabled"] and not self.s["network"]["service_announcement"]["mdns"]:
             raise CallError(
                 f"{where}.purpose: mDNS must be enabled in order to use an SMB share as a time machine target."
@@ -1506,8 +1530,7 @@ class FakeTrueNAS:
             "audit": {"enable": False, "watch_list": [], "ignore_list": []},
             **copy.deepcopy(data),
         }
-        share["options"] = {**self.TIMEMACHINE_OPTIONS, **(data.get("options") or {})}
-        share["options"]["vuid"] = share["options"]["vuid"] or str(uuid.uuid4())
+        share["options"] = self.share_options(share["purpose"], data.get("options"), "sharingsmb_create")
         self.validate_smb_share(share, "sharingsmb_create")
         self.s.setdefault("smb_shares", []).append(share)
         self.mutated()
@@ -1522,8 +1545,7 @@ class FakeTrueNAS:
         if "options" in data:
             # The options are replaced whole, each one not given its default. Stricter than TrueNAS 25.10.7, which
             # keeps the old vuid: one not given is made anew, as the API's description says.
-            new["options"] = {**self.TIMEMACHINE_OPTIONS, **(data["options"] or {})}
-            new["options"]["vuid"] = new["options"]["vuid"] or str(uuid.uuid4())
+            new["options"] = self.share_options(new["purpose"], data["options"], "sharingsmb_update")
         self.validate_smb_share(new, "sharingsmb_update")
         share.clear()
         share.update(new)

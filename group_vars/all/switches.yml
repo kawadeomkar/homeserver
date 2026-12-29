@@ -14,6 +14,7 @@ switch_sources:
   haos_present: haos_mac
   router_present: opnsense_address
   timemachine_present: timemachine_backups
+  windowsbackup_present: windows_backups
 
 # Empty when every switch is a boolean; otherwise one message for each switch given with -e.
 switches_error: >-

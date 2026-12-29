@@ -1,9 +1,8 @@
 ---
-# TEMPORARY (branch tmp/windows-backup): a place on the NAS for Windows PCs' backups while the backup tool is chosen
-# (docs/WINDOWS-BACKUP-RESEARCH.md). local.yml's windows_backups, each PC's SMB password from the vault's
-# vault_windowsbackup_passwords, and the check truenas.yml asserts first. What the NAS is handed is derived in
-# group_vars/nas/windowsbackup.yml. The setting is read here and never set: group_vars/all/ is read alphabetically and
-# the last file wins, so a value set in this file would override local.yml's.
+# Windows PCs' backups on the NAS with Veeam Agent (scripts/runbooks/windowsbackup.md): local.yml's windows_backups,
+# each PC's SMB password from the vault's vault_windowsbackup_passwords, and the check truenas.yml asserts first. What
+# the NAS is handed is derived in group_vars/nas/windowsbackup.yml. Both settings are read here and never set:
+# group_vars/all/ is read alphabetically and the last file wins, so a value set in this file would override local.yml's.
 
 # The PCs local.yml lists, retired ones included; none without the setting.
 windowsbackup_pcs: >-
@@ -22,7 +21,9 @@ windowsbackup_active: >-
   {{ out }}
 
 # What the playbooks refuse in the section, each message naming the PC and never a password; empty when it passes.
-# The uids are checked against the Macs' too, since both are logins on the one NAS.
+# A name is matched to its end with \Z, not $, which also matches before a final newline (a YAML block scalar gives
+# one). The uids are checked against the Macs' too, since both are logins on the one NAS; timemachine_settings_error,
+# always asserted beside this one, need not check the other way.
 windowsbackup_settings_error: >-
   {%- set errors = [] -%}
   {%- set pcs = windows_backups | default([], true) -%}
@@ -30,7 +31,8 @@ windowsbackup_settings_error: >-
   {%- set mac_uids = timemachine_macs | select('mapping') | map(attribute='uid', default=none) | list -%}
   {%- if windowsbackup_present is not boolean -%}
   {%-   set _ = errors.append('windowsbackup_present is worked out from windows_backups in group_vars/all/local.yml,'
-                             ~ ' not set: given with -e it is a string, which counts as true whatever it says.') -%}
+                             ~ ' not set: given with -e it is a string, which counts as true whatever it says. To back'
+                             ~ ' no PC up, leave windows_backups out.') -%}
   {%- endif -%}
   {%- if pcs is string or pcs is mapping or pcs is not iterable -%}
   {%-   set _ = errors.append('group_vars/all/local.yml: windows_backups is a list of PCs, each with name, quota_gib'
@@ -44,13 +46,22 @@ windowsbackup_settings_error: >-
                                  ~ ' quota_gib and uid.') -%}
   {%-     else -%}
   {%-       set name = pc.name | default('', true) | string -%}
+  {#-       What local.yml gives is shown only when 16 characters or fewer: a password, 20 or more, never is. -#}
   {%-       set label = 'windows_backups: ' ~ ((name if name | length <= 16 else 'an entry whose name is too long to'
                                                ~ ' show') if name else 'an entry without a name') -%}
-  {%-       if pc | list | reject('in', ['name', 'quota_gib', 'uid', 'retired']) | list -%}
-  {%-         set _ = errors.append(label ~ ': an entry has name, quota_gib, uid and, once the PC is retired, retired,'
-                                   ~ ' nothing else.') -%}
+  {%-       set unknown = pc | list | reject('in', ['name', 'quota_gib', 'uid', 'retired']) | list -%}
+  {%-       if unknown -%}
+  {%-         set shown = unknown | map('string') | select('match', '^.{1,16}$') | list -%}
+  {%-         set _ = errors.append(label ~ ': unknown key(s) ' ~ (shown | join(', ') if shown else '')
+                                   ~ (' and ' if shown and shown | length < unknown | length else '')
+                                   ~ ((('one' if unknown | length - shown | length == 1
+                                        else (unknown | length - shown | length) | string) ~ ' too long to show')
+                                      if shown | length < unknown | length else '')
+                                   ~ '; an entry has name, quota_gib, uid and, once the PC is retired, retired.') -%}
   {%-       endif -%}
-  {%-       if pc.name | default(none) is not string or name is not match('^[a-z0-9][a-z0-9-]{0,15}$') -%}
+  {%-       if pc.name | default(none) is not string -%}
+  {%-         set _ = errors.append(label ~ ': the name must be text, such as desktop: quoted, if it is all digits.') -%}
+  {%-       elif name is not match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
   {%-         set _ = errors.append(label ~ ': the name must be 1 to 16 lower-case letters, digits and hyphens,'
                                    ~ ' starting with a letter or a digit: it names a dataset, a login and a share.') -%}
   {%-       elif name in names -%}
@@ -82,16 +93,24 @@ windowsbackup_settings_error: >-
   {%-   endfor -%}
   {%-   if names and proxmox_address | default('') | string is not match('^(\\d{1,3}\\.){3}\\d{1,3}$') -%}
   {%-     set _ = errors.append('group_vars/all/local.yml: proxmox_address must be an IPv4 address with a PC listed:'
-                               ~ " each PC's share refuses SMB from it (hostsdeny).") -%}
+                               ~ " each PC's share refuses SMB from it (hostsdeny), and TrueNAS matches no host name.")
+                               -%}
   {%-   endif -%}
   {%-   if passwords is not mapping -%}
-  {%-     set _ = errors.append("the vault's vault_windowsbackup_passwords must be a mapping of each PC's name to its"
-                               ~ ' SMB password.') -%}
+  {%-     set _ = errors.append("the vault's vault_windowsbackup_passwords must be a mapping of each PC's name to its SMB"
+                               ~ ' password.') -%}
   {%-   else -%}
+  {#-     With no PC listed, a password left in the vault is read by nothing: Windows backups turned off keep it. -#}
   {%-     for name in passwords if names and name not in names -%}
-  {%-       set _ = errors.append("the vault's vault_windowsbackup_passwords has a key windows_backups does not list,"
-                                 ~ ' not shown here in case it is a password: each line under it is <name>: <password>'
-                                 ~ ' (just vault).') -%}
+  {#-       A key is shown only when it could be a PC's name: one that cannot may be a password typed as a key. -#}
+  {%-       if name is string and name is match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
+  {%-         set _ = errors.append("the vault's vault_windowsbackup_passwords has a password for " ~ name ~ ', which'
+                                   ~ ' windows_backups does not list: remove it, or add the PC.') -%}
+  {%-       else -%}
+  {%-         set _ = errors.append("the vault's vault_windowsbackup_passwords has a key that is no PC's name, not"
+                                   ~ ' shown here in case it is a password: each line under it is <name>: <password>'
+                                   ~ ' (just vault).') -%}
+  {%-       endif -%}
   {%-     endfor -%}
   {%-   endif -%}
   {%- endif -%}

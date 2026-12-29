@@ -21,6 +21,8 @@ timemachine_active: >-
   {{ out }}
 
 # What the playbooks refuse in the section, each message naming the Mac and never a password; empty when it passes.
+# A name is matched to its end with \Z, not $, which also matches before a final newline (a YAML block scalar gives
+# one).
 timemachine_settings_error: >-
   {%- set errors = [] -%}
   {%- set macs = timemachine_backups | default([], true) -%}
@@ -57,7 +59,7 @@ timemachine_settings_error: >-
   {%-       endif -%}
   {%-       if mac.name | default(none) is not string -%}
   {%-         set _ = errors.append(label ~ ': the name must be text, such as laptop: quoted, if it is all digits.') -%}
-  {%-       elif name is not match('^[a-z0-9][a-z0-9-]{0,15}$') -%}
+  {%-       elif name is not match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
   {%-         set _ = errors.append(label ~ ': the name must be 1 to 16 lower-case letters, digits and hyphens,'
                                    ~ ' starting with a letter or a digit: it names a dataset, a login and a share.') -%}
   {%-       elif name in names -%}
@@ -99,7 +101,7 @@ timemachine_settings_error: >-
   {#-     With no Mac listed, a password left in the vault is read by nothing: Time Machine turned off keeps it. -#}
   {%-     for name in passwords if names and name not in names -%}
   {#-       A key is shown only when it could be a Mac's name: one that cannot may be a password typed as a key. -#}
-  {%-       if name is string and name is match('^[a-z0-9][a-z0-9-]{0,15}$') -%}
+  {%-       if name is string and name is match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
   {%-         set _ = errors.append("the vault's vault_timemachine_passwords has a password for " ~ name ~ ', which'
                                    ~ ' timemachine_backups does not list: remove it, or add the Mac.') -%}
   {%-       else -%}

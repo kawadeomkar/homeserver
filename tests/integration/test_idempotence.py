@@ -68,6 +68,7 @@ MAIL_PASSWORD = "mail-password-sentinel-6c1f"
 ROTATED_MAIL_PASSWORD = "mail-password-sentinel-rotated-91ad"
 TM_PASSWORD = "tm-password-sentinel-3e7a"
 ROTATED_TM_PASSWORD = "tm-password-sentinel-rotated-c05b"
+WB_PASSWORD = "wb-password-sentinel-5d2b"
 
 
 def free_port():
@@ -807,6 +808,129 @@ def test_truenas_role_backs_up_a_mac(nas):
 
     for out in outputs:
         assert TM_PASSWORD not in out and fake_truenas.password_hash(TM_PASSWORD) not in out
+        assert fake_truenas.API_KEY not in out
+
+
+PC = {"name": "desktop", "quota_gib": 1024, "uid": 3201}
+PC_DATASET = "persistent/windowsbackup/desktop"
+
+
+def pc_tasks(state):
+    """The PC's snapshot tasks, (kind, kept, unit, hour, day of week, enabled), as the fake NAS holds them."""
+    return sorted(
+        (
+            t["naming_schema"].split("-")[0],
+            t["lifetime_value"],
+            t["lifetime_unit"],
+            t["schedule"]["hour"],
+            t["schedule"]["dow"],
+            t["enabled"],
+        )
+        for t in state["snapshot_tasks"]
+        if t["dataset"] == PC_DATASET
+    )
+
+
+def test_truenas_role_backs_up_a_pc(nas):
+    """This repo's configuration with a PC alone in local.yml's windows_backups, no Mac: its dataset with a quota and
+    no refquota, a daily and a weekly snapshot task at 06:00, an SMB-only login, its directory's owner and a plain
+    share that refuses the Proxmox host, the API key's user out of SMB, and SMB started by the SMB stage, which the
+    services stage alone never does. Then the PC retired, its login, share and tasks closed and SMB stopped, and its
+    entry deleted, with no refusal and nothing deleted on the NAS."""
+    extra = {**nas_vars(nas), "windows_backups": [PC], "vault_windowsbackup_passwords": {"desktop": WB_PASSWORD}}
+    outputs = []
+    with fresh_nas(nas):
+        result = run("truenas.yml", extra, args=["--tags", "truenas_services"])
+        expect(result, "truenas", note="the services stage alone")
+        assert smb_state(nas)[3]["cifs"]["state"] == "STOPPED", "the services stage started SMB"
+
+        result = run("truenas.yml", extra, check=True)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=True, note="dry run with a PC")
+        result = run("truenas.yml", extra)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=True, note="first run with a PC")
+        result = run("truenas.yml", extra)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=0, note=f"second run with a PC (changed: {changed_tasks(result[2])})")
+        result = run("truenas.yml", extra, check=True)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=0, note="dry run after applying, with a PC")
+
+        s, users, share, services = smb_state(nas)
+        assert s["datasets"][PC_DATASET]["quota"]["rawvalue"] == str(1024 * 2**30)
+        assert s["datasets"][PC_DATASET]["refquota"]["rawvalue"] == "0"
+        assert s["datasets"]["persistent/windowsbackup"]["quota"]["rawvalue"] == str(1024 * 2**30)
+        assert pc_tasks(s) == [("daily", 14, "DAY", "06", "*", True), ("weekly", 4, "WEEK", "06", "7", True)]
+        assert (users["wb-desktop"]["uid"], users["wb-desktop"]["smb"]) == (3201, True)
+        assert users["wb-desktop"]["password"] == fake_truenas.password_hash(WB_PASSWORD)
+        assert users[fake_truenas.API_USER]["smb"] is False
+        assert s["paths"][f"/mnt/{PC_DATASET}"]["mode"] == 0o700 and not s["paths"][f"/mnt/{PC_DATASET}"]["acl"]
+        assert (share["name"], share["purpose"], share["enabled"]) == ("wb-desktop", "DEFAULT_SHARE", True)
+        assert share["options"] == {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": [PROXMOX_ADDRESS]}
+        assert services["cifs"]["enable"] and services["cifs"]["state"] == "RUNNING"
+        assert s["smb"]["encryption"] == "REQUIRED" and not s["smb"]["enable_smb1"]
+        assert len(s["shares"]) == len(EXPECTED_SHARES), "the NFS shares changed"
+
+        retired = {**extra, "windows_backups": [{**PC, "retired": True}], "vault_windowsbackup_passwords": ""}
+        result = run("truenas.yml", retired)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=True, note="the PC retired")
+        expect(run("truenas.yml", retired), "truenas", changed=0, note="the PC retired, second run")
+        s, users, share, services = smb_state(nas)
+        assert (users["wb-desktop"]["smb"], users["wb-desktop"]["locked"]) == (False, True)
+        assert share["enabled"] is False and services["cifs"]["state"] == "STOPPED" and not services["cifs"]["enable"]
+        assert [enabled for *_, enabled in pc_tasks(s)] == [False, False]
+
+        gone = {**extra, "windows_backups": [], "vault_windowsbackup_passwords": ""}
+        expect(run("truenas.yml", gone), "truenas", changed=0, note="the retired PC's entry deleted")
+        s = smb_state(nas)[0]
+        assert PC_DATASET in s["datasets"] and s["smb_shares"] and "wb-desktop" in {u["username"] for u in s["users"]}
+
+    for out in outputs:
+        assert WB_PASSWORD not in out and fake_truenas.password_hash(WB_PASSWORD) not in out
+        assert fake_truenas.API_KEY not in out
+
+
+def test_smb_keeps_running_for_a_pc_once_every_mac_is_retired(nas):
+    """A Mac and a PC back up together, each with its own share; the Mac retired, SMB keeps running for the PC, whose
+    login and share stay open."""
+    mac = {"name": "laptop", "quota_gib": 2048, "uid": 3101}
+    both = {
+        **nas_vars(nas),
+        "timemachine_backups": [mac],
+        "vault_timemachine_passwords": {"laptop": TM_PASSWORD},
+        "windows_backups": [PC],
+        "vault_windowsbackup_passwords": {"desktop": WB_PASSWORD},
+    }
+    outputs = []
+    with fresh_nas(nas):
+        result = run("truenas.yml", both)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=True, note="first run with a Mac and a PC")
+        expect(run("truenas.yml", both), "truenas", changed=0, note="second run with a Mac and a PC")
+        s, users, _, services = smb_state(nas)
+        shares = {sh["name"]: sh for sh in s["smb_shares"]}
+        assert {name: sh["purpose"] for name, sh in shares.items()} == {
+            "tm-laptop": "TIMEMACHINE_SHARE",
+            "wb-desktop": "DEFAULT_SHARE",
+        }
+        assert users["tm-laptop"]["smb"] and users["wb-desktop"]["smb"] and services["cifs"]["state"] == "RUNNING"
+
+        mac_retired = {**both, "timemachine_backups": [{**mac, "retired": True}], "vault_timemachine_passwords": ""}
+        result = run("truenas.yml", mac_retired)
+        outputs.append(result[2])
+        expect(result, "truenas", changed=True, note="the Mac retired beside the PC")
+        expect(run("truenas.yml", mac_retired), "truenas", changed=0, note="the Mac retired, second run")
+        s, users, _, services = smb_state(nas)
+        shares = {sh["name"]: sh["enabled"] for sh in s["smb_shares"]}
+        assert shares == {"tm-laptop": False, "wb-desktop": True}
+        assert (users["tm-laptop"]["smb"], users["wb-desktop"]["smb"]) == (False, True)
+        assert services["cifs"]["enable"] and services["cifs"]["state"] == "RUNNING", "SMB stopped with the PC active"
+
+    for out in outputs:
+        for password in (TM_PASSWORD, WB_PASSWORD):
+            assert password not in out and fake_truenas.password_hash(password) not in out
         assert fake_truenas.API_KEY not in out
 
 

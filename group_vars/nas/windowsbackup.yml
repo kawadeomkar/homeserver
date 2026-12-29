@@ -1,13 +1,15 @@
 ---
-# TEMPORARY (branch tmp/windows-backup): Windows PCs' backups on the NAS, from local.yml's windows_backups
-# (group_vars/all/windowsbackup.yml): for each PC a dataset, a weekly snapshot task, an SMB-only login, its directory's
-# owner and a plain SMB share, all wb-<name> or <name>. The lists here are added to the Macs' in
-# group_vars/nas/timemachine.yml, which hands the SMB stage both, and in group_vars/nas/truenas.yml.
+# Windows PCs' backups on the NAS, with Veeam Agent for Microsoft Windows (scripts/runbooks/windowsbackup.md), from
+# local.yml's windows_backups (group_vars/all/windowsbackup.yml): for each PC a dataset, a daily and a weekly snapshot
+# task, an SMB-only login, its directory's owner and a plain SMB share, all wb-<name> or <name>. Everything here is empty
+# without a PC. group_vars/nas/truenas.yml takes the datasets and the snapshot tasks in, and group_vars/nas/smb.yml the
+# logins, passwords, owners and shares, with the SMB settings and the service they share with the Macs'. Veeam's job
+# is made on the PC by hand, since its free edition imports none.
 
 # The PCs' datasets sit under one of their own on the redundant pool, made with the SMB preset (case-insensitive, NFSv4
 # ACLs), as the Macs' are. Compression, atime and the 128K record size are inherited from the pool's root: 128K is what
 # TrueNAS asks of a Veeam dataset too. sync stays STANDARD, as there is no UPS. One limit, the quota, snapshots
-# included: a backup tool writes plain files here, so a full dataset is a failed run the tool reports, not writes failing
+# included: Veeam writes plain files here, so a full dataset is a failed run that Veeam reports, not writes failing
 # inside a disk image as with Time Machine, and no refquota is needed.
 windowsbackup_dataset_root: "{{ nas_pools.persistent }}/windowsbackup"
 truenas_datasets_windowsbackup: >-
@@ -23,21 +25,31 @@ truenas_datasets_windowsbackup: >-
   {%- endif -%}
   {{ out }}
 
-# A weekly snapshot of each PC's dataset, kept eight weeks: the PC holds its login's password, so anything with
-# administrator rights there can delete what it wrote, but never a snapshot. The share shows them to Windows as the
-# folder's Previous Versions. Disabled for a retired PC, so its snapshots are neither taken nor expired.
+# Each PC's dataset is snapshotted daily, kept 14 days, and weekly, kept four weeks: the PC holds its login's password,
+# so malware with administrator rights there can delete the backup files, but never a snapshot, which is the point of
+# keeping them on ZFS. Each day Veeam folds its oldest increment into the full backup and deletes it, so the snapshots
+# keep about twice a day's change for as long as they live: four weeks fit a 1 TiB quota at some 10 GiB a day, eight
+# would not. Both at 06:00, once a PC's nightly backup is done, since a snapshot taken while Veeam merges holds a
+# half-written full backup. Both allow empty snapshots, since TrueNAS destroys a batch of snapshots that are all empty
+# unless a task in it allows them. Disabled for a retired PC, so its snapshots are neither taken nor expired.
 truenas_snapshot_tasks_windowsbackup: >-
   {%- set out = [] -%}
   {%- for pc in windowsbackup_pcs -%}
-  {%-   set _ = out.append({'dataset': windowsbackup_dataset_root ~ '/' ~ pc.name,
-                            'naming_schema': 'weekly-%Y-%m-%d_%H-%M', 'lifetime_value': 8, 'lifetime_unit': 'WEEK',
-                            'allow_empty': true, 'recursive': false, 'enabled': not (pc.retired | default(false)),
-                            'schedule': {'minute': '00', 'hour': '00', 'dom': '*', 'month': '*', 'dow': '7'}}) -%}
+  {%-   set common = {'dataset': windowsbackup_dataset_root ~ '/' ~ pc.name, 'allow_empty': true, 'recursive': false,
+                      'enabled': not (pc.retired | default(false))} -%}
+  {%-   set _ = out.append(common | combine({'naming_schema': 'daily-%Y-%m-%d_%H-%M', 'lifetime_value': 14,
+                                             'lifetime_unit': 'DAY',
+                                             'schedule': {'minute': '00', 'hour': '06', 'dom': '*', 'month': '*',
+                                                          'dow': '*'}})) -%}
+  {%-   set _ = out.append(common | combine({'naming_schema': 'weekly-%Y-%m-%d_%H-%M', 'lifetime_value': 4,
+                                             'lifetime_unit': 'WEEK',
+                                             'schedule': {'minute': '00', 'hour': '06', 'dom': '*', 'month': '*',
+                                                          'dow': '7'}})) -%}
   {%- endfor -%}
   {{ out }}
 
-# A login per PC, for SMB alone: no shell, no home, its uid pinned. A retired PC's login is closed: out of SMB, locked,
-# its password disabled.
+# A login per PC, for SMB alone: no shell, no home. Its uid is pinned, so a reinstalled NAS that imports the pool gives
+# the files back to the same number. A retired PC's login is closed: out of SMB, locked, its password disabled.
 truenas_users_windowsbackup: >-
   {%- set out = [] -%}
   {%- for pc in windowsbackup_pcs -%}
@@ -47,7 +59,7 @@ truenas_users_windowsbackup: >-
                             'password_disabled': retired}) -%}
   {%- endfor -%}
   {{ out }}
-# Set when a login is made, and after that only when reset with truenas_users_reset.
+# Set when a login is made, and after that only when reset (scripts/runbooks/windowsbackup.md, rotating the password).
 truenas_user_passwords_windowsbackup: >-
   {%- set out = [] -%}
   {%- for pc in windowsbackup_active -%}
@@ -66,9 +78,10 @@ truenas_permissions_windowsbackup: >-
   {%- endfor -%}
   {{ out }}
 
-# A plain share per PC (DEFAULT_SHARE: TrueNAS's Veeam preset needs an enterprise licence). It refuses the Proxmox
-# host's address, which every tailnet client reaches the LAN as, as the Macs' shares do; hostsallow is pinned empty,
-# since an allow list set by hand would override the deny list. A retired PC's share is disabled.
+# A plain share per PC (DEFAULT_SHARE: TrueNAS's Veeam preset needs an enterprise licence), which Veeam's job names by
+# its path. It refuses the Proxmox host's address, which every tailnet client reaches the LAN as, as the Macs' shares
+# do; hostsallow is pinned empty, since an allow list set by hand would override the deny list. Windows' Previous
+# Versions tab is not promised: it was reported empty on this TrueNAS release. A retired PC's share is disabled.
 truenas_smb_shares_windowsbackup: >-
   {%- set out = [] -%}
   {%- for pc in windowsbackup_pcs -%}
