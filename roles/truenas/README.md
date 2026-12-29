@@ -233,10 +233,10 @@ The design facts a change most often breaks:
 vault's `vault_truenas_api_key`; the static address, then `truenas_bootstrap_address`), `group_vars/nas/truenas.yml`
 holds the NAS's configuration, and `group_vars/all/storage.yml` the VM storage layout, which the Proxmox play reads too,
 so a share and the storage that mounts it cannot drift apart. Addresses, the certificate pin and the pools' disk serials
-are `local.yml`'s. The play's pre-tasks, tagged `always`, refuse `nas_section_error`, `kubernetes_settings_error` and
-`timemachine_settings_error`, and when `local.yml` gives the NAS neither address they say so and end the host before the
-role runs (`always`, since `meta` tasks honour tags; the `debug` that says why is what gives the host a recap line). SSH
-stays off on the NAS, as does every sharing service but NFS, and SMB while no Mac backs up to it (below).
+are `local.yml`'s. The play's pre-tasks, tagged `always`, refuse a switch given with `-e` (`switches_error`, first in
+every playbook), `nas_section_error`, `kubernetes_settings_error` and `timemachine_settings_error`, and when `local.yml`
+gives the NAS neither address they say so and end the host before the role runs (`always`, since `meta` tasks honour
+tags; the `debug` that says why is what gives the host a recap line). SSH stays off on the NAS, as does every sharing service but NFS, and SMB while no Mac backs up to it (below).
 
 **Pools.** The two pools are named by class, never by hardware (`nas_pools` in `group_vars/all/storage.yml`;
 `local.yml` can name them otherwise with `truenas_pool_persistent` and `truenas_pool_ephemeral`): `persistent` is

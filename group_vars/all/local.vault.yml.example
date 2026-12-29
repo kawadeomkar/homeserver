@@ -23,11 +23,11 @@ vault_truenas_mail_password: ""
 # 20 characters at least, long and random (openssl rand -base64 30 | pbcopy,
 # which prints nothing); the Mac keeps it in its keychain. Not the backup's own
 # encryption password, which never leaves the Mac and your password manager.
-# Replace the {} with an indented line per Mac, under its name:
+# Replace the "" with an indented line per Mac, under its name:
 #   vault_timemachine_passwords:
 #     laptop: <password>
 # Changing one here is not enough: scripts/runbooks/timemachine.md says how.
-vault_timemachine_passwords: {}
+vault_timemachine_passwords: ""
 
 # TEMPORARY (branch tmp/windows-backup). With Windows backups (windows_backups in
 # local.yml): each PC's SMB password, 20 characters at least, long and random
