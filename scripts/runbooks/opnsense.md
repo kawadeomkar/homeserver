@@ -170,8 +170,8 @@ role's: the role adds, corrects and deletes only overrides so marked, and never 
   not delete its record while an alias you made is bound to it, since that would delete the alias too.
 - **Put back if Unbound does not start:** the restart answers ok either way, so the role reads Unbound's status for
   half a minute; if it is not running, the role restores the overrides as they were, applies them again and fails,
-  saying whether Unbound started then. If it did not, the LAN has no DNS until it does: check the overrides and
-  Unbound's log in the web UI.
+  saying whether Unbound started then. If it did not, the LAN has no DNS until it does, or until the router is
+  restored (`just deploy router -e opnsense_restore=latest`, section 6).
 - **Without a cluster** the role keeps no record, and deletes one a cluster left; a setup without the router in
   `local.yml` needs the record made by hand.
 
