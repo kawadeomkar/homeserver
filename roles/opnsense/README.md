@@ -15,7 +15,8 @@ business; the firmware information lists what the router already knows of, and r
 validation is off and `opnsense_api_cert_sha256` pins its SHA-256. The client opens a connection for each request,
 compares the certificate the server presents, and only then sends the request, with the key pair or, for a restore, a
 password. Another certificate stops the run before anything is sent. With neither a pin nor validation, the input
-checks and the client refuse before connecting. Replacing the router's certificate means updating the pin.
+checks and the client refuse before connecting. Replacing the router's certificate means updating the pin. The
+client speaks TLS 1.2 or later, as Python's default already does, and says so for code scanning.
 
 **An older router is refused, in a dry run too.** 26.7.2 is the first release with FreeBSD-SA-26:52's WireGuard fix,
 and 26.7 the series whose API the role was written against. A development release has no release number to compare,
@@ -115,8 +116,9 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
   when it says false), an address or a fresh install's address that is not an IPv4 address, a restore, an accept or
   a bootstrap pin asked for without an address (the run would otherwise leave the router alone without a word about
   it), and the section's other settings without an address, which is what a misspelt address looks like.
-- `router.yml`'s first play, on localhost, asserts `router_settings_error` first, so a `router_present` given with
-  `-e` is refused for what it is, and refuses an inventory without the `router` group, which an inventory made before
+- `router.yml`'s first play, on localhost, asserts `switches_error` first, as every playbook does
+  (`group_vars/all/switches.yml`), so a `router_present` given with `-e` is refused for what it is; then it asserts
+  `router_settings_error`, and refuses an inventory without the `router` group, which an inventory made before
   it lacks: the router play would match no host and end without a word. The router play asserts it again, and without
   `opnsense_address` says so and ends the host before the role runs: the router stays configured by hand.
 - `group_vars/router/connection.yml` says how the role reaches the router: the address from `opnsense_address`, the

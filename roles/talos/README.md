@@ -37,11 +37,11 @@ from the workstation, and the host's variables are `group_vars/all/`'s and `grou
   nodes, so it works on a degraded cluster, when a snapshot matters most. The run says where the snapshot went, under
   `~` when it is in the home directory, and how big it is.
 
-Each of the three playbooks first asserts that `nas_section_error` and `kubernetes_settings_error` are empty, and
-ends the host, saying why, when `local.yml` names no `kubernetes_node_addresses`. `talos-upgrade.yml` and
-`etcd-snapshot.yml` begin with a play on localhost that refuses an inventory without the `kubernetes` group (one made
-before the cluster has none), whose play would otherwise match no host and end without a word; `kubernetes.yml`
-refuses it in its first play, before the VMs are made.
+Each of the three playbooks first refuses a switch given with `-e` (`switches_error`, as every playbook does), asserts
+that `nas_section_error` and `kubernetes_settings_error` are empty, and ends the host, saying why, when `local.yml`
+names no `kubernetes_node_addresses`. `talos-upgrade.yml` and `etcd-snapshot.yml` begin with a play on localhost that
+refuses an inventory without the `kubernetes` group (one made before the cluster has none), whose play would otherwise
+match no host and end without a word; `kubernetes.yml` refuses it in its first play, before the VMs are made.
 
 Every entry point first checks the role's inputs (`validate.yml`, which needs no connection and no talosctl, runs
 under every tag and gives each problem a sentence naming the variable: exactly one control plane, every node named,

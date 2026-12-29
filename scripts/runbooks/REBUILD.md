@@ -12,8 +12,8 @@ by their variable in `group_vars/all/local.yml`; the real values live only there
 | One disk of the RAIDZ1 pool (`persistent`) | The pool, degraded | Nothing until the pool is healthy: the role only imports ONLINE pools | Replace the disk and resilver (see [Known limits](#known-limits)) |
 | The single disk of `ephemeral` | Nothing: that pool and the media on it are lost, and so is the worker's system disk | A new, empty pool on a blank replacement disk, then its datasets and share | Allow pool creation and list the new disk; give the worker a new system disk and reinstall it ([dead-worker.md](dead-worker.md)) |
 | NAS network card | Everything on disk | Everything, once the NAS is reachable | Update the router's DHCP reservation to the new MAC |
-| Proxmox boot drive | VM disks on the NAS, and the VMs' nightly backups | The no-subscription repository, the upgrade, Tailscale with its guard, the NFS storages, the start-on-boot delay and the wait for the NAS, and the backup job | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, delete the old machine in Tailscale's admin console and put a new auth key in the vault; restore the VMs from their backups, then put back their disks that survived on the NAS, etcd's among them ([vm-restore.md](vm-restore.md)) |
-| Proxmox boot drive, in a setup without a NAS | The backups, if `vm_backup_storage` is a USB disk or a backup server | The repository, the upgrade, Tailscale with its guard, the check that `local-lvm` can hold VM disks, and the backup job | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, the old machine and a new auth key as above; re-add the backup storage before `just deploy proxmox`; restore the VMs ([vm-restore.md](vm-restore.md)) |
+| Proxmox boot drive | VM disks on the NAS, and the VMs' nightly backups | The no-subscription repository, the upgrade, Tailscale with its guard, the NFS storages, the start-on-boot delay and the wait for the NAS, the backup job, and the node exporter the cluster scrapes | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, delete the old machine in Tailscale's admin console and put a new auth key in the vault; restore the VMs from their backups, then put back their disks that survived on the NAS, etcd's among them ([vm-restore.md](vm-restore.md)) |
+| Proxmox boot drive, in a setup without a NAS | The backups, if `vm_backup_storage` is a USB disk or a backup server | The repository, the upgrade, Tailscale with its guard, the check that `local-lvm` can hold VM disks, the backup job, and the node exporter the cluster scrapes | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, the old machine and a new auth key as above; re-add the backup storage before `just deploy proxmox`; restore the VMs ([vm-restore.md](vm-restore.md)) |
 | The controller (this Mac) | The repo on GitHub | — | Restore the vault, `.vault_pass` and `local.yml` (or the setups directory, `~/.config/homeserver/setups`), the age key and `~/.talos/homeserver` from your password manager |
 
 ## 1. The controller
@@ -82,6 +82,9 @@ These can't be done by Ansible, because they are what it needs in order to conne
 
 ### Running it
 
+`just deploy truenas` runs `roles/truenas`, a stage at a time; its README says what each stage needs
+and what it refuses.
+
 Run one stage at a time and read each result. Every run writes a log to `logs/` with everything Ansible printed; the
 screen shows each step's progress, the reports and refusals whole, and a summary at the end (add `-v` for Ansible's own
 output as it streams). TrueNAS allows 20 API logins a
@@ -138,10 +141,16 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 
 ### Running it
 
+`just deploy proxmox` runs, in this order, `roles/proxmox_apt` (the repositories and the upgrade),
+`roles/proxmox_tailscale` (Tailscale and its guard), `roles/proxmox_storage` (the storages, the start-on-boot delay
+and the wait for the NAS), `roles/proxmox_backup` (the backup job) and `roles/proxmox_node_exporter` (the host's node
+exporter, which only the cluster's nodes may scrape, from the package lists `roles/proxmox_apt` refreshed). Each
+role's README says what it needs first.
+
 | Step | Command | Expect |
 | --- | --- | --- |
 | 1 | `just check proxmox` | A `proxmox.sources` file to write, `Enabled: false` for `pve-enterprise` and `ceph`, and no pending upgrade yet (the package lists are refreshed only for real). The plan shows `add` for the NFS storages (`homeserver-persistent`, `homeserver-ephemeral`, `claude-on-proxmox-ephemeral`, `homeserver-backup`) and, when `local.yml` names VMs to back up, `create` for the `vm-nightly` backup job, its storage pending. Without a NAS: `local-lvm: present` and nothing to add, and the backup job on `vm_backup_storage`, re-added in step 6 above. With remote access: Tailscale to install, the guard to load, with routes forwarding to turn on, and "Would log the node in with the auth key" |
-| 2 | `just deploy proxmox` | Repositories written, package lists refreshed, packages upgraded, and, since that brings a newer kernel, "Reboot the node when it is safe to": reboot the host by hand. With remote access: Tailscale installed, the guard loaded, the host logged in and, with routes, its route approved ("Nothing for the admin console to fix"). The storages added and active, start-on-boot delay set, backup job created. Without a NAS: no storage change |
+| 2 | `just deploy proxmox` | Repositories written, package lists refreshed, packages upgraded, and, since that brings a newer kernel, "Reboot the node when it is safe to": reboot the host by hand. With remote access: Tailscale installed, the guard loaded, the host logged in and, with routes, its route approved ("Nothing for the admin console to fix"). The storages added and active, start-on-boot delay set, backup job created. With a cluster: the node exporter installed and running, open to the cluster's nodes alone. Without a NAS: no storage change |
 | 3 | `just deploy proxmox` | `changed=0` |
 | 4 | `pveum aclmod /storage/claude-on-proxmox-ephemeral -user <user> -role <role>` | With a NAS: the grant for each project pool, with the user and role from that project's README, which also creates them on a fresh host |
 | 5 | [proxmox-token.md](proxmox-token.md)'s "Make it", then `just vault` | The project's Proxmox API token, which was on the old boot drive, made again with its role, user and grant, its new secret in the vault as `vault_proxmox_token_secret`; `just status vms` then reads the host. No playbook needs it: until then, `just status` alone says the Proxmox host could not be read |
@@ -157,7 +166,9 @@ VMs that other projects create on the host (claude-on-proxmox's) are theirs to r
 ## 4. Home Assistant
 
 Only after the Proxmox host is back, independent of the cluster. Its VM's definition went with the boot drive; its
-disk survives on the NAS with one, and its backups in either setup.
+disk survives on the NAS with one, and its backups in either setup. `just deploy homeassistant` runs
+`roles/proxmox_vm`, which makes or keeps the VM, then `roles/haos_onboard`, which gives a new Home Assistant its
+owner and leaves one that has an owner alone.
 
 1. **Restore VM 310 from its backup first** (`scripts/runbooks/vm-restore.md`). `just deploy homeassistant` refuses
    to create a VM whose VMID still has disks or backups, so a restore skipped here fails safe instead of a new, empty
@@ -173,7 +184,9 @@ the vault. A Home Assistant that is built new instead gets its owner account fro
 
 Only after the Proxmox host is back. The cluster's two VMs lived on the Proxmox host, so their definitions went with
 its boot drive. With a NAS the worker's data disk survives on it; without one, it comes back from last night's
-backup, and the worker's media disk, never backed up, is lost. The order is fixed:
+backup, and the worker's media disk, never backed up, is lost. `just deploy kubernetes` runs `roles/proxmox_vm` on
+the Proxmox host (the VMs), then `roles/talos` (Talos on the nodes, bootstrapped once) and `roles/flux_bootstrap`
+(Flux, the age key and the cluster's settings). The order is fixed:
 
 1. `just deploy truenas`, then `just deploy proxmox` (sections 2 and 3).
 2. **Restore the VMs from their backups first**: `scripts/runbooks/vm-restore.md`. `just deploy kubernetes` refuses

@@ -1,0 +1,29 @@
+---
+# The switches: each variable named *_present, defined in group_vars/all/ and worked out from group_vars/all/local.yml,
+# never set. Given with -e, a switch is a string, and "false" counts as true, so a run would act on what it was meant to
+# leave alone. switches_error refuses every variable named *_present that is not a boolean, and every playbook asserts
+# it as its first task (tests/policy/test_switches.py), so a new switch is refused with no check or test of its own.
+# Each section's own settings check still refuses its switch too, for a play that runs without the playbook's first
+# (--limit).
+
+# What each switch is worked out from, for the refusal's message: a local.yml setting, or the settings named in words.
+# tests/policy/test_switches.py checks that every switch group_vars/all/ defines is here.
+switch_sources:
+  nas_present: the NAS addresses
+  kubernetes_present: kubernetes_node_addresses
+  haos_present: haos_mac
+  router_present: opnsense_address
+  timemachine_present: timemachine_backups
+
+# Empty when every switch is a boolean; otherwise one message for each switch given with -e.
+switches_error: >-
+  {%- set out = [] -%}
+  {%- for name in query('ansible.builtin.varnames', '^[a-z][a-z0-9_]*_present$') | sort -%}
+  {%-   if lookup('ansible.builtin.vars', name) is not boolean -%}
+  {%-     set _ = out.append(name ~ ' is worked out from ' ~ switch_sources[name] | default('its settings')
+                             ~ ' in group_vars/all/local.yml, not set: given with -e it is a string, which counts as'
+                             ~ ' true whatever it says. Leave -e ' ~ name ~ ' off the command line, and turn the'
+                             ~ ' switch on or off in local.yml.') -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ out }}
