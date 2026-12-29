@@ -249,8 +249,9 @@ def main():
     except OPNsenseError as exc:
         module.fail_json(
             msg=f"The overrides were saved, but restarting Unbound with them failed ({exc}): whether it runs is "
-            "unknown, and the LAN has no DNS while it does not. Check Services > Unbound DNS and its log in the web "
-            "UI.",
+            "unknown, and the LAN has no DNS while it does not. Run the same command again, which reads its status; "
+            "if it does not run, just deploy router -e opnsense_restore=latest restores the router as the last run "
+            "left it.",
             **result,
         )
     if refused:
@@ -265,8 +266,8 @@ def main():
             + (
                 " and Unbound started again with them."
                 if not again
-                else f" and Unbound did not start again either ({again}): the LAN has no DNS until it does. "
-                "Check Services > Unbound DNS > Host Overrides and its log in the web UI."
+                else f" and Unbound did not start again either ({again}): the LAN has no DNS until it does, or "
+                "until the router is restored (just deploy router -e opnsense_restore=latest)."
             ),
             **result,
         )

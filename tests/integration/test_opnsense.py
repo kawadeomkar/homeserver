@@ -414,10 +414,10 @@ def by_hand(router, **host):
     write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
 
 
-def alias_by_hand(router, hostname, **given):
+def alias_by_hand(router, of, **given):
     """An alias made in the web UI on the override of that hostname, which the role must leave alone."""
     state = read(router["state"])
-    host = next(h for h in state["unbound"]["hosts"] if h["hostname"] == hostname)
+    host = next(h for h in state["unbound"]["hosts"] if h["hostname"] == of)
     state["unbound"]["aliases"].append(fake_opnsense.alias(host, **given))
     write(router["state"], fake_opnsense.save_revision(state, "/ui/unbound/overrides made changes"))
 
