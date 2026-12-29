@@ -1571,7 +1571,7 @@ def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     lines = out.splitlines()
     macs = next(i for i, line in enumerate(lines) if line.startswith(" Macs       tm-laptop backed up 2 h ago"))
     pcs = " PCs        wb-desktop backup written 5 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
-    assert lines.index(pcs) > macs, out
+    assert pcs in lines[macs + 1 :], out + json.dumps(found["windows_backups"])
     calls = nas_calls(nas)
     assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
     logged = [json.loads(line) for line in nas["calls"].read_text().splitlines()]
