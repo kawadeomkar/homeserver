@@ -101,9 +101,9 @@ and started.
   its result; Veeam Agent's own window shows the last run.
 - `just status nas` shows each PC's backup on its `PCs` line: when its newest backup file was written, its use against
   its quota, and what its snapshots hold. That time proves a run wrote a file, never that the run succeeded, which
-  event 190 says. A newest file ten days old or more is a thing to do, and so is a PC with no backup file yet or no share
-  yet, and a backup at 80% of its quota; an active PC whose share is disabled or whose dataset is missing is a problem,
-  and so is a backup at 90% of its quota.
+  event 190 says. A newest file ten days old or more is a thing to do, and so is a PC with no backup file yet or no
+  share yet, and a backup at 80% of its quota; an active PC whose share is disabled or whose dataset is missing is a
+  problem, and so is a backup at 90% of its quota.
 - After the first backup, bring one file back (Restoring, below).
 - **After the first month**: what the snapshots hold (`just status nas`, or the dataset's page) against the room
   between the backup files and the quota. If the dataset nears its quota, raise `quota_gib` and `just deploy truenas`,
@@ -159,11 +159,15 @@ back on and sends the vault's: put a new one there first, whenever the old one m
    or PC left backing up, the SMB stage stops SMB. Its password can then leave the vault, and must when the PC was lost
    or stolen: un-retiring it turns its password back on and sends the vault's. Remove the job from Veeam Agent on the
    PC, if it is still yours.
-2. The entry can stay, or go: once retired, its login is no SMB login, so deleting it is refused by nothing.
-3. **Deleting the backup itself** is by hand, the owner's alone, as for a Mac (`timemachine.md`, Retiring a Mac): in
-   TrueNAS's web UI the share (Shares, SMB), both snapshot tasks (Data Protection), the login (Credentials, Users) and
-   the dataset with its snapshots (Datasets), in that order. Remove the entry from `local.yml` first, or the next run
-   makes them again.
+2. **Keep the entry, retired, for as long as its dataset is on the NAS.** The run counts the PCs `local.yml` lists,
+   and nothing else: their parent dataset's quota is the sum of theirs, and the check of the section refuses a uid two
+   PCs share. With the entry gone and its backup kept, the parent's quota falls below what the datasets under it hold,
+   which TrueNAS refuses, or leaves the other PCs less room than their quotas say; and `just init` may offer a new PC
+   the uid the old login still holds, which the NAS refuses halfway through a run.
+3. **Deleting the backup itself** is by hand, the owner's alone, as for a Mac (`timemachine.md`, Retiring a Mac).
+   Remove the entry from `local.yml` first, or the next run makes them again; then, before the next
+   `just deploy truenas`, remove in TrueNAS's web UI the share (Shares, SMB), both snapshot tasks (Data Protection), the
+   login (Credentials, Users) and the dataset with its snapshots (Datasets), in that order.
 
 ## When the deploy refuses an SMB login
 
