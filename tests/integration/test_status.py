@@ -1230,7 +1230,8 @@ def test_tailscale_that_is_not_running_is_a_problem(tree, tmp_path):
 
 # What just status may call on the NAS, reads alone: roles/truenas's status entry point, truenas_info with its status
 # option, whose one pool.snapshot.query reads the enabled Time Machine shares' snapshots together, by name alone, and
-# whose last three reads, the disks' temperatures and the NFS clients, may each fail without the NAS going unread.
+# whose last reads, the disks' temperatures, the NFS clients and the PCs' backup files, may each fail without the NAS
+# going unread.
 NAS_READS = {
     "auth.login_with_api_key",
     "network.configuration.config",
@@ -1255,6 +1256,8 @@ NAS_READS = {
     "disk.temperatures",
     "nfs.get_nfs3_clients",
     "nfs.get_nfs4_clients",
+    "filesystem.listdir",
+    "filesystem.stat",
 }
 
 
@@ -1440,8 +1443,9 @@ def test_the_nas_is_read_through_its_api(nas_tree, nas, tmp_path):
     # One login, nothing but reads, nothing changed, and no secret anywhere.
     calls = nas_calls(nas)
     assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
-    # No Time Machine share, so no snapshot is read.
+    # No Time Machine share, so no snapshot is read, and no PC, so no file.
     assert "pool.snapshot.query" not in calls, calls
+    assert not [call for call in calls if call.startswith("filesystem.")], calls
     assert json.loads(nas["state"].read_text())["mutations"] == 0
     written = (nas_tree / ".cache" / "status" / "report.json").read_text()
     for secret in (fake_truenas.API_KEY, fake_truenas.SYSTEM_SERIAL, fake_truenas.PRIVATE_KEY):
@@ -1484,6 +1488,7 @@ def test_the_macs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     queries = [call["params"] for call in logged if call["method"] == "pool.snapshot.query"]
     datasets = ["persistent/timemachine/laptop", "persistent/timemachine/desk"]
     assert queries == [[[["dataset", "in", datasets]], {"select": ["name"]}]], queries
+    assert not [call for call in calls if call.startswith("filesystem.")], "no PC, no file read"
     assert json.loads(nas["state"].read_text())["mutations"] == 0
 
     seed_nas(nas["state"])
@@ -1495,6 +1500,98 @@ def test_the_macs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     assert todo == [("todo", "tm-laptop", "its newest Time Machine backup completed 11 d ago")], todo
     assert attention[0]["command"].startswith("on the Mac, Time Machine's settings"), attention
     assert " Macs       tm-laptop backed up 11 d ago, 0.4 / 2.0 TiB, snapshots 20 GiB" in out, out
+
+
+PCS = [
+    {"name": "desktop", "quota_gib": 1024, "uid": 3201},
+    {"name": "office", "quota_gib": 1024, "uid": 3202, "retired": True},
+]
+DESKTOP = "/mnt/persistent/windowsbackup/desktop"
+DESKTOP_JOB = f"{DESKTOP}/Job DESKTOP"
+
+
+def seed_pcs(path, newest_ago=5 * 3600):
+    """PCS' shares as roles/truenas leaves them, SMB running: desktop's backup 300 GiB of a 1 TiB quota, its snapshots
+    20 GiB, a full backup and two increments in its job's folder, the newest `newest_ago` seconds old, beside the
+    chain's metadata and a disk image copied there by hand, both newer; and office's share disabled, a retired PC's,
+    with a backup file of its own."""
+    fake = fake_truenas.FakeTrueNAS(path)
+    fake.load()
+    fake.s["datasets"]["persistent/windowsbackup"] = fake.new_dataset("persistent/windowsbackup", {})
+    for pc in PCS:
+        dataset = f"persistent/windowsbackup/{pc['name']}"
+        fake.s["datasets"][dataset] = fake.new_dataset(dataset, {"quota": str(pc["quota_gib"] * GIB)})
+        fake.m_sharing_smb_create(
+            {
+                "name": f"wb-{pc['name']}",
+                "path": f"/mnt/{dataset}",
+                "purpose": "DEFAULT_SHARE",
+                "enabled": not pc.get("retired", False),
+                "options": {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": []},
+            }
+        )
+    fake.s["space"]["persistent/windowsbackup/desktop"] = [300 * GIB, 724 * GIB]
+    fake.s["snapshot_space"] = fake.s.get("snapshot_space", {}) | {"persistent/windowsbackup/desktop": 20 * GIB}
+    now = time.time()
+    fake.s["files"] = {
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-01T020000.vbk": {"size": 200 * GIB, "mtime": now - newest_ago - 600},
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-02T020000.vib": {"size": GIB, "mtime": now - newest_ago - 86400},
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-03T020000.vib": {"size": GIB, "mtime": now - newest_ago},
+        f"{DESKTOP_JOB}/Job DESKTOP.vbm": {"size": 2**20, "mtime": now - 60},
+        f"{DESKTOP}/disk.VHDX": {"size": 215 * GIB, "mtime": now - 30},
+        "/mnt/persistent/windowsbackup/office/Job OFFICE/Job OFFICE2026-01-01T020000.vbk": {"size": GIB, "mtime": now},
+    }
+    next(s for s in fake.s["services"] if s["service"] == "cifs").update(enable=True, state="RUNNING")
+    fake.s["mutations"] = 0
+    fake.save()
+
+
+def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
+    """Each PC's backup, judged by local.yml's PCs beside the Macs, from its share, its dataset and its newest backup
+    file, in the same login and with nothing but reads: the share and its job's folder listed, each .vbk's and .vib's
+    time read, never the chain's metadata's or the disk image's, nor a retired PC's disabled share. The Macs' line
+    first, then the PCs'. Then desktop's newest file eleven days old: late, a thing to do."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    seed_nas(nas["state"])
+    seed_macs(nas["state"])
+    seed_pcs(nas["state"])
+    nas["calls"].write_text("")
+    given = nas_vars(nas, timemachine_backups=MACS, windows_backups=PCS)
+    rc, out, err = just_status(nas_tree, state, "nas", **given)
+    report = report_of(nas_tree)
+    assert rc == report["exit"] == 0, out + err
+    found = report["nas"]
+    keys = ("name", "configured", "retired", "enabled", "read", "used", "quota", "snapshots_used")
+    assert [tuple(b[key] for key in keys) for b in found["windows_backups"]] == [
+        ("wb-desktop", True, False, True, True, 300 * GIB, 2**40, 20 * GIB),
+        ("wb-office", True, True, False, False, 0, 2**40, 0),
+    ]
+    assert found["smb"] == {"enabled": True, "state": "RUNNING", "shares": 3}
+    lines = out.splitlines()
+    macs = next(i for i, line in enumerate(lines) if line.startswith(" Macs       tm-laptop backed up 2 h ago"))
+    pcs = " PCs        wb-desktop backup written 5 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
+    assert lines.index(pcs) > macs, out
+    calls = nas_calls(nas)
+    assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
+    logged = [json.loads(line) for line in nas["calls"].read_text().splitlines()]
+    listed = [call["params"] for call in logged if call["method"] == "filesystem.listdir"]
+    assert listed == [[where, [], {"select": ["name", "type"]}] for where in (DESKTOP, DESKTOP_JOB)], listed
+    read = sorted(call["params"][0] for call in logged if call["method"] == "filesystem.stat")
+    assert read == sorted(
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-0{day}T020000.{ext}" for day, ext in ((1, "vbk"), (2, "vib"), (3, "vib"))
+    )
+    assert json.loads(nas["state"].read_text())["mutations"] == 0
+
+    seed_nas(nas["state"])
+    seed_pcs(nas["state"], newest_ago=11 * 86400 + 600)
+    rc, out, err = just_status(nas_tree, state, "nas", **nas_vars(nas, windows_backups=PCS))
+    assert rc == 0, out + err
+    attention = report_of(nas_tree)["attention"]
+    todo = [(a["level"], a["subject"], a["text"]) for a in attention]
+    assert todo == [("todo", "wb-desktop", "its newest Veeam backup file was written 11 d ago")], todo
+    assert attention[0]["command"].startswith("on the PC, Veeam Agent's last run"), attention
+    assert " PCs        wb-desktop backup written 11 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB" in out, out
 
 
 # The NAS section's header in local.yml.example's setup, whether or not it also says the address the NAS answered at.

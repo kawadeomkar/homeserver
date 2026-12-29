@@ -10,7 +10,9 @@
     - ../../group_vars/all/kubernetes.yml
     - ../../group_vars/all/timemachine.yml
     - ../../group_vars/all/windowsbackup.yml
+    - ../../group_vars/all/status.yml
     - ../../group_vars/nas/smb.yml
+    - ../../group_vars/nas/status.yml
     - ../../group_vars/nas/timemachine.yml
     - ../../group_vars/nas/truenas.yml
     - ../../group_vars/nas/windowsbackup.yml

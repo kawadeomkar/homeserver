@@ -1274,8 +1274,37 @@ NAS_ALERT_TODO = ("WARNING",)
 FIRST_SENTENCE = re.compile(r"(.+?[.!?])\s+(?=[A-Z])", re.S)
 # Days past a scrub task's threshold before its pool counts as overdue: the task runs weekly, then waits for that.
 SCRUB_GRACE_DAYS = 8
-# A Time Machine backup whose newest is this many days old or more is a thing to do, never a problem: a laptop travels.
-TIME_MACHINE_LATE_DAYS = 10
+# A Mac's or a PC's backup whose newest is this many days old or more is a thing to do, never a problem: a laptop
+# travels, and a PC may stay off for a while.
+BACKUP_LATE_DAYS = 10
+# How the report words each kind of backup to the NAS, under its key in the NAS's findings: a Mac's Time Machine backup,
+# whose time is the newest snapshot Samba takes once one completes, and a PC's Veeam Agent backup, whose time is when
+# its newest backup file was written, which says nothing of whether the run that wrote it succeeded. Its commands are
+# status_commands' keys.
+BACKUP_WORDS = {
+    "time_machine": {
+        "machine": "the Mac",
+        "share": "Time Machine share",
+        "backup": "Time Machine backup",
+        "none": "no Time Machine backup to it has completed yet",
+        "late": "its newest Time Machine backup completed {days} d ago",
+        "line": "Macs",
+        "when": "backed up",
+        "command": "time_machine",
+        "quota": "time_machine_quota",
+    },
+    "windows_backups": {
+        "machine": "the PC",
+        "share": "share",
+        "backup": "backup",
+        "none": "no Veeam backup has been written to it yet",
+        "late": "its newest Veeam backup file was written {days} d ago",
+        "line": "PCs",
+        "when": "backup written",
+        "command": "windows_backup",
+        "quota": "windows_backup_quota",
+    },
+}
 # A disk this many degrees Celsius below its own critical temperature, or nearer, is a thing to do. At or above it,
 # TrueNAS's own alert (Disk Temperature Is Too Hot, critical) is among the alerts already. A critical temperature of 0
 # or below is none, as that alert takes it (alert/source/disk_temp.py at TS-25.10.7).
@@ -1316,19 +1345,21 @@ def _nas_unread(state):
     return message
 
 
-def _time_machine(backups, macs):
-    """Each Time Machine share's backup, judged by `macs`, the Macs the configuration has ({share, retired}): first a
-    configured Mac's, in their order, a Mac whose share the NAS does not have included, then each share no Mac names.
-    Whether a Mac is retired is the configuration's word, never the share's: TrueNAS disables a pool's shares when it
-    is exported, and a share can be turned off by hand, while the Mac goes on wanting its backups."""
+def _machine_backups(backups, machines, read=False):
+    """Each Time Machine share's backup, judged by `machines`, the Macs the configuration has ({share, retired}), or
+    each PC's Veeam Agent backup, judged by the PCs: first a configured machine's, in their order, one whose share the
+    NAS does not have included, then each share none names. Whether a machine is retired is the configuration's word,
+    never the share's: TrueNAS disables a pool's shares when it is exported, and a share can be turned off by hand,
+    while the machine goes on wanting its backups. With `read`, a PC's, each also says whether its files were read,
+    which a disabled share, a missing dataset or a call that failed leaves them not."""
     configured = {}
-    for mac in macs or []:
-        if isinstance(mac, dict) and mac.get("share"):
-            configured[str(mac["share"])] = bool(mac.get("retired"))
+    for machine in machines or []:
+        if isinstance(machine, dict) and machine.get("share"):
+            configured[str(machine["share"])] = bool(machine.get("retired"))
 
     def entry(name, backup):
-        # `backup` is empty for a configured Mac's share the NAS does not have.
-        return {
+        # `backup` is empty for a configured machine's share the NAS does not have.
+        out = {
             "name": name,
             "dataset": str(backup.get("dataset") or ""),
             "configured": name in configured,
@@ -1341,6 +1372,7 @@ def _time_machine(backups, macs):
             "snapshots_used": backup.get("snapshots_used") or 0,
             "last_backup": backup.get("last_backup") or "",
         }
+        return out | {"read": bool(backup.get("read"))} if read else out
 
     found = {str(b.get("name") or ""): b for b in backups or [] if isinstance(b, dict)}
     mine = [entry(name, found.pop(name, {})) for name in configured]
@@ -1482,18 +1514,19 @@ def _unexpected_services(services, configured):
     return out
 
 
-def nas(state, release="", macs=(), services=None, clients=None, static_address=""):
+def nas(state, release="", macs=(), services=None, clients=None, static_address="", pcs=()):
     """What the NAS says, from truenas_info with its status option (roles/truenas's status entry point): its ports,
     each pool's health, capacity and last scrub, each disk's temperature, state and errors, TrueNAS's alerts, each
     periodic snapshot task's last run, the NFS and SMB services, who has the NFS shares mounted, each Time Machine
-    backup against `macs`, the Macs the configuration has, each {share, retired}, the release it runs against
+    backup against `macs`, the Macs the configuration has, each {share, retired}, each PC's Veeam Agent backup against
+    `pcs`, the PCs it has, the release it runs against
     `release`, the one its role is written for, the services that run against `services`, the configuration's
     ({name: {enabled, state}}), and its clock against this machine's. `clients` names the machines of this setup by
     address, which the NFS clients are named by. `static_address` is the address it is to answer at, the first it is
     tried at: one that answered at another, its bootstrap lease, has lost it (`bootstrap`); empty compares none. A NAS
     that did not answer, refused the key or presented another
-    certificate than the pinned one is {"unread": why}; a read of the disks' temperatures or of the NFS clients that
-    failed leaves that part out, and says why in `errors`."""
+    certificate than the pinned one is {"unread": why}; a read of the disks' temperatures, of the NFS clients or of the
+    PCs' backup files that failed leaves that part out, and says why in `errors`."""
     state = state if isinstance(state, dict) else {}
     health = state.get("status")
     if not state.get("api_host") or not isinstance(health, dict):
@@ -1525,6 +1558,7 @@ def nas(state, release="", macs=(), services=None, clients=None, static_address=
     unread = health.get("unread") if isinstance(health.get("unread"), dict) else {}
     errors = [f"the disks' temperatures: {unread['temperatures']}"] if unread.get("temperatures") else []
     errors += [f"the NFS clients: {unread['nfs_clients']}"] if unread.get("nfs_clients") else []
+    errors += [f"the PCs' newest backups: {unread['veeam_backups']}"] if unread.get("veeam_backups") else []
     # Seconds the NAS's clock is ahead of this machine's, behind when negative; truenas_info read this machine's
     # halfway through the call that read the NAS's.
     nas_clock, here = _when(health.get("datetime")), _when(health.get("read_at"))
@@ -1576,7 +1610,8 @@ def nas(state, release="", macs=(), services=None, clients=None, static_address=
             "shares": sum(1 for share in state.get("smb_shares") or [] if share.get("enabled", True)),
         },
         "unexpected_services": _unexpected_services(state.get("services"), services),
-        "time_machine": _time_machine(health.get("time_machine"), macs),
+        "time_machine": _machine_backups(health.get("time_machine"), macs),
+        "windows_backups": _machine_backups(health.get("veeam_backups"), pcs, read=True),
         "errors": errors,
     }
 
@@ -2100,8 +2135,8 @@ def _nas_model(found, now):
         scan = pool.get("scan") or {}
         pools.append(pool | {"scanned_ago": age(scan.get("end_time")) if scan.get("state") == "FINISHED" else None})
     snapshots = [t | {"ago": age(t["last_run"])} for t in found.get("snapshots") or []]
-    backups = [b | {"ago": age(b["last_backup"])} for b in found.get("time_machine") or []]
-    return found | {"pools": pools, "snapshots": snapshots, "time_machine": backups}
+    backups = {key: [b | {"ago": age(b["last_backup"])} for b in found.get(key) or []] for key in BACKUP_WORDS}
+    return found | {"pools": pools, "snapshots": snapshots, **backups}
 
 
 def _nas_attention(found, commands):
@@ -2180,46 +2215,56 @@ def _nas_attention(found, commands):
     for service in found.get("unexpected_services") or []:
         text = f"{SERVICE_NAMES.get(service, service)} is running, though the configuration keeps it stopped"
         out.append(_item("problem", "nas", text, commands.get("nas", "")))
-    # A Mac the configuration does not name is only listed, and so is a retired one, unless its share is still enabled,
-    # which the NAS play disables.
-    for backup in found.get("time_machine") or []:
+    for key, words in BACKUP_WORDS.items():
+        out += _machine_backup_attention(found.get(key) or [], words, commands)
+    return out
+
+
+def _machine_backup_attention(backups, words, commands):
+    """What needs doing about the Macs' or the PCs' backups, in BACKUP_WORDS' `words`. A machine the configuration
+    does not name is only listed, and so is a retired one, unless its share is still enabled, which the NAS play
+    disables. A PC's backup files that were not read (`read` false, its share enabled on its dataset) are among the
+    reads that failed, and its backup is then neither late nor never written."""
+    out = []
+    machine, share = words["machine"], words["share"]
+    for backup in backups:
         name, deploy = backup["name"], commands.get("nas", "")
         if backup["configured"] and backup["retired"] and backup["share_found"] and backup["enabled"]:
-            out.append(_item("todo", name, "the Mac is retired, but its Time Machine share is still enabled", deploy))
+            out.append(_item("todo", name, f"{machine} is retired, but its {share} is still enabled", deploy))
         if not backup["configured"] or backup["retired"]:
             continue
         if not backup["share_found"]:
-            out.append(_item("todo", name, "the NAS has no Time Machine share of this name yet", deploy))
+            out.append(_item("todo", name, f"the NAS has no {share} of this name yet", deploy))
             continue
         if not backup["enabled"]:
-            out.append(_item("problem", name, "its Time Machine share is disabled, so the Mac cannot back up", deploy))
+            out.append(_item("problem", name, f"its {share} is disabled, so {machine} cannot back up", deploy))
         if not backup["dataset_found"]:
-            text = f"its dataset {backup['dataset']} is missing, so the Mac cannot back up"
+            text = f"its dataset {backup['dataset']} is missing, so {machine} cannot back up"
             out.append(_item("problem", name, text, deploy))
             continue
         fraction = backup["used"] / backup["quota"] if backup["quota"] else 0
         if fraction >= STORAGE_TODO:
             text = (
-                f"its Time Machine backup is {fraction:.0%} of its quota: {_sizes(backup['used'], backup['quota'])}, "
+                f"its {words['backup']} is {fraction:.0%} of its quota: {_sizes(backup['used'], backup['quota'])}, "
                 f"its snapshots {_sizes(backup['snapshots_used'])}"
             )
             level = "problem" if fraction >= STORAGE_PROBLEM else "todo"
-            out.append(_item(level, name, text, commands.get("time_machine_quota", "")))
-        if not backup["enabled"]:
-            # Its backups stopped with its share, which is said above, and a disabled share's time is never read.
+            out.append(_item(level, name, text, commands.get(words["quota"], "")))
+        if not backup["enabled"] or not backup.get("read", True):
+            # Its backups stopped with its share, which is said above, and a disabled share's time is never read; a PC's
+            # files that could not be read are among the reads that failed.
             continue
         if not backup["last_backup"]:
-            text = "no Time Machine backup to it has completed yet"
-            out.append(_item("todo", name, text, commands.get("time_machine", "")))
+            out.append(_item("todo", name, words["none"], commands.get(words["command"], "")))
         elif _late(backup):
-            text = f"its newest Time Machine backup completed {backup['ago'] // DAY} d ago"
-            out.append(_item("todo", name, text, commands.get("time_machine", "")))
+            text = words["late"].format(days=backup["ago"] // DAY)
+            out.append(_item("todo", name, text, commands.get(words["command"], "")))
     return out
 
 
 def _late(backup):
-    """Whether a Time Machine backup's newest is TIME_MACHINE_LATE_DAYS old or more."""
-    return backup.get("ago") is not None and backup["ago"] // DAY >= TIME_MACHINE_LATE_DAYS
+    """Whether a Mac's or a PC's backup's newest is BACKUP_LATE_DAYS old or more."""
+    return backup.get("ago") is not None and backup["ago"] // DAY >= BACKUP_LATE_DAYS
 
 
 def _hot(disk):
@@ -3335,6 +3380,40 @@ def _mounted_by(clients, unexpected):
     return [[("mounted by ", ""), *phrases[0]], *phrases[1:]]
 
 
+def _machine_backup_phrases(backups, words):
+    """The Macs' or the PCs' line, a phrase per backup, in BACKUP_WORDS' `words`: its age, or why it has none, its use
+    against its quota and what its snapshots hold. A PC whose files were not read says so, never that it has no
+    backup."""
+    out = []
+    for backup in backups:
+        name = backup["name"]
+        if not backup["configured"]:
+            out.append([(name, "c"), (" not configured", "d")])
+            continue
+        if backup["retired"]:
+            enabled = [(", share enabled", "y")] if backup["share_found"] and backup["enabled"] else []
+            out.append([(name, "b"), (" retired", "d"), *enabled])
+            continue
+        if not backup["share_found"] or not backup["dataset_found"]:
+            fault = (" no share yet", "y") if not backup["share_found"] else (" dataset missing", "r")
+            out.append([(name, "b"), fault])
+            continue
+        if not backup["enabled"]:
+            when = (" share disabled", "r")
+        elif not backup.get("read", True):
+            when = (" age not read", "y")
+        elif backup["last_backup"]:
+            when = (f" {words['when']} {_since(backup.get('ago'))}", "y" if _late(backup) else "d")
+        else:
+            when = (" no backup yet", "y")
+        # Its use coloured as a pool's bar is once nearly full: yellow from 80% of its quota, red from 90%.
+        fraction = backup["used"] / backup["quota"] if backup["quota"] else 0
+        full = screen.fullness(fraction, STORAGE_TODO, STORAGE_PROBLEM) if fraction >= STORAGE_TODO else ""
+        size = (_sizes(backup["used"], backup["quota"] or None), full)
+        out.append([(name, "b"), when, (", ", ""), size, (f", snapshots {_sizes(backup['snapshots_used'])}", "")])
+    return out
+
+
 def _nas_lines(model):
     found = model.get("nas") or {}
     if not found or found.get("unread"):
@@ -3417,33 +3496,10 @@ def _nas_lines(model):
                 [(f"{count} share{'s' if count != 1 else ''}", "")],
             ],
         )
-    backups = []
-    for backup in found.get("time_machine") or []:
-        name = backup["name"]
-        if not backup["configured"]:
-            backups.append([(name, "c"), (" not configured", "d")])
-            continue
-        if backup["retired"]:
-            enabled = [(", share enabled", "y")] if backup["share_found"] and backup["enabled"] else []
-            backups.append([(name, "b"), (" retired", "d"), *enabled])
-            continue
-        if not backup["share_found"] or not backup["dataset_found"]:
-            fault = (" no share yet", "y") if not backup["share_found"] else (" dataset missing", "r")
-            backups.append([(name, "b"), fault])
-            continue
-        if not backup["enabled"]:
-            when = (" share disabled", "r")
-        elif backup["last_backup"]:
-            when = (f" backed up {_since(backup.get('ago'))}", "y" if _late(backup) else "d")
-        else:
-            when = (" no backup yet", "y")
-        # Its use coloured as a pool's bar is once nearly full: yellow from 80% of its quota, red from 90%.
-        fraction = backup["used"] / backup["quota"] if backup["quota"] else 0
-        full = screen.fullness(fraction, STORAGE_TODO, STORAGE_PROBLEM) if fraction >= STORAGE_TODO else ""
-        size = (_sizes(backup["used"], backup["quota"] or None), full)
-        backups.append([(name, "b"), when, (", ", ""), size, (f", snapshots {_sizes(backup['snapshots_used'])}", "")])
-    if backups:
-        lines += _phrases("Macs", backups)
+    for key, words in BACKUP_WORDS.items():
+        backups = _machine_backup_phrases(found.get(key) or [], words)
+        if backups:
+            lines += _phrases(words["line"], backups)
     unexpected = found.get("unexpected_services") or []
     if unexpected:
         services = [

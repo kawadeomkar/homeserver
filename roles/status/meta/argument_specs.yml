@@ -25,7 +25,8 @@ argument_specs:
         ports, the pools' health, capacity and last scrub, each disk's temperature, state and errors, TrueNAS's
         alerts, the snapshot tasks' last runs, the NFS and SMB services, who has the NFS shares mounted, named by
         status_nas_known_clients, the services that run though status_nas_services keeps them stopped, the NAS's
-        clock against this machine's, and each Time Machine backup, judged by the Macs of status_nas_macs.
+        clock against this machine's, each Time Machine backup, judged by the Macs of status_nas_macs, and each
+        PC's Veeam Agent backup, judged by the PCs of status_nas_pcs.
       - Unless status_probe_apps is off, asks from this machine the addresses of the apps it found (the cluster's,
         and an app on a VM of its own) with the role's module status_probe, checking no certificate and sending no
         credentials.
@@ -261,6 +262,22 @@ argument_specs:
             type: bool
             default: false
             description: Whether the Mac is retired, its backup kept and no longer made.
+      status_nas_pcs:
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          The Windows PCs that back up to the NAS with Veeam Agent, which each of their shares is judged by, as a Mac's
+          Time Machine share is; a plain share none names is not a PC's, and is never listed. Empty judges none.
+        options:
+          share:
+            type: str
+            required: true
+            description: The name of the PC's share.
+          retired:
+            type: bool
+            default: false
+            description: Whether the PC is retired, its backup kept and no longer made.
       status_nas_services:
         type: dict
         default: {}
@@ -354,8 +371,9 @@ argument_specs:
         description: >-
           The commands the report suggests, by purpose: upgrade, proxmox_token, pveproxy, reboot, resume (with {names}),
           talos_upgrade, credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock, nas_disk_heat,
-          nas_disk_errors, nas_clients, time_machine, time_machine_quota, backup, backup_target, etcd_snapshot,
-          tailscale, tailscale_login, split_dns. One left out is suggested by text alone.
+          nas_disk_errors, nas_clients, time_machine, time_machine_quota, windows_backup, windows_backup_quota,
+          backup, backup_target, etcd_snapshot, tailscale, tailscale_login, split_dns. One left out is suggested by
+          text alone.
   report:
     short_description: Put just status's findings together, write the report and show it
     description:
@@ -425,5 +443,6 @@ argument_specs:
         description: >-
           The commands the report suggests, by purpose: upgrade, proxmox_token, pveproxy, reboot, resume (with {names}),
           talos_upgrade, credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock, nas_disk_heat,
-          nas_disk_errors, nas_clients, time_machine, time_machine_quota, backup, backup_target, etcd_snapshot,
-          tailscale, tailscale_login, split_dns. One left out is suggested by text alone.
+          nas_disk_errors, nas_clients, time_machine, time_machine_quota, windows_backup, windows_backup_quota,
+          backup, backup_target, etcd_snapshot, tailscale, tailscale_login, split_dns. One left out is suggested by
+          text alone.

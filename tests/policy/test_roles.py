@@ -2618,14 +2618,16 @@ def test_status_refuses_a_kept_upgrade_answer_at_a_relative_path(tmp_path):
 def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source):
     """just status reads the NAS through roles/truenas's status entry point, with the NAS play's own connection
     settings (the static address, then the bootstrap one; the pinned certificate), and only with a NAS; it judges each
-    Time Machine share by local.yml's Macs, each service by the NAS play's configuration, and each NFS client by the
-    machines local.yml gives addresses."""
+    Time Machine share by local.yml's Macs, each PC's share by its PCs, each service by the NAS play's configuration,
+    and each NFS client by the machines local.yml gives addresses."""
     tree = example_tree(tmp_path, local_yml)
     names = (
-        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address}"
+        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address,"
+        " 'veeam': truenas_status_veeam_shares}"
     )
     found = resolve_on(tree, "truenas", names)
     assert found["status_source"] == source
+    assert found["veeam"] == [], "no PC, no file read"
     if source:
         assert found["truenas_api_hosts"] == ["192.0.2.10", "192.0.2.50"]
     # The NAS's static address, the first it is tried at, which status compares with the one that answered.
@@ -2650,6 +2652,15 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
         found = resolve_on(tree, "truenas", names, "-e", json.dumps({"timemachine_backups": macs}))
         assert found["macs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in found["shares"]]
         assert [mac["share"] for mac in found["macs"]] == ["tm-laptop", "tm-desk", "tm-old"]
+        # Each PC likewise, beside a Mac, and the read handed its share by name, since TrueNAS cannot tell a PC's
+        # share from any other plain share.
+        pcs = [PC, {**PC, "name": "office", "uid": 3202, "retired": True}]
+        names = "{'pcs': status_nas_pcs, 'shares': truenas_smb_shares, 'veeam': truenas_status_veeam_shares}"
+        given = {"windows_backups": pcs, "timemachine_backups": [MAC]}
+        found = resolve_on(tree, "truenas", names, "-e", json.dumps(given))
+        handed = [s for s in found["shares"] if s["purpose"] == "DEFAULT_SHARE"]
+        assert found["pcs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in handed]
+        assert [pc["share"] for pc in found["pcs"]] == found["veeam"] == ["wb-desktop", "wb-office"]
     # The services as the NAS play keeps them, SMB's as its SMB stage does, without a Mac and with one; and the
     # machines of this setup by address, by which the report names who has the NFS shares mounted.
     names = "{'services': status_nas_services, 'truenas': truenas_services, 'known': status_nas_known_clients}"

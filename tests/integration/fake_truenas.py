@@ -1553,13 +1553,73 @@ class FakeTrueNAS:
         return copy.deepcopy(share)
 
     # -------------------------------------------------------------- filesystem
+    # Besides each dataset's own directory, the fake holds the files in state["files"], {path: {size, mtime}}, such as a
+    # PC's backup files, each under a dataset's directory, and the folders their paths make there.
     def directory(self, path, where):
-        """A dataset's own directory, as the path names it: the fake has no other."""
+        """A dataset's own directory, as the path names it, or a folder a file's path makes under one."""
+        if path in self.folders():
+            return {"uid": 0, "gid": 0, "mode": 0o755, "acl": False}
         if not path.startswith("/mnt/") or path[5:] not in self.s["datasets"]:
             raise CallError(f"{where}: Path {path} not found", errname="ENOENT")
         return self.s.setdefault("paths", {}).get(path) or {"uid": 0, "gid": 0, "mode": 0o755, "acl": False}
 
+    def folders(self):
+        """Every folder the files' paths make below a dataset's directory."""
+        out = set()
+        for path in self.s.get("files", {}):
+            parent = path.rsplit("/", 1)[0]
+            while parent.startswith("/mnt/") and parent[5:] not in self.s["datasets"]:
+                out.add(parent)
+                parent = parent.rsplit("/", 1)[0]
+        return out
+
+    # As filesystem.listdir answers at TS-25.10.7 (plugins/filesystem.py): one directory, never recursively, each
+    # entry with its name, path, type and size among others, and no times; a file is ENOTDIR, a missing path ENOENT.
+    # A select keeps those keys alone; the fake takes no filter, nor any other option.
+    def m_filesystem_listdir(self, path, filters=None, options=None):
+        if filters:
+            raise CallError("filesystem.listdir: the fake takes no filters")
+        if set(options or {}) - {"select"}:
+            raise CallError(f"filesystem.listdir: the fake takes a select alone: {sorted(options)}")
+        files = self.s.get("files", {})
+        if path in files:
+            raise CallError(f"filesystem.listdir: {path}: Not a directory", errname="ENOTDIR")
+        self.directory(path, "filesystem.listdir")
+        prefix = path.rstrip("/") + "/"
+        kinds = {}
+        for full in [*files, *(f"/mnt/{d}" for d in self.s["datasets"])]:
+            if full.startswith(prefix):
+                name, below, _ = full[len(prefix) :].partition("/")
+                kinds[name] = "DIRECTORY" if below or full not in files else kinds.get(name, "FILE")
+        out = []
+        for name, kind in sorted(kinds.items()):
+            size = files[prefix + name]["size"] if kind == "FILE" else 3
+            entry = {"name": name, "path": prefix + name, "realpath": prefix + name, "type": kind, "size": size}
+            out.append(entry | {"allocation_size": 512, "mode": 0o100644 if kind == "FILE" else 0o40755, "acl": False})
+        select = (options or {}).get("select")
+        return [{key: e[key] for key in select if key in e} for e in out] if select else out
+
     def m_filesystem_stat(self, path):
+        found = self.s.get("files", {}).get(path)
+        if found is not None:
+            return {
+                "realpath": path,
+                "type": "FILE",
+                "size": found["size"],
+                "allocation_size": found["size"],
+                "mode": stat.S_IFREG | 0o644,
+                "uid": 0,
+                "gid": 0,
+                "atime": float(found["mtime"]),
+                "mtime": float(found["mtime"]),
+                "ctime": float(found["mtime"]),
+                "btime": float(found["mtime"]),
+                "acl": False,
+                "is_mountpoint": False,
+                "is_ctldir": False,
+                "user": "root",
+                "group": "root",
+            }
         entry = self.directory(path, "filesystem.stat")
         user = next((u for u in self.s["users"] if u["uid"] == entry["uid"]), None)
         group = self.group_of(entry["gid"])

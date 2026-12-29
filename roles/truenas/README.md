@@ -81,7 +81,12 @@ left out; their ports and everything else left out). No disk's serial or
 model is in what it reports, TrueNAS's alerts included: their texts quote them (Disk Temperature Is Too Hot and the
 SMART alerts a disk's serial, Pool Status Is Not Healthy a gone disk's model and serial), so each serial and model it
 knows, `disk.details`' and a gone disk's in a pool's topology, and the NAS's own serial, is replaced by the disk's
-device name, or left out where it has none.
+device name, or left out where it has none. Given the PCs' shares by name (`truenas_status_veeam_shares`, empty by
+default, which TrueNAS cannot tell from any other plain share), it also reports when each one's newest Veeam Agent
+backup file was written, after the reads above: the share and each folder directly in it listed
+(`filesystem.listdir`, names and types alone), and each `.vbk` and `.vib` in them read (`filesystem.stat`), never the
+chain's `.vbm` nor any other file, each call within 10 seconds, and the first that fails ends that share's read with
+why in `unread`.
 It changes nothing, tries each address once (`api_connect_wait: 0`), and never fails: a NAS that does not answer,
 refuses the key or presents another certificate than the pinned one leaves `truenas_status` without an `api_host`, with
 why in its `msg`, and the key goes to no other server. `roles/status` reports what it says.
