@@ -18,3 +18,10 @@
       vars:
         app_scale_state: "{{ apps_state }}"
         app_scale_only: "{{ (only | default('')).split(',') | map('trim') | select | list }}"
+        # suspend.yml's: cluster_vms stands for just suspend --all (resume.yml sets neither).
+        app_scale_skip_unanswered: "{{ cluster_vms | default(false) | bool }}"
+        app_scale_unanswered_note: >-
+          {{ "The cluster's VMs are shut down next, each by its own orderly shutdown, which stops the apps with it."
+             if cluster_vms | default(false) | bool else
+             "just status says whether the cluster's VMs run, and at which addresses; just suspend --all shuts them"
+             ~ " down even so, leaving the apps as they are." }}

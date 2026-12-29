@@ -1887,6 +1887,22 @@ def test_down_and_up_read_only_alike(tmp_path):
     assert resolve_on(tree, "homeserver-k8s", inner) == []
 
 
+def test_only_suspend_all_goes_on_without_the_cluster_api():
+    """just suspend --all alone leaves the apps as they are and goes on to the VMs when the cluster's API does not
+    answer; just suspend without it, and just resume, are refused. tests/integration/apps.yml stands in for
+    suspend.yml's play with the same expressions."""
+
+    def role_vars(path):
+        return next(play for play in yaml.safe_load(path.read_text()) if play.get("roles"))["roles"][0]["vars"]
+
+    suspend, resume = role_vars(ROOT / "suspend.yml"), role_vars(ROOT / "resume.yml")
+    tests = role_vars(ROOT / "tests" / "integration" / "apps.yml")
+    assert suspend["app_scale_skip_unanswered"] == "{{ cluster_vms | default(false) | bool }}"
+    for name in ("app_scale_skip_unanswered", "app_scale_unanswered_note"):
+        assert name not in resume, f"resume.yml sets {name}: just resume needs the cluster's API"
+        assert tests[name] == suspend[name], f"tests/integration/apps.yml sets {name} as suspend.yml does"
+
+
 def test_flux_is_new_enough_to_substitute_strictly(tmp_path):
     """Strict substitution, which fails a manifest naming a setting that does not exist rather than giving it an empty
     string, is kustomize-controller's default from Flux 2.9; roles/flux_bootstrap sets no feature gate for it."""

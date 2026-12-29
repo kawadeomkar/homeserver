@@ -366,9 +366,10 @@ apps, groups or `homeassistant`, such as `just suspend --only jellyfin,nextcloud
 follow `--`: `just suspend --check -- -v`. Data, Flux and the platform stay, and a stopped app stays down across reboots until `just resume`;
 databases stop after their apps and start before them. Home Assistant's VM starts again with the host, or with
 `just deploy homeassistant`. `just suspend --all` stops everything: after the apps and Home Assistant, it shuts the
-cluster's VMs down too, the worker first and the control plane last, each through its own orderly shutdown.
-`just resume --all` starts them, the control plane first, waits until every node is Ready, then brings everything else
-back. `--all` takes no `--only`.
+cluster's VMs down too, the worker first and the control plane last, each through its own orderly shutdown, even
+when the cluster's API does not answer (the apps then left as they are, to stop with the VMs, and the run says so);
+without `--all`, such a cluster is refused in seconds, before any VM is touched. `just resume --all` starts them, the
+control plane first, waits until every node is Ready, then brings everything else back. `--all` takes no `--only`.
 
 A node that stays down: `scripts/runbooks/dead-worker.md`. The playbook moves their disks only when told to (below),
 deleting the old copy once the VM uses the new one, never shrinks or otherwise deletes them, and it refuses to create a VM over the disks or backups an
