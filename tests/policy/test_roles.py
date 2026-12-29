@@ -999,12 +999,14 @@ def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
 
 
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_mac(tmp_path):
-    """Each share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there."""
+@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n"])
+def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_mac(tmp_path, address):
+    """Each share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there; an address that
+    ends in a newline, as a YAML block scalar gives it, is no address either, so the check holds to the very end."""
     given = {
         "timemachine_backups": [MAC],
         "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
-        "proxmox_address": "pve.example.org",
+        "proxmox_address": address,
     }
     errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
     assert any("proxmox_address must be an IPv4 address with a Mac listed" in error for error in errors), errors
@@ -1330,12 +1332,15 @@ def test_windows_backup_settings_are_checked(tmp_path, pcs, passwords, macs, exp
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
 
 
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_pc(tmp_path):
-    """Each PC's share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there."""
+@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n"])
+def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_pc(tmp_path, address):
+    """Each PC's share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there; an address
+    that ends in a newline, as a YAML block scalar gives it, is no address either, so the check holds to the very
+    end."""
     given = {
         "windows_backups": [PC],
         "vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD},
-        "proxmox_address": "pve.example.org",
+        "proxmox_address": address,
     }
     errors = resolve_on(example_tree(tmp_path), "truenas", "windowsbackup_settings_error", "-e", json.dumps(given))
     assert any("proxmox_address must be an IPv4 address with a PC listed" in error for error in errors), errors
