@@ -1532,7 +1532,9 @@ def seed_pcs(path, newest_ago=5 * 3600):
         )
     fake.s["space"]["persistent/windowsbackup/desktop"] = [300 * GIB, 724 * GIB]
     fake.s["snapshot_space"] = fake.s.get("snapshot_space", {}) | {"persistent/windowsbackup/desktop": 20 * GIB}
-    now = time.time()
+    # Whole seconds, as the Macs' seed and the report's clock: a fraction would let the newest read a second younger
+    # than `newest_ago` when the report's second began before it.
+    now = int(time.time())
     fake.s["files"] = {
         f"{DESKTOP_JOB}/Job DESKTOP2026-11-01T020000.vbk": {"size": 200 * GIB, "mtime": now - newest_ago - 600},
         f"{DESKTOP_JOB}/Job DESKTOP2026-11-02T020000.vib": {"size": GIB, "mtime": now - newest_ago - 86400},
@@ -1544,6 +1546,22 @@ def seed_pcs(path, newest_ago=5 * 3600):
     next(s for s in fake.s["services"] if s["service"] == "cifs").update(enable=True, state="RUNNING")
     fake.s["mutations"] = 0
     fake.save()
+
+
+def unwrapped(out, key):
+    """The report's one line for `key` ("PCs") with every line it wrapped onto, joined as it reads unwrapped: the
+    report wraps between phrases at its width, hangs the next under the key's column (twelve spaces) and drops the
+    " · " between the two, so a check of the whole line does not depend on where the wrap falls. None without one."""
+    lines = out.splitlines()
+    found = [i for i, line in enumerate(lines) if line.startswith(f" {key} ")]
+    if len(found) != 1:
+        return None
+    parts = [lines[found[0]]]
+    for line in lines[found[0] + 1 :]:
+        if not line.startswith(" " * 12) or not line.strip():
+            break
+        parts.append(line.strip())
+    return " · ".join(parts)
 
 
 def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
@@ -1571,7 +1589,8 @@ def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     lines = out.splitlines()
     macs = next(i for i, line in enumerate(lines) if line.startswith(" Macs       tm-laptop backed up 2 h ago"))
     pcs = " PCs        wb-desktop backup written 5 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
-    assert pcs in lines[macs + 1 :], out + json.dumps(found["windows_backups"])
+    assert unwrapped(out, "PCs") == pcs, out + json.dumps(found["windows_backups"])
+    assert next(i for i, line in enumerate(lines) if line.startswith(" PCs ")) > macs, out
     calls = nas_calls(nas)
     assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
     logged = [json.loads(line) for line in nas["calls"].read_text().splitlines()]
@@ -1591,7 +1610,8 @@ def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     todo = [(a["level"], a["subject"], a["text"]) for a in attention]
     assert todo == [("todo", "wb-desktop", "its newest Veeam backup file was written 11 d ago")], todo
     assert attention[0]["command"].startswith("on the PC, Veeam Agent's last run"), attention
-    assert " PCs        wb-desktop backup written 11 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB" in out, out
+    late = " PCs        wb-desktop backup written 11 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
+    assert unwrapped(out, "PCs") == late, out
 
 
 # The NAS section's header in local.yml.example's setup, whether or not it also says the address the NAS answered at.
