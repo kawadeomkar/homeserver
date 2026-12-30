@@ -966,6 +966,16 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
         ),
         # Time Machine turned off keeps its passwords in the vault, which nothing reads then.
         pytest.param([], {"laptop": SMB_PASSWORD}, [], id="no-mac-left-passwords"),
+        # The key as the template leaves it, "" (and {}, as the template left it until 2026-12-28): unset.
+        pytest.param([], "", [], id="no-mac-passwords-unset"),
+        pytest.param([], {}, [], id="no-mac-passwords-an-older-templates-unset"),
+        pytest.param(
+            [MAC],
+            "",
+            ["timemachine_backups: laptop: the vault has no SMB password of 20 characters or more"],
+            id="passwords-unset",
+        ),
+        pytest.param([{**MAC, "retired": True}], "", [], id="retired-mac-passwords-unset"),
     ],
 )
 def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
@@ -1109,6 +1119,13 @@ def test_time_machine_gives_each_mac_a_dataset_login_and_share(tmp_path):
     got = resolve_on(tree, "truenas", TIME_MACHINE_INPUTS, "-e", json.dumps(retired))
     assert got["smb_service"] == {"enabled": False, "state": "stopped"} and got["cifs"] is None
     assert got["passwords"] == [] and not [sh for sh in got["shares"] if sh["enabled"]]
+
+    # The passwords as the template leaves them, "": unset. Retired Macs want none; an active Mac's is empty, which
+    # truenas.yml's check refuses before the role runs.
+    unset = {**retired, "vault_timemachine_passwords": ""}
+    assert resolve_on(tree, "truenas", TIME_MACHINE_INPUTS, "-e", json.dumps(unset))["passwords"] == []
+    unset = {"timemachine_backups": [MAC], "vault_timemachine_passwords": ""}
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(unset)) == {"tm-laptop": ""}
 
     # No Mac: nothing for the SMB stage, the API key's user and the announcements left alone, SMB stopped.
     got = resolve_on(tree, "truenas", TIME_MACHINE_INPUTS)

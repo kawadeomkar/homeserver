@@ -70,7 +70,8 @@ NAME_RULE = "lower-case letters, digits and dashes, such as home or lab"
 # What a new vault starts as: every key the playbooks read, each empty and explained.
 VAULT_TEMPLATE = Path("group_vars/all/local.vault.yml.example")
 _KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\s*:", re.M)
-# A key left empty, as the template leaves each ("", or {} for a mapping): unset for every playbook that reads it.
+# A key left empty, as the template leaves each (""), or as {}, which the template left a mapping until 2026-12-28:
+# unset for every playbook that reads it.
 _EMPTY_KEY = re.compile(r"""^[A-Za-z_][A-Za-z0-9_]*\s*:[ \t]*(?:""|''|\{\})[ \t]*(?:#.*)?$""", re.M)
 # What a vault holds that the template does not, kept at its end when it is laid out as the template.
 OWN_HEADING = [
@@ -193,11 +194,12 @@ def onto_template(text: str, template: str) -> tuple[str, list[str], list[str], 
     its own, and stays where it is.
 
     Laid out, it is the template with each key the vault sets in its place, a key the vault lacks empty (unset, as the
-    template leaves it), and at the end, under OWN_HEADING, what the template does not hold, in the vault's order:
-    its own keys and its own comments, those after a value too, and the lines of an older template's wording, which
-    the person deletes. Nothing it held is lost: Refused, and nothing made, when the text read back would hold anything
-    but the vault's values and the template's empty keys, or when the vault is no mapping YAML reads (a tag that only
-    Ansible knows, !unsafe say), which ansible-vault edit then shows as it is."""
+    template leaves it), a {} that an older template left a mapping as "", and at the end, under OWN_HEADING, what the
+    template does not hold, in the vault's order: its own keys and its own comments, those after a value too, and the
+    lines of an older template's wording, which the person deletes. Nothing it held is lost: Refused, and nothing made,
+    when the text read back would hold anything but the vault's values and the template's empty keys, or when the vault
+    is no mapping YAML reads (a tag that only Ansible knows, !unsafe say), which ansible-vault edit then shows as it
+    is."""
     import init  # init imports this module
 
     try:
@@ -211,10 +213,15 @@ def onto_template(text: str, template: str) -> tuple[str, list[str], list[str], 
     doc = init.YamlKeys(template)
     empty = doc.values()
     order = list(empty)
+    # An older template's {} for a mapping, which the template now leaves "" as it does every key: unset either way.
+    older = [key for key in order if values.get(key) == {} and empty[key] == ""]
+    values = {**values, **dict.fromkeys(older, "")}
     lines = text.splitlines()
     present = set(lines)
-    if all(key in values for key in order) and all(
-        line in present for line in template.splitlines() if line.startswith("#")
+    if (
+        not older
+        and all(key in values for key in order)
+        and all(line in present for line in template.splitlines() if line.startswith("#"))
     ):
         return None
     try:

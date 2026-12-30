@@ -81,6 +81,7 @@ nor `just status` would find it: keep it on 80, or set `haos_port` to its port i
 `homeassistant.yml` runs `roles/proxmox_vm` with Home Assistant's VM as play vars (that role's README, "Home
 Assistant's VM"), then this role, on the Proxmox host. Its pre-tasks refuse, in a dry run too:
 
+- a switch given with `-e` (`switches_error`, `group_vars/all/switches.yml`), first, as every playbook does;
 - `nas_section_error` and `kubernetes_settings_error`, as every playbook does;
 - `haos_settings_error` (`group_vars/all/haos.yml`, which `proxmox.yml`, `suspend.yml` and `resume.yml` assert too);
 - a Home Assistant without `vault_haos_owner_password` of at least 12 characters, checked before the VM exists: a

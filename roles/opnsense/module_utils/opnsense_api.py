@@ -83,6 +83,8 @@ def release_of(version):
 
 def _context(validate_certs):
     context = ssl.create_default_context()
+    # Python's default already refuses anything older; said here too, for code scanning.
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     if not validate_certs:
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
