@@ -22,12 +22,14 @@
       proxmox_tailscale_tags: "{{ proxmox_tailscale_tags }}"
       proxmox_tailscale_guard_hosts: "{{ proxmox_tailscale_guard_hosts }}"
       proxmox_tailscale_guard_allow: "{{ proxmox_tailscale_guard_allow }}"
+      proxmox_tailscale_guard_allow_from: "{{ proxmox_tailscale_guard_allow_from }}"
     _octet: "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
     _address: "{{ _octet }}([.]{{ _octet }}){3}"
     _routes: "{{ [] if proxmox_tailscale_advertise_routes is string else proxmox_tailscale_advertise_routes | map('string') | list }}"
     _tags: "{{ [] if proxmox_tailscale_tags is string else proxmox_tailscale_tags | map('string') | list }}"
     _hosts: "{{ [] if proxmox_tailscale_guard_hosts is string else proxmox_tailscale_guard_hosts | map('string') | list }}"
     _allow: "{{ [] if proxmox_tailscale_guard_allow is string else proxmox_tailscale_guard_allow | map('string') | list }}"
+    _allow_from: "{{ [] if proxmox_tailscale_guard_allow_from is string else proxmox_tailscale_guard_allow_from }}"
     _settings: "{{ proxmox_tailscale_settings if proxmox_tailscale_settings is mapping else {} }}"
     _enabled: "{{ proxmox_tailscale_enabled is boolean and proxmox_tailscale_enabled }}"
     _errors: >-
@@ -52,6 +54,21 @@
       {%- if malformed -%}
       {%-   set _ = out.append('proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form (network/prefix '
                                ~ 'length); these are not: ' ~ malformed | join(', ') ~ '.') -%}
+      {%- endif -%}
+      {%- if proxmox_tailscale_advertise_wider is not integer or proxmox_tailscale_advertise_wider < 0 -%}
+      {%-   set _ = out.append('proxmox_tailscale_advertise_wider must be a whole number of bits, 0 or more, not '
+                               ~ proxmox_tailscale_advertise_wider | to_json ~ '.') -%}
+      {%- else -%}
+      {%-   set short = [] -%}
+      {%-   for route in _routes if route is match('^' ~ _address ~ '/([0-9]|[12][0-9]|3[0-2])$')
+                                    and route.split('/')[1] | int < proxmox_tailscale_advertise_wider -%}
+      {%-     set _ = short.append(route) -%}
+      {%-   endfor -%}
+      {%-   if short -%}
+      {%-     set _ = out.append('proxmox_tailscale_advertise_wider is ' ~ proxmox_tailscale_advertise_wider ~ ' bits, '
+                                 ~ 'more than the prefix length of ' ~ short | join(', ') ~ ': lower it, or remove '
+                                 ~ 'those routes.') -%}
+      {%-   endif -%}
       {%- endif -%}
       {%- if _enabled and not _tags -%}
       {%-   set _ = out.append('proxmox_tailscale_tags must name at least one tag (tag:<name>): an untagged node '
@@ -92,6 +109,22 @@
       {%- if bad_ports -%}
       {%-   set _ = out.append('Each of proxmox_tailscale_guard_allow is tcp/<port> or udp/<port>, the port from 1 to '
                                ~ '65535; these are not: ' ~ bad_ports | join(', ') ~ '.') -%}
+      {%- endif -%}
+      {#- Each address and port is matched to its very end: one that ends in a newline would break the guard's file. -#}
+      {%- set bad_from = [] -%}
+      {%- for entry in _allow_from -%}
+      {%-   set port = entry.port | default('') | string if entry is mapping else '' -%}
+      {%-   if entry is not mapping or entry | list | map('string') | sort != ['host', 'port', 'source']
+               or entry.source | string is not match('^' ~ _address ~ '\\Z')
+               or entry.host | string not in _hosts
+               or port is not match('^(tcp|udp)/[0-9]+\\Z') or (port.split('/') | last | int) not in range(1, 65536) -%}
+      {%-     set _ = bad_from.append(entry | to_json) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {%- if bad_from -%}
+      {%-   set _ = out.append('Each of proxmox_tailscale_guard_allow_from is {source, host, port}: the tailnet '
+                               ~ "client's IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or "
+                               ~ 'udp/<port>, the port from 1 to 65535; these are not: ' ~ bad_from | join(', ') ~ '.') -%}
       {%- endif -%}
       {{ out }}
 

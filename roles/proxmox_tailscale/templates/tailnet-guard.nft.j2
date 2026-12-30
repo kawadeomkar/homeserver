@@ -6,7 +6,9 @@
 destroy table inet tailnet_guard
 
 table inet tailnet_guard {
-	# The prefixes this node advertises: none on a node that only joins the tailnet.
+	# The prefixes this node is the router of, as configured: none on a node that only joins the tailnet. It may
+	# advertise them wider (proxmox_tailscale_advertise_wider), so that a Mac on the LAN keeps its own route there;
+	# the rest of the wider prefix is dropped as outside the routes.
 	set routes {
 		type ipv4_addr
 		flags interval
@@ -35,6 +37,25 @@ table inet tailnet_guard {
 		}
 	}
 {% endif %}
+{% if proxmox_tailscale_guard_allow_from %}
+
+	# What one tailnet client alone may also reach on a guarded host: its tailnet address, the host, the port.
+	set guarded_allow_from {
+		type ipv4_addr . ipv4_addr . inet_proto . inet_service
+		elements = {
+{% set elements = [] %}
+{% for entry in proxmox_tailscale_guard_allow_from %}
+{% set element = [entry.source, entry.host] + entry.port.split('/') %}
+{% if element not in elements %}
+{% set _ = elements.append(element) %}
+{% endif %}
+{% endfor %}
+{% for element in elements %}
+			{{ element | join(' . ') }},
+{% endfor %}
+		}
+	}
+{% endif %}
 
 	counter guarded_dropped {
 	}
@@ -53,7 +74,7 @@ table inet tailnet_guard {
 {% if proxmox_tailscale_guard_hosts %}
 		iifname "tailscale0" ip daddr @guarded jump tailnet_to_guarded
 {% endif %}
-		# Nothing else outside the advertised prefixes, of which a node without routes has none.
+		# Nothing else outside the configured prefixes, of which a node without routes has none.
 		iifname "tailscale0" meta nfproto ipv6 counter name "outside_routes_dropped" drop
 		iifname "tailscale0" ip daddr != @routes counter name "outside_routes_dropped" drop
 		# The LAN never starts a connection into the tailnet; replies to the tailnet's own connections pass.
@@ -64,6 +85,9 @@ table inet tailnet_guard {
 	chain tailnet_to_guarded {
 {% if proxmox_tailscale_guard_allow %}
 		meta l4proto { tcp, udp } ip daddr . meta l4proto . th dport @guarded_allow accept
+{% endif %}
+{% if proxmox_tailscale_guard_allow_from %}
+		meta l4proto { tcp, udp } ip saddr . ip daddr . meta l4proto . th dport @guarded_allow_from accept
 {% endif %}
 		limit rate 10/minute log prefix "tailnet-guard: " level info
 		counter name "guarded_dropped" drop

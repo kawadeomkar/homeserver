@@ -15,7 +15,7 @@
   vars:
     _set_only: [auto-update, nickname, relay-server-port, relay-server-static-endpoints, update-check, webclient]
     _flags: >-
-      {%- set out = ['--advertise-routes=' ~ proxmox_tailscale_advertise_routes | join(',')] -%}
+      {%- set out = ['--advertise-routes=' ~ proxmox_tailscale_advertised | join(',')] -%}
       {%- for key, value in proxmox_tailscale_settings.items() -%}
       {%-   set _ = out.append('--' ~ key ~ '=' ~ ((value | string | lower) if value is boolean else value)) -%}
       {%- endfor -%}
@@ -206,7 +206,7 @@
   ansible.builtin.set_fact:
     proxmox_tailscale_differ: >-
       {{ proxmox_tailscale_prefs.stdout
-         | proxmox_tailscale_differ(proxmox_tailscale_advertise_routes, proxmox_tailscale_settings) }}
+         | proxmox_tailscale_differ(proxmox_tailscale_advertised, proxmox_tailscale_settings) }}
   when: proxmox_tailscale_prefs is not skipped
 
 - name: node | Set the node's routes and preferences
@@ -252,7 +252,7 @@
     _items: >-
       {{ (proxmox_tailscale_status_after.stdout if proxmox_tailscale_status_after.rc == 0 else '')
          | proxmox_tailscale_console(proxmox_tailscale_serve.stdout if proxmox_tailscale_serve.rc == 0 else '',
-                                     proxmox_tailscale_advertise_routes, proxmox_tailscale_tags,
+                                     proxmox_tailscale_advertised, proxmox_tailscale_tags,
                                      proxmox_tailscale_guard_hosts) }}
   block:
     - name: node | Report what the admin console must fix

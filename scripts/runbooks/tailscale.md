@@ -8,7 +8,8 @@ console can do (the policy, DNS and the auth key), the run itself, and how to ch
 
 Values are named by their variable in `group_vars/all/local.yml`; examples use RFC 5737 placeholders:
 
-- `192.0.2.0/24` for the LAN;
+- `192.0.2.0/24` for the LAN (`tailscale_advertise_routes`), and `192.0.2.0/23` for the prefix the host advertises,
+  one bit wider (section 5);
 - `192.0.2.1` for the router;
 - `192.0.2.10` for the NAS (`truenas_static_address`);
 - `192.0.2.20` for the Proxmox host (`proxmox_address`).
@@ -21,7 +22,8 @@ alone, with root kept as root. Any tailnet client allowed to reach the NAS's NFS
 
 Two controls stop that, each enough alone:
 
-- **the tailnet policy below**, which gives the NAS only its HTTPS port;
+- **the tailnet policy below**, which gives the NAS only its HTTPS port, and a Mac that backs up over the tailnet its
+  SMB port besides;
 - **the role's guard on the host** (`roles/proxmox_tailscale/README.md`), which drops everything else to the NAS
   whatever the policy says.
 
@@ -48,8 +50,11 @@ In the admin console, open Access controls:
 {
   // [] would mean the same: the tailnet's admins.
   "tagOwners": { "tag:homeserver": ["autogroup:admin"] },
-  // The host's route is approved as soon as it is advertised, after a reinstall too.
-  "autoApprovers": { "routes": { "192.0.2.0/24": ["tag:homeserver"] } },
+  // The host's route is approved as soon as it is advertised, after a reinstall too: the prefix it advertises, one
+  // bit wider than the LAN (section 5). An approver for the LAN's own /24 does not approve it.
+  "autoApprovers": { "routes": { "192.0.2.0/23": ["tag:homeserver"] } },
+  // Only with a Mac that backs up over the tailnet: its tailnet_address, named for the tests.
+  "hosts": { "mac-laptop": "<the Mac's tailnet address>" },
   // The LAN without the NAS, whose NFS shares trust the Proxmox host's address.
   "ipsets": { "ipset:lan-but-nas": ["add 192.0.2.0/24", "remove 192.0.2.10"] },
   "grants": [
@@ -57,6 +62,8 @@ In the admin console, open Access controls:
     { "src": ["autogroup:member"], "dst": ["ipset:lan-but-nas"], "ip": ["*"] },
     // The NAS: its web UI and API only. Never NFS (2049), the port mapper (111) or mountd.
     { "src": ["autogroup:member"], "dst": ["192.0.2.10"], "ip": ["tcp:443"] },
+    // Only with a Mac that backs up over the tailnet (its tailnet_address): that Mac alone, its SMB.
+    { "src": ["<the Mac's tailnet address>"], "dst": ["192.0.2.10"], "ip": ["tcp:445"] },
     // The host itself, at its tailnet address.
     { "src": ["autogroup:member"], "dst": ["tag:homeserver"], "ip": ["*"] },
     // Your devices among themselves.
@@ -69,15 +76,20 @@ In the admin console, open Access controls:
       "src": "you@example.com",
       // The NAS's web UI, and the Proxmox UI at the host's LAN address.
       "accept": ["192.0.2.10:443", "192.0.2.20:8006"],
-      // NFS, the port mapper and SSH on the NAS.
-      "deny": ["192.0.2.10:2049", "192.0.2.10:111", "192.0.2.10:22"]
-    }
+      // NFS, the port mapper, SSH and SMB on the NAS.
+      "deny": ["192.0.2.10:2049", "192.0.2.10:111", "192.0.2.10:22", "192.0.2.10:445"]
+    },
+    // Only with a Mac that backs up over the tailnet: its SMB, and still no NFS.
+    { "src": "mac-laptop", "accept": ["192.0.2.10:445"], "deny": ["192.0.2.10:2049"] }
   ]
 }
 ```
 
-Without a NAS, leave out the `ipsets` entry, the NAS's grant and the NAS's lines in `tests` (keeping
-`192.0.2.20:8006` and no `deny`), and give the first grant `"dst": ["192.0.2.0/24"]`.
+Without a NAS, leave out the `ipsets` entry, the NAS's grants and the NAS's lines in `tests` (keeping
+`192.0.2.20:8006` and no `deny`), and give the first grant `"dst": ["192.0.2.0/24"]`. Without a Mac that backs up over
+the tailnet (`scripts/runbooks/timemachine.md`, Away from home), leave out `hosts`, the Mac's grant and its test: SMB
+stays the LAN's alone. The grants name the LAN, never the other half of the wider prefix, and the host's guard drops
+anything sent there besides: tailnet clients reach the LAN's own prefix alone.
 
 **The host alone** (`tailscale_enabled` without routes): keep `tagOwners`, the host's grant and your devices'
 grant. Leave out `autoApprovers`, the `ipsets` entry, the LAN's and the NAS's grants, and make the test reach the host
@@ -117,8 +129,13 @@ left there does nothing.
 ## 5. The run, from home
 
 1. In `group_vars/all/local.yml`, set `tailscale_enabled: true`, and for the subnet router
-   `tailscale_advertise_routes: [<the LAN's prefix>]`. Update the
-   password-manager copy of `local.yml`.
+   `tailscale_advertise_routes: [<the LAN's prefix>]`. Update the password-manager copy of `local.yml`. The host
+   advertises the prefix one bit wider (`proxmox_tailscale_advertise_wider` in `group_vars/proxmox/tailscale.yml`): a
+   /23 for a /24 LAN, whose third number is the LAN's when even and the one below when odd (`192.0.2.0/24` gives
+   `192.0.2.0/23`, `x.y.7.0/24` gives `x.y.6.0/23`). A Mac at home then keeps its own route to the LAN, the more
+   specific, and stays off the tunnel (section 8); the LAN's own prefix would tie with it, and which one it takes is
+   not documented. The guard still lets tailnet clients reach the LAN's prefix alone. The policy's auto-approver
+   (section 1) names the wider prefix.
 2. Run `just check proxmox`. Expect:
    - the keyring, `tailscale.sources`, the packages, the guard's three files and, with routes, the sysctl file;
    - "Would enable the guard at boot and load the guard";
@@ -132,13 +149,26 @@ left there does nothing.
    admin console to fix." It may also print Tailscale's own warning that UDP GRO forwarding is suboptimal on `vmbr0`;
    that concerns throughput only.
 5. On the host, check the guard:
-   - `nft list table inet tailnet_guard` shows every address `local.yml` gives the NAS in `guarded`;
+   - `nft list table inet tailnet_guard` shows the LAN's own prefix in `routes`, and every address `local.yml` gives
+     the NAS in `guarded`;
    - `systemctl show -p Requires,After tailscaled` names `tailnet-guard.service`.
 
 `just status tailscale admin` says the same from this machine at any time: the node, its routes as served or
 not, the guard as loaded, forwarding, what only the admin console can fix, and the tailnet address of each admin page.
 With a cluster, `just status apps tailscale` adds how the apps answer from the tailnet and whether the tailnet's
 split DNS (step 2) sends their domain to the router, read from this machine's own Tailscale.
+
+### A host that advertised the LAN's own prefix
+
+A host set up before the route was advertised wider advertises the LAN's own prefix, which the policy approves. The
+first `just deploy proxmox` of the newer role advertises the wider one and withdraws the old: an approver for the LAN's
+own prefix does not cover it, and Tailscale applies approvers only as it receives an advertisement, so the LAN drops
+off the tailnet, the run's own connection with it when run from away.
+
+1. First, in the policy (section 1), make the approver name the wider prefix, and save.
+2. Then `just check proxmox`, which shows the routes changing, and `just deploy proxmox`, from home if you can.
+3. Should the route still wait for approval, approve it in the admin console (Machines, the host, Edit route
+   settings). From away, the host itself still answers at its tailnet name meanwhile: `ssh root@<name>`.
 
 ## 6. The machine in the console
 
@@ -166,9 +196,17 @@ Without routes, a device needs nothing more than Tailscale. With them:
 
 - **Phones and laptops:** macOS, iOS, Windows and Android use subnet routes by default. Linux needs
   `tailscale set --accept-routes`.
-- **At home:** such a device sends LAN traffic through the tunnel to the host rather than straight to the target. That
-  still works, but it stops while the host is down, and the NAS sees the host's address. Turn on VPN On Demand on
-  iOS and macOS so that Tailscale disconnects on your home Wi-Fi.
+- **At home:** LAN traffic through the tunnel still works, but stops while the host is down, the NAS sees the host's
+  address, and a Mac's Time Machine backup fails or takes the long way (`scripts/runbooks/timemachine.md`).
+  - **macOS** picks the most specific route: its own route to the LAN beats the host's, one bit wider (section 5), so
+    LAN traffic goes straight to the target. `route -n get <the NAS's address>` names `en…` for the LAN and `utun…`
+    for the tunnel.
+  - **Linux** does not: tailscaled's routing rule reads the tailnet's routes before the system's own table, whatever
+    their length, so a Linux device that accepts routes sends LAN traffic through the host at home
+    (`ip route get <the NAS's address>` names `tailscale0`). Turn the routes off there:
+    `tailscale set --accept-routes=false`.
+  - **Any other device**, or a Mac that still names `utun…` at home: check the same way, and on iOS and macOS turn on
+    VPN On Demand, so that Tailscale disconnects on your home Wi-Fi.
 
 ## 9. Check it from outside
 
@@ -189,6 +227,7 @@ alone. From a phone on mobile data:
   - `nc -vzu <nas> 2049`
   - `nc -vz <nas> 111`
   - `showmount -e <nas>`
+  - `nc -vz <nas> 445`: SMB, which only a Mac that backs up over the tailnet reaches
 - **The guard alone**, with a NAS. Widen the policy for one test device to every port on the NAS for a few minutes:
   1. The commands above must still time out.
   2. On the host, `nft list counters table inet tailnet_guard` shows `guarded_dropped` rising, and

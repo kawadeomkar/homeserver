@@ -1,5 +1,6 @@
 """The judgments roles/proxmox_tailscale makes in Python, so that its own runs and just status say the same thing:
 
+- proxmox_tailscale_wider: the routes as the node advertises them, wider than given (vars/main.yml);
 - proxmox_tailscale_differ: which of the node's preferences differ from the role's, which node.yml then sets;
 - proxmox_tailscale_console: what only the tailnet's admin console, or the owner on the node, can fix, which node.yml
   reports on every run and just status lists;
@@ -9,6 +10,7 @@ tailscale status --json lists every device and login on the tailnet. Only the no
 device, login or the tailnet's name (a login's address, for a personal tailnet) leaves these functions.
 """
 
+import ipaddress
 import json
 import re
 
@@ -99,7 +101,8 @@ def console(status, serve, routes, tags, guard_hosts):
 
 
 def _table(text):
-    """The guard's sets as loaded: the routes, the guarded hosts, and what each guarded host still allows."""
+    """The guard's sets as loaded: the routes, the guarded hosts, what each guarded host still allows, and what it
+    allows one tailnet client alone, as allow_from's words: <protocol>/<port> from <client>."""
     sets = {
         name: [e.strip() for e in body.replace("\n", " ").split(",") if e.strip()]
         for name, body in TABLE_SET.findall(text or "")
@@ -109,7 +112,46 @@ def _table(text):
         parts = [p.strip() for p in entry.split(" . ")]
         if len(parts) == 3:
             allow.setdefault(parts[0], []).append(f"{parts[1]}/{parts[2]}")
-    return {"routes": sets.get("routes", []), "guarded": sets.get("guarded", []), "allow": allow}
+    allow_from = {}
+    for entry in sets.get("guarded_allow_from", []):
+        parts = [p.strip() for p in entry.split(" . ")]
+        if len(parts) == 4:
+            allow_from.setdefault(parts[1], []).append(f"{parts[2]}/{parts[3]} from {parts[0]}")
+    return {
+        "routes": sets.get("routes", []),
+        "guarded": sets.get("guarded", []),
+        "allow": allow,
+        "allow_from": allow_from,
+    }
+
+
+def allow_from(entries):
+    """proxmox_tailscale_guard_allow_from as the guard's listing reads (_table's allow_from): what each guarded host
+    allows one tailnet client alone, sorted, so the configuration and the loaded table compare."""
+    out = {}
+    for entry in entries or []:
+        if isinstance(entry, dict):
+            out.setdefault(str(entry.get("host")), set()).add(f"{entry.get('port')} from {entry.get('source')}")
+    return {host: sorted(words) for host, words in out.items()}
+
+
+def wider(routes, bits=0):
+    """Each route as the node advertises it, bits wider than given: 192.0.2.0/24, one bit wider, is 192.0.2.0/23,
+    which a Mac on the LAN itself, with its own route to the /24, never prefers. Each once, in order. A route that is
+    no IPv4 network in CIDR form, or narrower than bits allow, stays as given, for tasks/main.yml's check to refuse."""
+    widen = bits if isinstance(bits, int) and not isinstance(bits, bool) and bits > 0 else 0
+    out = []
+    for route in routes if isinstance(routes, (list, tuple)) else []:
+        text = str(route)
+        try:
+            network = ipaddress.IPv4Network(text)
+            if widen and widen <= network.prefixlen:
+                text = str(network.supernet(prefixlen_diff=widen))
+        except ValueError:
+            pass
+        if text not in out:
+            out.append(text)
+    return out
 
 
 def _ok(result):
@@ -134,16 +176,22 @@ def status(
     settings=None,
     guard_hosts=(),
     guard_allow=(),
+    guard_allow_from=(),
+    guard_routes=(),
 ):
     """The node as just status reports it, from tasks/status.yml's reads (each of tailscale_read's results, or the
     task's own result when the host did not answer): tailscale status --json, get --json, serve status --json, nft list
-    table inet tailnet_guard and sysctl -n net.ipv4.ip_forward. Only the node's own entry of the status is kept."""
+    table inet tailnet_guard and sysctl -n net.ipv4.ip_forward. Only the node's own entry of the status is kept. routes
+    are the ones the node advertises, guard_routes the ones its guard lets tailnet clients reach: narrower, or the
+    same."""
     routes = [str(r) for r in routes or []]
     out = {
         "wanted_routes": routes,
         "wanted_tags": list(tags or []),
         "guard_hosts": list(guard_hosts or []),
         "guard_allow": list(guard_allow or []),
+        "guard_allow_from": allow_from(guard_allow_from),
+        "guard_routes": [str(r) for r in guard_routes or []],
     }
     read = status_read if isinstance(status_read, dict) else {}
     if read.get("unreachable"):
@@ -196,4 +244,5 @@ class FilterModule:
             "proxmox_tailscale_differ": differ,
             "proxmox_tailscale_console": console,
             "proxmox_tailscale_status": status,
+            "proxmox_tailscale_wider": wider,
         }

@@ -299,7 +299,8 @@ unprivileged process on a client can speak NFS. The VM and backup shares go to t
 (`kubernetes_nas_datasets`, `group_vars/all/kubernetes.yml`) to the worker alone, all with root mapped to root: each
 app's pod makes its own mount point uid 1000.
 
-**Time Machine.** Each Mac in `local.yml`'s `timemachine_backups` (`{name, quota_gib, uid}`, optionally `retired`) gets,
+**Time Machine.** Each Mac in `local.yml`'s `timemachine_backups` (`{name, quota_gib, uid}`, optionally
+`tailnet_address` and `retired`) gets,
 from `group_vars/nas/timemachine.yml`, a dataset under `persistent/timemachine` made with the SMB preset (the only
 moment case-insensitivity can be chosen) with its quota, a refquota of three quarters of it and `sync=standard`, under a
 parent whose quota is every Mac's together (TrueNAS's mailed quota alert watches that one, since a Mac's own dataset has
@@ -312,7 +313,9 @@ the Mac knows. With a Mac or a PC (below), `group_vars/nas/smb.yml` hands the SM
 owners and shares together, and what they share: SMB requires transport encryption and has the Apple extensions on,
 SMB1, NTLMv1, multichannel and the master-browser election off, and its auxiliary parameters and admin group pinned to
 TrueNAS's defaults, since either set by hand would undo the rest; each share refuses the Proxmox host's address, which
-every tailnet client reaches the LAN as, and pins its allow list empty, which would override that; the NAS announces
+every tailnet client reaches the LAN as, but the share of a Mac given a `tailnet_address`, which backs up over the
+tailnet and arrives as that address, and whose SMB the Proxmox host's tailnet guard opens to that Mac alone
+(`roles/proxmox_tailscale/README.md`); each pins its allow list empty, which would override that; the NAS announces
 itself over mDNS alone; the API key's own user is taken out of SMB; and the SMB stage starts the service, which the
 services stage keeps stopped otherwise. The Mac's own Time Machine limit, about half the quota, is the working limit. The refquota counts the disk
 image alone and is the disk the Mac sees; the quota counts the image and its snapshots, whose room is the rest. Should
@@ -323,10 +326,12 @@ retired Mac keeps its dataset and snapshots, its login closed (out of SMB, locke
 task disabled; with no Mac or PC left backing up, the SMB stage stops SMB, and no login check stands in the way of that.
 `group_vars/all/timemachine.yml`'s `timemachine_settings_error`, which `truenas.yml` asserts before the role runs,
 refuses a bad name (matched to its very end, so not one that ends in a newline, which a YAML block scalar gives), quota
-or uid, a uid or name given twice, a key an entry does not have (a misspelt `retired`), an active Mac without a password
-of 20 characters, a password for a Mac not listed, a vault key that is no Mac's name, which it does not print since it
-may be a password typed as a key, and `timemachine_present` given with `-e`; `nas_section_error` refuses the setting
-without a NAS. The Mac's side is by hand: `scripts/runbooks/timemachine.md`.
+or uid, a uid or name given twice, a `tailnet_address` outside Tailscale's range, given twice or without the subnet
+router (`tailscale_advertise_routes`, with `tailscale_enabled` true or unset), a key an entry does not have (a misspelt
+`retired`), an active Mac without a password of 20 characters, a password for a Mac not listed, a vault key that is
+no Mac's name, which it does not print since it may be a password typed as a key, and `timemachine_present` given
+with `-e`; `nas_section_error` refuses the setting without a NAS. The Mac's side is by hand:
+`scripts/runbooks/timemachine.md`.
 
 **Windows backups.** Each PC in `local.yml`'s `windows_backups` (`{name, quota_gib, uid}`, optionally `retired`) backs
 up its whole disk with Veeam Agent for Microsoft Windows, free edition, and gets, from `group_vars/nas/windowsbackup.yml`,

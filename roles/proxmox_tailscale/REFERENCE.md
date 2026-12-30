@@ -49,6 +49,16 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_advertise_wider**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: How many bits wider than given each route is advertised; the guard still forwards to the routes as given alone. 0 advertises them as given.
+  
+  
+  
+
   - **proxmox_tailscale_tags**
     - **Required**: false
     - **Type**: list
@@ -107,6 +117,18 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
     - **Description**: The ports still reachable on the guarded hosts, each tcp/<port> or udp/<port>.
   
   
+  
+
+  - **proxmox_tailscale_guard_allow_from**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+  
+    - **Description**: What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
+  
+  
+  
+    
   
 
   - **proxmox_tailscale_suite**
@@ -201,6 +223,16 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_advertise_wider**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: How many bits wider than given each route is advertised; the guard still forwards to the routes as given alone. 0 advertises them as given.
+  
+  
+  
+
   - **proxmox_tailscale_tags**
     - **Required**: false
     - **Type**: list
@@ -241,6 +273,18 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_guard_allow_from**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+  
+    - **Description**: What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
+  
+  
+  
+    
+  
+
 
 
 </details>
@@ -258,22 +302,31 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 |--------------|--------------|-------------|
 | [proxmox_tailscale_enabled](defaults/main.yml#L7)   | bool | `False` |    
 | [proxmox_tailscale_advertise_routes](defaults/main.yml#L10)   | list | `[]` |    
-| [proxmox_tailscale_tags](defaults/main.yml#L12)   | list | `[]` |    
-| [proxmox_tailscale_auth_key](defaults/main.yml#L14)   | str |  |    
-| [proxmox_tailscale_settings](defaults/main.yml#L16)   | dict | `{}` |    
-| [proxmox_tailscale_upgrade](defaults/main.yml#L19)   | bool | `False` |    
-| [proxmox_tailscale_guard_hosts](defaults/main.yml#L22)   | list | `[]` |    
-| [proxmox_tailscale_guard_allow](defaults/main.yml#L24)   | list | `[]` |    
-| [proxmox_tailscale_suite](defaults/main.yml#L27)   | str |  |    
-| [proxmox_tailscale_repository](defaults/main.yml#L29)   | str | `https://pkgs.tailscale.com/stable/debian` |    
-| [proxmox_tailscale_keyring](defaults/main.yml#L31)   | str | `/usr/share/keyrings/tailscale-archive-keyring.gpg` |    
-| [proxmox_tailscale_sources_dir](defaults/main.yml#L33)   | str | `/etc/apt/sources.list.d` |    
-| [proxmox_tailscale_sysctl_file](defaults/main.yml#L35)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
-| [proxmox_tailscale_guard_file](defaults/main.yml#L37)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
-| [proxmox_tailscale_systemd_dir](defaults/main.yml#L39)   | str | `/etc/systemd/system` |    
+| [proxmox_tailscale_advertise_wider](defaults/main.yml#L13)   | int | `0` |    
+| [proxmox_tailscale_tags](defaults/main.yml#L15)   | list | `[]` |    
+| [proxmox_tailscale_auth_key](defaults/main.yml#L17)   | str |  |    
+| [proxmox_tailscale_settings](defaults/main.yml#L19)   | dict | `{}` |    
+| [proxmox_tailscale_upgrade](defaults/main.yml#L22)   | bool | `False` |    
+| [proxmox_tailscale_guard_hosts](defaults/main.yml#L25)   | list | `[]` |    
+| [proxmox_tailscale_guard_allow](defaults/main.yml#L27)   | list | `[]` |    
+| [proxmox_tailscale_guard_allow_from](defaults/main.yml#L30)   | list | `[]` |    
+| [proxmox_tailscale_suite](defaults/main.yml#L33)   | str |  |    
+| [proxmox_tailscale_repository](defaults/main.yml#L35)   | str | `https://pkgs.tailscale.com/stable/debian` |    
+| [proxmox_tailscale_keyring](defaults/main.yml#L37)   | str | `/usr/share/keyrings/tailscale-archive-keyring.gpg` |    
+| [proxmox_tailscale_sources_dir](defaults/main.yml#L39)   | str | `/etc/apt/sources.list.d` |    
+| [proxmox_tailscale_sysctl_file](defaults/main.yml#L41)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
+| [proxmox_tailscale_guard_file](defaults/main.yml#L43)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
+| [proxmox_tailscale_systemd_dir](defaults/main.yml#L45)   | str | `/etc/systemd/system` |    
 
 
+### Vars
 
+**These are variables with higher priority**
+#### File: vars/main.yml
+
+| Var          | Type         | Value       |
+|--------------|--------------|-------------|
+| [proxmox_tailscale_advertised](vars/main.yml#L5)   | str | `{{ proxmox_tailscale_advertise_routes ¦ proxmox_tailscale_wider(proxmox_tailscale_advertise_wider) }}` |    
 
 
 ### Tasks

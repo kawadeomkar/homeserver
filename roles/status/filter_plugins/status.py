@@ -2318,6 +2318,13 @@ def _network_of(address, networks):
     return ""
 
 
+def _forwarded(tail, advertised):
+    """The prefixes the host's guard forwards tailnet clients to: its table's routes as loaded, else as configured.
+    The host may advertise them wider (proxmox_tailscale_advertise_wider), and the rest of the wider prefix it drops,
+    so an address there is outside the routes, though an advertised route holds it."""
+    return list((tail.get("guard") or {}).get("routes") or tail.get("guard_routes") or advertised)
+
+
 def _tailnet_dns(read, suffix, domain):
     """Where the tailnet's split DNS sends the apps' domain (or a parent of it), as this machine's Tailscale has it
     from the coordination server: a list of resolvers, empty for none, or None when this machine runs no Tailscale
@@ -2355,7 +2362,7 @@ def _tailscale_model(state, admin, traefik, domain, allowlist, workstation):
     model["node_address"] = _host_of(node["url"]) if node else ""
     reach = None
     if traefik:
-        route = _network_of(traefik, advertised)
+        route = _network_of(traefik, advertised) if _network_of(traefik, _forwarded(state, advertised)) else ""
         if not advertised:
             reach = {"state": "no route"}
         elif not route:
@@ -2392,7 +2399,7 @@ def _admin_pages(admin, tail):
         if page.get("tailscale_node"):
             page["tailnet"] = page["url"].replace(host, tail["dns_name"], 1) if tail.get("dns_name") else ""
             continue
-        route = _network_of(host, advertised)
+        route = _network_of(host, advertised) if _network_of(host, _forwarded(tail, advertised)) else ""
         if not advertised:
             page["tailnet"] = "not without a route"
         elif not route:
@@ -2443,9 +2450,12 @@ def _tailscale_attention(tail, commands):
                 "problem", "tailscale", "the tailnet guard's table is not loaded, so tailscaled runs unguarded", deploy
             )
         )
-    elif sorted(guard.get("routes") or []) != sorted(tail.get("wanted_routes") or []) or sorted(
-        guard.get("guarded") or []
-    ) != sorted(set(tail.get("guard_hosts") or [])):
+    elif (
+        sorted(guard.get("routes") or []) != sorted(tail.get("guard_routes") or [])
+        or sorted(guard.get("guarded") or []) != sorted(set(tail.get("guard_hosts") or []))
+        or {host: sorted(words) for host, words in (guard.get("allow_from") or {}).items()}
+        != (tail.get("guard_allow_from") or {})
+    ):
         out.append(
             _item(
                 "todo", "tailscale", "the tailnet guard on the host is not the one this configuration describes", deploy
@@ -2936,10 +2946,10 @@ def _tailscale_lines(model):
     else:
         phrases = [[("loaded", "g")]]
         allow = guard.get("allow") or {}
+        allow_from = guard.get("allow_from") or {}
         for host in guard.get("guarded") or []:
-            phrases.append(
-                [(f"guards {host} ", ""), (f"({', '.join(allow[host])} only)" if host in allow else "(all)", "d")]
-            )
+            allowed = (allow.get(host) or []) + (allow_from.get(host) or [])
+            phrases.append([(f"guards {host} ", ""), (f"({', '.join(allowed)} only)" if allowed else "(all)", "d")])
     if tail.get("forwarding") is not None:
         phrases.append([("forwarding ", "d"), (_on_off(tail["forwarding"]), "")])
     lines += _phrases("Guard", phrases)

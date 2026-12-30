@@ -68,7 +68,10 @@ truenas_pool_disks:
 # which a rebuilt NAS gives it again. Each login's password goes in the vault,
 # under the Mac's name in vault_timemachine_passwords (just vault). A Mac whose
 # entry also says retired: true keeps its backup, its login and share closed;
-# its password can then leave the vault.
+# its password can then leave the vault. A Mac whose entry also gives
+# tailnet_address, its own Tailscale address (tailscale ip -4 on the Mac),
+# backs up over the tailnet too, away from home, through the Proxmox host's
+# subnet router (scripts/runbooks/timemachine.md, Away from home).
 # timemachine_backups:
 #   - {name: laptop, quota_gib: 2048, uid: 3101}
 
@@ -124,7 +127,10 @@ proxmox_address: 192.0.2.20
 # tailnet, reachable at its tailnet address. Listing the LAN's IPv4 prefix in
 # CIDR form as well makes it the LAN's subnet router, so every VM, the NAS and
 # the router answer from your tailnet at their LAN addresses (routes alone turn
-# Tailscale on too). With neither, Tailscale is not installed.
+# Tailscale on too). With neither, Tailscale is not installed. The host
+# advertises the prefix one bit wider (a /23 for a /24), which the tailnet
+# policy's auto-approver names: a Mac at home then keeps its own, more
+# specific route to the LAN, off the tunnel.
 # tailscale_enabled: true
 # tailscale_advertise_routes: [192.0.2.0/24]
 

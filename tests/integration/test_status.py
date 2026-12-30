@@ -1087,18 +1087,20 @@ def test_a_host_that_does_not_answer(tree, tmp_path):
 
 # What roles/truenas's status entry point may ask: truenas_info's reads, nothing that changes the NAS.
 ROUTE = "192.0.2.0/24"
+# ROUTE as the host advertises it, one bit wider (group_vars/proxmox/tailscale.yml).
+WIDE = "192.0.2.0/23"
 TAILSCALE_SETTINGS = {"accept-routes": False, "accept-dns": False, "ssh": False, "auto-update": False}
 
 
-def seed_tailscale(path, routes=(ROUTE,), approved=True, split_dns=None, **more):
+def seed_tailscale(path, routes=(ROUTE,), advertised=(WIDE,), approved=True, split_dns=None, **more):
     """The fake host's Tailscale as roles/proxmox_tailscale leaves it: installed, tailscaled and the guard running, the
-    node logged in with its tag and preferences, the routes advertised (approved when `approved`), the guard's table
-    as the role's own template writes it, and forwarding on with routes."""
+    node logged in with its tag and preferences, the routes advertised one bit wider (approved when `approved`), the
+    guard's table as the role's own template writes it, holding the routes as given, and forwarding on with routes."""
     state = fake_tailscale.fresh_state()
     state["packages"]["installed"].update(fake_tailscale.REPOSITORY)
     for unit in ("tailscaled.service", fake_tailscale.GUARD):
         state["units"][unit] = {"enabled": True, "active": True}
-    prefs = dict(fake_tailscale.DEFAULT_PREFS) | TAILSCALE_SETTINGS | {"advertise-routes": ",".join(routes)}
+    prefs = dict(fake_tailscale.DEFAULT_PREFS) | TAILSCALE_SETTINGS | {"advertise-routes": ",".join(advertised)}
     state["node"] = {"backend": "Running", "tags": ["tag:homeserver"], "prefs": prefs}
     state["auto_approve"] = approved
     state["sysctl"]["net.ipv4.ip_forward"] = "1" if routes else "0"
@@ -1166,8 +1168,8 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     tail = report["tailscale"]
     name = f"pve.{fake_tailscale.SUFFIX}"
     assert (tail["backend"], tail["dns_name"], tail["tags"]) == ("Running", name, ["tag:homeserver"])
-    assert tail["routes"] == [{"route": ROUTE, "wanted": True, "advertised": True, "served": approved}]
-    assert tail["guard"] == {"loaded": True, "routes": [ROUTE], "guarded": [], "allow": {}}
+    assert tail["routes"] == [{"route": WIDE, "wanted": True, "advertised": True, "served": approved}]
+    assert tail["guard"] == {"loaded": True, "routes": [ROUTE], "guarded": [], "allow": {}, "allow_from": {}}
     assert tail["forwarding"] is True and tail["differ"] == []
     # Nothing of another device, its owner or the tailnet's name, which for a personal tailnet is a login.
     text = json.dumps(report) + out
@@ -1175,7 +1177,7 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
         assert secret not in text
 
     attention = [(a["level"], a["text"]) for a in report["attention"] if a["subject"] == "tailscale"]
-    unapproved = f"Advertised but not approved, or served by another subnet router: {ROUTE}."
+    unapproved = f"Advertised but not approved, or served by another subnet router: {WIDE}."
     expected = [*([] if approved else [unapproved]), "the tailnet has no split DNS for homeserver.invalid:"]
     assert [level for level, _ in attention] == ["todo"] * len(expected), attention
     assert all(text.startswith(e) for (_, text), e in zip(attention, expected, strict=True)), attention
@@ -1185,7 +1187,7 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     assert "TAILSCALE  subnet router on the Proxmox host · 1.104.1 · ● running" in out, out
     assert f" Node       {name} · {fake_tailscale.NODE_ADDRESSES[0]} · tag:homeserver · key expiry off" in out
     served = "served by this host" if approved else "not served by this host"
-    assert f" Routes     {ROUTE} advertised, {served}" in out
+    assert f" Routes     {WIDE} advertised, {served}" in out
     assert " Guard      loaded · forwarding on" in out
     assert " Prefs      accept-routes off · accept-dns off · ssh off · auto-update off · as configured" in out
     assert re.search(rf" Proxmox VE +https://192\.0\.2\.20:8006 +https://{re.escape(name)}:8006", out), out
@@ -1193,11 +1195,11 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     assert re.search(rf" Kubernetes API +https://192\.0\.2\.30:6443 +{tailnet}$", out, re.M), out
     if approved:
         # Tailnet clients arrive as the host's own address, which Traefik's allowed range (loopback) leaves out.
-        reach = f" Tailnet    the same URLs, through {ROUTE}\n"
+        reach = f" Tailnet    the same URLs, through {WIDE}\n"
         reach += "            clients arrive as 192.0.2.20, outside the allowlist\n"
         assert reach in out, out
     else:
-        assert f" Tailnet    through {ROUTE}, which this host does not serve" in out, out
+        assert f" Tailnet    through {WIDE}, which this host does not serve" in out, out
     assert max(len(line) for line in out.splitlines()) <= 100, out
 
 

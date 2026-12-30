@@ -26,6 +26,7 @@ NAS = "192.0.2.10"
 SUFFIX = "tail0example" + ".ts.net"
 NODE_IPV4 = ".".join(["100", "64", "0", "20"])
 PEER_IPV4 = ".".join(["100", "64", "0", "21"])
+MAC_IPV4 = ".".join(["100", "64", "0", "30"])
 LOGIN = "owner@example.com"
 SETTINGS = {"accept-routes": False, "accept-dns": False, "ssh": False, "auto-update": False}
 
@@ -116,7 +117,7 @@ def state(status=None, prefs=None, serve=None, table=NFT_LISTING, forwarding="1\
         SETTINGS,
         [NAS],
         ["tcp/443"],
-        **more,
+        **({"guard_routes": list(routes)} | more),
     )
 
 
@@ -174,6 +175,8 @@ def test_the_node_as_make_status_reads_it():
         "wanted_tags": ["tag:homeserver"],
         "guard_hosts": [NAS],
         "guard_allow": ["tcp/443"],
+        "guard_allow_from": {},
+        "guard_routes": [ROUTE],
         "installed": True,
         "running": True,
         "backend": "Running",
@@ -190,7 +193,7 @@ def test_the_node_as_make_status_reads_it():
         "snat": True,
         "serve": False,
         "health": [],
-        "guard": {"loaded": True, "routes": [ROUTE], "guarded": [NAS], "allow": {NAS: ["tcp/443"]}},
+        "guard": {"loaded": True, "routes": [ROUTE], "guarded": [NAS], "allow": {NAS: ["tcp/443"]}, "allow_from": {}},
         "forwarding": True,
         "console": [pt.console(tailscale_status(), {}, [ROUTE], ["tag:homeserver"], [NAS])[0]],
     }
@@ -218,6 +221,7 @@ def test_the_guard_as_the_role_writes_it_reads_as_nft_lists_it():
         "routes": [ROUTE],
         "guarded": [NAS, "192.0.2.11"],
         "allow": {NAS: ["tcp/443"], "192.0.2.11": ["tcp/443"]},
+        "allow_from": {},
     }
     # A node without routes: an empty routes set, no elements line.
     empty = (
@@ -227,7 +231,84 @@ def test_the_guard_as_the_role_writes_it_reads_as_nft_lists_it():
             proxmox_tailscale_advertise_routes=[], proxmox_tailscale_guard_hosts=[], proxmox_tailscale_guard_allow=[]
         )
     )
-    assert state(table=empty, routes=())["guard"] == {"loaded": True, "routes": [], "guarded": [], "allow": {}}
+    assert state(table=empty, routes=())["guard"] == {
+        "loaded": True,
+        "routes": [],
+        "guarded": [],
+        "allow": {},
+        "allow_from": {},
+    }
+
+
+def test_what_one_tailnet_client_may_reach_reads_as_configured():
+    """A Mac that backs up over the tailnet: the guard lets its tailnet address alone through to the NAS's SMB at each
+    of the NAS's addresses. Each element is written once, however often the configuration gives it, which nft would
+    refuse otherwise, and the rule that matches them sits in the guarded hosts' chain, before its drop. nft's listing of
+    the table, as the role wrote it, reads back as the configuration, so just status compares the two."""
+    template = (ROLE / "templates" / "tailnet-guard.nft.j2").read_text()
+    entries = [
+        {"source": MAC_IPV4, "host": NAS, "port": "tcp/445"},
+        {"source": MAC_IPV4, "host": "192.0.2.11", "port": "tcp/445"},
+        {"source": MAC_IPV4, "host": NAS, "port": "tcp/445"},
+    ]
+    rendered = (
+        jinja2.Environment(trim_blocks=True)
+        .from_string(template)
+        .render(
+            proxmox_tailscale_advertise_routes=[ROUTE],
+            proxmox_tailscale_guard_hosts=[NAS, "192.0.2.11"],
+            proxmox_tailscale_guard_allow=["tcp/443"],
+            proxmox_tailscale_guard_allow_from=entries,
+        )
+    )
+    assert rendered.count(f"{MAC_IPV4} . {NAS} . tcp . 445,") == 1
+    chain = rendered.split("chain tailnet_to_guarded {")[1]
+    rule = "ip saddr . ip daddr . meta l4proto . th dport @guarded_allow_from accept"
+    assert rule in chain and chain.index(rule) < chain.index('counter name "guarded_dropped" drop')
+    found = state(table=rendered)["guard"]["allow_from"]
+    assert found == {NAS: [f"tcp/445 from {MAC_IPV4}"], "192.0.2.11": [f"tcp/445 from {MAC_IPV4}"]}
+    assert found == pt.allow_from(entries)
+    # nft's own listing puts the elements on lines of their own.
+    listed = (
+        "\n\tset guarded_allow_from {\n"
+        "\t\ttype ipv4_addr . ipv4_addr . inet_proto . inet_service\n"
+        f"\t\telements = {{ {MAC_IPV4} . {NAS} . tcp . 445,\n"
+        f"\t\t\t     {MAC_IPV4} . 192.0.2.11 . tcp . 445 }}\n"
+        "\t}\n}\n"
+    )
+    listing = NFT_LISTING.replace("\n}\n", listed)
+    assert state(table=listing)["guard"]["allow_from"] == found
+    assert pt.allow_from([]) == {} and state(table=NFT_LISTING)["guard"]["allow_from"] == {}
+
+
+def test_routes_advertised_wider_than_given():
+    """The node advertises the LAN one bit wider, so a Mac on the LAN keeps its own, more specific route there; each
+    wider route once, whichever half of it was given. What is no IPv4 network in CIDR form, or narrower than the bits
+    allow, stays as given, for the role's input check to refuse."""
+    other_half = ".".join(["192", "0", "3", "0"]) + "/24"
+    everything = ".".join(["0", "0", "0", "0"]) + "/0"
+    assert pt.wider([ROUTE], 1) == ["192.0.2.0/23"]
+    assert pt.wider([other_half], 1) == ["192.0.2.0/23"]
+    assert pt.wider([ROUTE, other_half], 1) == ["192.0.2.0/23"]
+    assert pt.wider([ROUTE], 2) == [".".join(["192", "0", "0", "0"]) + "/22"]
+    assert pt.wider([ROUTE, ROUTE], 0) == [ROUTE]
+    assert pt.wider([everything, "192.0.2.1/24", "2001:db8::/32"], 1) == [everything, "192.0.2.1/24", "2001:db8::/32"]
+    assert pt.wider([ROUTE], True) == pt.wider([ROUTE], "1") == pt.wider([ROUTE], -1) == [ROUTE]
+    assert pt.wider(ROUTE, 1) == pt.wider(None, 1) == []
+
+
+def test_a_node_that_advertises_wider_than_its_guard_forwards():
+    """Advertised one bit wider, the node's routes are the wider prefix, which the guard's table never holds: it keeps
+    to the LAN's own."""
+    found = state(
+        prefs=PREFS | {"advertise-routes": "192.0.2.0/23"},
+        status=tailscale_status(primary=["192.0.2.0/23"]),
+        routes=("192.0.2.0/23",),
+        guard_routes=[ROUTE],
+    )
+    assert found["routes"] == [{"route": "192.0.2.0/23", "wanted": True, "advertised": True, "served": True}]
+    assert found["guard"]["routes"] == found["guard_routes"] == [ROUTE]
+    assert found["wanted_routes"] == ["192.0.2.0/23"] and found["differ"] == [] and found["console"] == []
 
 
 def test_a_guard_that_is_not_loaded_and_forwarding_off():
@@ -272,5 +353,7 @@ def test_a_node_whose_tailscale_does_not_answer(read, expected):
         read, skipped, skipped, skipped, skipped, [ROUTE], ["tag:homeserver"], SETTINGS, [NAS], ["tcp/443"]
     )
     assert {
-        k: v for k, v in found.items() if k not in ("wanted_routes", "wanted_tags", "guard_hosts", "guard_allow")
+        k: v
+        for k, v in found.items()
+        if k not in ("wanted_routes", "wanted_tags", "guard_hosts", "guard_allow", "guard_allow_from", "guard_routes")
     } == expected

@@ -80,7 +80,7 @@ truenas_permissions_windowsbackup: >-
 
 # A plain share per PC (DEFAULT_SHARE: TrueNAS's Veeam preset needs an enterprise licence), which Veeam's job names by
 # its path. It refuses the Proxmox host's address, which every tailnet client reaches the LAN as, as the Macs' shares
-# do; hostsallow is pinned empty, since an allow list set by hand would override the deny list. Windows' Previous
+# do (but a Mac's that backs up over the tailnet); hostsallow is pinned empty, since an allow list set by hand would override the deny list. Windows' Previous
 # Versions tab is not promised: it was reported empty on this TrueNAS release. A retired PC's share is disabled.
 truenas_smb_shares_windowsbackup: >-
   {%- set out = [] -%}

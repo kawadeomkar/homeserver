@@ -69,10 +69,13 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
          longer or shorter to fit.
 - [ ] When the router takes over Tailscale (`docs/WIREGUARD-PLAN.md`), each Time Machine and Windows backup share's
       `hostsdeny: [proxmox_address]` (`group_vars/nas/timemachine.yml`, `group_vars/nas/windowsbackup.yml`) no longer
-      names the address tailnet clients
-      come from: replace it with an allow list of the LAN except the router's masquerading address
-      (`hostsallow: ['<LAN> EXCEPT <address>']`, from `local.yml`'s variables), and check what routed WireGuard
-      clients arrive as
+      names the address tailnet clients come from: replace it with an allow list of the LAN except the router's
+      masquerading address (`hostsallow: ['<LAN> EXCEPT <address>']`, from `local.yml`'s variables), and check what
+      routed WireGuard clients arrive as. A Mac that backs up over the tailnet (`tailnet_address`) arrives as the
+      router's address too: its share accepts it, the tailnet policy's grant from the Mac's address alone keeps other
+      tailnet clients off its SMB (pf never sees `os-tailscale`'s netstack traffic, so the Proxmox host's guard,
+      `proxmox_tailscale_guard_allow_from`, has no counterpart), and the router advertises the LAN one bit wider, as
+      the host does (`roles/proxmox_tailscale/README.md`, "When Tailscale moves to the router")
 
 - [ ] Recreate the home NAS's redundant pool under its class name, `persistent`. It is still called by its
       old hardware name, so until then `local.yml` must set `truenas_pool_persistent` to that name, or every
