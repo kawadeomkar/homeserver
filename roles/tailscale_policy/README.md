@@ -100,7 +100,7 @@ repository.
 | Variable | Default | Meaning |
 |---|---|---|
 | `tailscale_policy_tag` | `""` | The tag the host joins with, `tag:<name>` |
-| `tailscale_policy_routes` | `[]` | The LAN's prefixes the host advertises, IPv4 in CIDR form, no host bits |
+| `tailscale_policy_routes` | `[]` | The LAN's prefixes the host advertises, IPv4 in CIDR form, as `roles/proxmox_tailscale` takes them |
 | `tailscale_policy_routes_wider` | `0` | How many bits wider than given the host advertises each |
 | `tailscale_policy_nas` | `[]` | The NAS's IPv4 addresses |
 | `tailscale_policy_proxmox_address` | `""` | The host's LAN address, where the tests reach its UI; needed with routes |
@@ -110,7 +110,10 @@ repository.
 | `tailscale_policy_dir` | `~/.tailscale/homeserver` | Where `policy.hujson` is written, outside any repository |
 
 Each input the role refuses gets a sentence naming the variable (`tasks/main.yml`'s first task, through
-`filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`).
+`filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`). The routes are refused exactly as
+`roles/proxmox_tailscale` refuses its own: anything but an IPv4 network written as Python's `ipaddress` writes it
+back, so a bare address, a netmask, a blank, a leading zero or host bits. This play runs first in `proxmox.yml`, and
+a route it took that the host's play refused would have the policy written for it before the host's play stopped.
 
 ## This repository's tailnet
 
@@ -148,13 +151,15 @@ kb/1193), and the home tailnet's held exactly that rule.
 
 `tests/unit/test_tailscale_policy_filters.py` renders each of the runbook's variants (routes and a NAS, routes without
 one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the
-same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider`, the NAS named once, a
-comment above every entry, the extras merged by each rule and marked where they begin, and every refusal's message.
+same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused
+against its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by
+each rule and marked where they begin, and every refusal's message.
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, and a
-directory inside the repository is refused. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals
-and the shared values both roles read.
+directory inside the repository and a route the host's play refuses are refused before anything is written.
+`tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that
+`proxmox.yml` stops at this play's refusal of such a route, before the host's play starts.
 
 ## Reference
 

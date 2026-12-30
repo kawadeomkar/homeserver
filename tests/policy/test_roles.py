@@ -2564,6 +2564,12 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
             id="routes-not-cidr",
         ),
         pytest.param(
+            {"proxmox_tailscale_advertise_routes": ["192.0.2.5/24"]},
+            "proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form (network/prefix length), with no host "
+            'bits set; these are not: "192.0.2.5/24".',
+            id="routes-host-bits",
+        ),
+        pytest.param(
             {"proxmox_tailscale_tags": []},
             "proxmox_tailscale_tags must name at least one tag",
             id="no-tag",
@@ -2661,6 +2667,19 @@ def test_tailnet_play_passes_its_checks(tmp_path):
     assert rc == 0 and POLICY_SKIPPED in out and POLICY_CHECK not in out, out[-3000:]
 
 
+def test_local_yml_s_routes_are_refused_first_by_the_policy_s_play(tmp_path):
+    """Every route the host's play refuses, the policy's play, proxmox.yml's first, refuses first: a policy is never
+    rendered, or written to the tailnet, for a route the host cannot advertise."""
+    netmask = "192.0.2.0/" + ".".join(["255"] * 3 + ["0"])
+    routes = ["192.0.2.20", netmask, " 192.0.2.0/24", "192.0.2.0/024", "192.0.2.5/24"]
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML)
+    rc, out = argspec_pass(tree, "proxmox.yml", "-e", json.dumps({"tailscale_advertise_routes": routes}))
+    assert rc != 0 and POLICY_CHECK in out, out[-3000:]
+    assert "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form" in out, out[-3000:]
+    assert all(json.dumps(route).replace('"', '\\"') in out for route in routes), out[-3000:]
+    assert TAILSCALE_CHECK not in out, "the host's play never starts"
+
+
 @pytest.mark.parametrize(
     ("tailscale", "given", "refusal"),
     [
@@ -2699,6 +2718,13 @@ def test_tailnet_play_passes_its_checks(tmp_path):
             {"tailscale_advertise_routes": ["2001:db8::/32"]},
             "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form",
             id="routes-ipv6",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": ["192.0.2.0"]},
+            "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form, with no host bits set (192.0.2.0/24); "
+            'these are not: "192.0.2.0".',
+            id="routes-not-cidr",
         ),
         pytest.param(
             True,

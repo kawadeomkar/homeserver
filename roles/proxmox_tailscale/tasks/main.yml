@@ -50,17 +50,18 @@
                                ~ 'advertisements on its bridge. Remove ' ~ ipv6 | join(', ')
                                ~ ' from proxmox_tailscale_advertise_routes.') -%}
       {%- endif -%}
-      {%- set malformed = _routes | reject('search', ':') | reject('match', '^' ~ _address ~ '/([0-9]|[12][0-9]|3[0-2])$') | list -%}
+      {%- set malformed = _routes | proxmox_tailscale_malformed_routes -%}
       {%- if malformed -%}
       {%-   set _ = out.append('proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form (network/prefix '
-                               ~ 'length); these are not: ' ~ malformed | join(', ') ~ '.') -%}
+                               ~ 'length), with no host bits set; these are not: '
+                               ~ malformed | map('to_json') | join(', ') ~ '.') -%}
       {%- endif -%}
       {%- if proxmox_tailscale_advertise_wider is not integer or proxmox_tailscale_advertise_wider < 0 -%}
       {%-   set _ = out.append('proxmox_tailscale_advertise_wider must be a whole number of bits, 0 or more, not '
                                ~ proxmox_tailscale_advertise_wider | to_json ~ '.') -%}
       {%- else -%}
       {%-   set short = [] -%}
-      {%-   for route in _routes if route is match('^' ~ _address ~ '/([0-9]|[12][0-9]|3[0-2])$')
+      {%-   for route in _routes if ':' not in route and route not in malformed
                                     and route.split('/')[1] | int < proxmox_tailscale_advertise_wider -%}
       {%-     set _ = short.append(route) -%}
       {%-   endfor -%}

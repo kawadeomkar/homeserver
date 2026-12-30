@@ -96,6 +96,18 @@ def _network(text):
         return None
 
 
+def _cidr(text):
+    """text as an IPv4 network in CIDR form, or None unless it is written as ipaddress writes that network back: a
+    prefix length, and no blank, netmask, leading zero, trailing newline or host bits. roles/proxmox_tailscale takes
+    the same routes and no others (its proxmox_tailscale_malformed_routes): this play runs first in proxmox.yml, so a
+    route the host's play refused would otherwise have the policy written for it first."""
+    try:
+        network = ipaddress.IPv4Network(text)
+    except (TypeError, ValueError):
+        return None
+    return network if str(network) == text else None
+
+
 def _wider(routes, bits):
     """Each route bits wider, as roles/proxmox_tailscale advertises it (its proxmox_tailscale_wider), each once."""
     out = []
@@ -130,11 +142,11 @@ def _input_errors(inputs):
             f"not {json.dumps(tag)}."
         )
     routes = [str(r) for r in _list(inputs, "routes")]
-    bad = [r for r in routes if _network(r) is None or ":" in r]
+    bad = [r for r in routes if _cidr(r) is None]
     if bad:
         out.append(
             "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form, with no host bits set (192.0.2.0/24); "
-            f"these are not: {', '.join(bad)}."
+            f"these are not: {', '.join(json.dumps(r) for r in bad)}."
         )
     wider = inputs.get("wider")
     if not isinstance(wider, int) or isinstance(wider, bool) or wider < 0:

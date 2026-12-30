@@ -154,6 +154,26 @@ def wider(routes, bits=0):
     return out
 
 
+def malformed_routes(routes):
+    """The routes, IPv6 apart, that are no IPv4 network in CIDR form as ipaddress writes it back: a bare address, a
+    netmask, a blank, a leading zero, a trailing newline or host bits set. tailscale set refuses a prefix with host
+    bits, and the rest would reach the tailnet policy's auto-approver as some other network. roles/tailscale_policy,
+    whose play runs first in proxmox.yml, takes the same routes and no others (its _cidr). IPv6 routes are refused by a
+    sentence of their own (tasks/main.yml)."""
+    out = []
+    for route in routes if isinstance(routes, (list, tuple)) else []:
+        text = str(route)
+        if ":" in text:
+            continue
+        try:
+            written = str(ipaddress.IPv4Network(text))
+        except ValueError:
+            written = None
+        if written != text:
+            out.append(text)
+    return out
+
+
 def _ok(result):
     return isinstance(result, dict) and result.get("rc") == 0
 
@@ -245,4 +265,5 @@ class FilterModule:
             "proxmox_tailscale_console": console,
             "proxmox_tailscale_status": status,
             "proxmox_tailscale_wider": wider,
+            "proxmox_tailscale_malformed_routes": malformed_routes,
         }

@@ -92,6 +92,16 @@ def test_the_extras_are_merged_and_one_that_replaces_the_base_is_refused(tmp_pat
     assert rc != 0 and "tailscale_policy_extra sets tagOwners tag:homeserver, which the project's entries" in out
 
 
+def test_a_route_the_host_s_play_refuses_is_refused_before_the_policy_is_written(tmp_path):
+    """A bare address is no route roles/proxmox_tailscale advertises: the policy's play, which runs before it, refuses
+    it too, rather than writing a policy that approves a /32."""
+    directory = tmp_path / "policy"
+    given = {**SETTINGS, "tailscale_advertise_routes": ["192.0.2.20"], "tailscale_policy_dir": str(directory)}
+    rc, _, out = run(PLAYBOOK, given, env=home(tmp_path))
+    assert rc != 0 and "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form" in out, out[-3000:]
+    assert not directory.exists(), "nothing is written"
+
+
 def test_a_directory_inside_the_repository_is_refused(tmp_path):
     inside = HERE / "policy-written-here"
     rc, _, out = run(PLAYBOOK, {**SETTINGS, "tailscale_policy_dir": str(inside)}, env=home(tmp_path))
