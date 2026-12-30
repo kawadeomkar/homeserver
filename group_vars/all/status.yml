@@ -86,6 +86,8 @@ status_admin: >-
 # What the report suggests for each kind of thing to do; {names} is the apps just suspend stopped.
 status_commands:
   upgrade: just deploy proxmox
+  tailnet_policy: just deploy tailnet
+  tailnet_policy_check: just check tailnet
   pveproxy: >-
     systemctl status pveproxy on the Proxmox host, which serves its API and web UI (and /etc/default/pveproxy, should it
     listen elsewhere)

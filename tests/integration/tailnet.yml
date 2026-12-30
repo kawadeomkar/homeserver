@@ -1,11 +1,13 @@
 ---
 # tailnet.yml's play on this machine: this repo's group_vars for the policy, the play's pre-tasks and its role. The
-# settings local.yml would give, and a scratch tailscale_policy_dir, come from the test as extra vars.
+# settings local.yml and the vault would give, a scratch tailscale_policy_dir and the fake API come from the test as
+# extra vars.
 # test_roles.py checks the pre-tasks and roles are tailnet.yml's.
 - name: Render the tailnet's policy for the test
   hosts: localhost
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/status.yml
     - ../../group_vars/all/storage.yml
     - ../../group_vars/all/switches.yml
     - ../../group_vars/all/tailscale.yml

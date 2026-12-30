@@ -238,6 +238,19 @@ keeps only the node's own entry and the admin-console report that role's `node.y
 shapes were captured on the home host (Tailscale 1.104.2, nft 1.1.3) and on the workstation, a Mac (1.102.4), on
 2026-10-22.
 
+**The tailnet's policy**, on the Tailscale section's `Policy` line: it matches this configuration, it has changes to
+write (how many), the next run refuses it (saved in the console since this setup wrote it, written by another setup,
+whose Proxmox host it names, or written by hand), it does not render from `local.yml`, or, without the policy client in
+the vault, it is rendered only, to paste, with the file's path; then when this setup last wrote it and whether the
+admin console's lock is on. Changes to write and a refused policy are things to do (`just deploy tailnet`, and
+`just check tailnet`, which shows the differences), a policy that does not render a problem, and one that could not be
+read a source not read. It comes under `policy` in `status_tailscale_state`, from roles/tailscale_policy's read-only
+`status` entry point (`roles/tailscale_policy/tasks/status.yml`), which `status.yml` imports on the Proxmox host's play
+after its Tailscale, delegated to this machine: a `policy_file:read` token, which can neither write the policy nor turn
+the lock, the policy as HuJSON and the tailnet's settings, three calls under `no_log`, and the filter
+`tailscale_policy_status`, which keeps neither the policy, its logins nor the token. The time of the last write is the
+newest backup's name in `tailscale_policy_dir`, since the role backs the policy up before each write.
+
 **A VM's backup** is ok, failed (a run since its newest backup failed it, with the reason its log gives, or the run's
 own error when it failed before any VM, as a storage that cannot be activated does), missed (its newest backup is
 older than the run its job was due to make, worked out from the job's next run and the period between its next two,
@@ -393,7 +406,7 @@ its mount in `status_cluster_volumes`.
 | `status_proxmox_token_id`, `status_proxmox_token_secret` | `""` | The Proxmox API token (`<user>@<realm>!<name>`) and its secret (`no_log`); no secret makes no API read |
 | `status_proxmox_api_cert_files` | `[]` | The files that may hold the certificate the API serves, the first that exists taken; the token goes only to a connection serving it |
 | `status_tailnet_dns` | `false` | Whether the cluster's play also reads this machine's view of the tailnet's DNS, for where the tailnet sends the apps' domain |
-| `status_tailscale_state` | `{}` | The Proxmox host's Tailscale, as roles/proxmox_tailscale's `status` entry point records it; empty when it is off |
+| `status_tailscale_state` | `{}` | The Proxmox host's Tailscale, as roles/proxmox_tailscale's `status` entry point records it, with the tailnet's policy under `policy` as roles/tailscale_policy's records it; empty when it is off |
 | `status_upgrades_kept_file` | `""` | main and report: the file on this machine, an absolute path, that keeps the upgrade simulation's last answer and key; empty keeps none, and it always runs |
 | `status_upgrades_state_paths` | `[]` | The files and directories on the host whose names, sizes, times and inodes key the simulation's answer, through symbolic links |
 | `status_parallel` | `null` | How many reads run at once on a host; null runs as many as the host has CPUs, 8 at most |
@@ -408,7 +421,7 @@ its mount in `status_cluster_volumes`.
 | `status_probe_apps` | `true` | Whether each host's play asks the addresses of the apps it found from this machine |
 | `status_probe_timeout` | `5` | Seconds each lookup and request may take |
 | `status_admin` | `[]` | report: the admin pages it lists, each `{name, url}`; `tailscale_node: true` marks the page the Proxmox host serves itself |
-| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`) |
+| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`, `tailnet_policy`, `tailnet_policy_check`) |
 
 ## In this repository
 
@@ -440,8 +453,8 @@ which `test_status_reads_the_nas_as_its_play_reaches_it` checks against the shar
 Its plays: the first, on localhost, says what the report is of in `status_settings` (the setup, the sections, when it
 was read, the admin pages, the commands, the reading play's hosts by the report's label for each), tagged `always`,
 since the report play reads them whatever tasks are chosen. The reading play asserts `nas_section_error`,
-`kubernetes_settings_error` and `haos_settings_error` first, then imports roles/truenas's and roles/proxmox_tailscale's
-`status` entry points, each only when a section shown needs its source (the filter `status_sources`), then runs this
+`kubernetes_settings_error` and `haos_settings_error` first, then imports roles/truenas's, roles/proxmox_tailscale's and
+roles/tailscale_policy's `status` entry points, each only when a section shown needs its source (the filter `status_sources`), then runs this
 role. It has no `any_errors_fatal`: Ansible takes a host that does not answer, which every read ignores
 (`ignore_unreachable`), for an error under it and ends the whole run there (seen in the tests). A host refused before
 or during its reads (an input check, or `status_read` refusing a command) leaves no `status_found` instead, and the

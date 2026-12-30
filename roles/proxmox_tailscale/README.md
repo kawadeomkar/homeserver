@@ -254,7 +254,7 @@ wider bits, the tag and the NAS's addresses): that role renders the tailnet's po
 **Why the NAS needs the guard.** The subnet router masquerades every tailnet client to the Proxmox host's address,
 which is exactly the address the NAS exports the VM disks and backups to, with root kept as root. Two controls keep
 tailnet clients to the NAS's web UI, and a Mac given a tailnet address to its SMB besides, each enough alone: the
-tailnet policy's grants, which `roles/tailscale_policy` renders for the owner to paste into the admin console
+tailnet policy's grants, which `roles/tailscale_policy` renders and, with the policy client, writes to the tailnet
 (`scripts/runbooks/tailscale.md`, section 1), and this role's fail-closed guard. Both are allow-lists, because the NAS's mountd,
 statd and lock manager use random ports, so a list of NFS ports to block would miss them. A proxy on the host itself
 connects from the trusted address, unseen by the guard (What it cannot see, under The guard): Tailscale Serve with a

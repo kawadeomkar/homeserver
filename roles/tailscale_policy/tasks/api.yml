@@ -1,0 +1,330 @@
+---
+# Writes the rendered policy to the tailnet through Tailscale's API, with the policy client (README.md, "The write"):
+# a token; the live policy read, as HuJSON and as JSON; what to do worked out (filter_plugins/tailscale_policy.py's
+# tailscale_policy_plan): nothing when the tailnet holds the render already, a refusal when its policy was saved
+# elsewhere since the role last wrote it, else a write; the new policy checked by Tailscale; the old one backed up;
+# the write, on condition that the policy is still the one read; the policy read back. Then the console's lock, when
+# tailscale_policy_lock asks for it.
+#
+# Every task that carries the secret, a token or a policy is no_log, since uri does not mask headers, and never fails
+# by itself: the task after it checks the answer and prints only what Tailscale said (tailscale_policy_api_error). A
+# dry run asks for a read-only token, reads and checks, and writes nothing.
+
+- name: api | Ask Tailscale for a token
+  ansible.builtin.uri:
+    url: "{{ tailscale_policy_api }}/oauth/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      client_id: "{{ tailscale_policy_client_id | string | trim }}"
+      client_secret: "{{ tailscale_policy_client_secret }}"
+      grant_type: client_credentials
+      scope: "{{ 'policy_file:read' if ansible_check_mode else 'policy_file' }}"
+    ca_path: "{{ tailscale_policy_api_ca or omit }}"
+    return_content: true
+  check_mode: false
+  no_log: true
+  failed_when: false
+  register: _tailscale_policy_token
+
+- name: api | Check the token
+  ansible.builtin.assert:
+    that: _tailscale_policy_error | length == 0
+    fail_msg: "{{ _tailscale_policy_error }}"
+    quiet: true
+  vars:
+    _tailscale_policy_error: "{{ _tailscale_policy_token | tailscale_policy_api_error('token') }}"
+
+- name: api | Read the tailnet's policy, write it and lock it
+  vars:
+    _tailscale_policy_auth: "Bearer {{ _tailscale_policy_token.json.access_token }}"
+    _tailscale_policy_acl: "{{ tailscale_policy_api }}/tailnet/-/acl"
+    _tailscale_policy_settings_url: "{{ tailscale_policy_api }}/tailnet/-/settings"
+    _tailscale_policy_restore: "{{ tailscale_policy_restore | string | trim }}"
+    # The backup to restore: the newest, or the one named, of the backups found; "" when there is none.
+    _tailscale_policy_restore_file: >-
+      {%- set paths = _tailscale_policy_found.files | default([]) | map(attribute='path') | sort | list -%}
+      {%- set named = tailscale_policy_backups ~ '/' ~ _tailscale_policy_restore -%}
+      {{ (paths | last if paths else '') if _tailscale_policy_restore == 'latest'
+         else (named if named in paths else '') }}
+    # The console's lock as tailscale_policy_lock wants it, its notice linking to tailscale_policy_lock_link.
+    _tailscale_policy_lock_wanted: >-
+      {{ {'aclsExternallyManagedOn': true}
+         | combine({'aclsExternalLink': tailscale_policy_lock_link} if tailscale_policy_lock_link else {}) }}
+    # none (not asked for), unread (the settings did not read), on (as wanted), off (to turn on), or refused
+    # (Tailscale refused to turn it on).
+    _tailscale_policy_lock_state: >-
+      {%- set read = _tailscale_policy_settings | default({}) -%}
+      {%- set locked = _tailscale_policy_locked | default({}) -%}
+      {%- set live = read.json if read.json is defined and read.json is mapping else {} -%}
+      {%- if not tailscale_policy_lock | bool -%}none
+      {%- elif read | tailscale_policy_api_error('settings') -%}unread
+      {%- elif locked.status is defined -%}{{ 'on' if locked.status == 200 else 'refused' }}
+      {%- elif live.aclsExternallyManagedOn | default(false) is true
+               and live.aclsExternalLink | default('') == tailscale_policy_lock_link -%}on
+      {%- else -%}off
+      {%- endif -%}
+    # What the run did, a line for the policy and one for the lock, the first the gist.
+    _tailscale_policy_report: >-
+      {%- set plan = _tailscale_policy_plan -%}
+      {%- set restored = _tailscale_policy_restore_file | basename if _tailscale_policy_restore else '' -%}
+      {%- set backup = _tailscale_policy_backed_up.dest | default('') -%}
+      {%- set source = ('the backup ' ~ restored) if restored else "this setup's" -%}
+      {%- if plan.action == 'none' -%}
+      {%-   set out = ["The tailnet's policy holds " ~ source ~ ' already.'] -%}
+      {%- elif ansible_check_mode -%}
+      {%-   set out = ["The tailnet's policy differs from " ~ source ~ ', and Tailscale accepts the new one: the write '
+                       ~ 'would make the changes above.'] -%}
+      {%- elif restored -%}
+      {%-   set out = ['Wrote the backup ' ~ restored ~ ' back to the tailnet; the policy it replaced is backed up as '
+                       ~ backup ~ ". The next run writes this setup's policy again, unless local.yml changes to "
+                       ~ 'match the backup.'] -%}
+      {%- else -%}
+      {%-   set out = ["Wrote the tailnet's policy; the one it replaced is backed up as " ~ backup ~ '.'] -%}
+      {%- endif -%}
+      {%- set state = _tailscale_policy_lock_state -%}
+      {%- if state == 'on' -%}
+      {%-   set out = out + ["The admin console's lock on the policy is on."] -%}
+      {%- elif state == 'off' -%}
+      {%-   set out = out + ["Would turn on the admin console's lock on the policy."] -%}
+      {%- elif state == 'unread' -%}
+      {%-   set out = out + ["The admin console's lock on the policy was not read: "
+                             ~ _tailscale_policy_settings | tailscale_policy_api_error('settings')] -%}
+      {%- elif state == 'refused' -%}
+      {%-   set out = out + ["The admin console's lock on the policy stays off: "
+                             ~ _tailscale_policy_locked | tailscale_policy_api_error('lock')] -%}
+      {%- endif -%}
+      {{ out }}
+  block:
+    - name: api | Read the live policy, as Tailscale keeps it
+      ansible.builtin.uri:
+        url: "{{ _tailscale_policy_acl }}"
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Accept: application/hujson
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_live_text
+
+    - name: api | Read the live policy, as JSON
+      ansible.builtin.uri:
+        url: "{{ _tailscale_policy_acl }}"
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Accept: application/json
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_live
+
+    # The write is conditional on the ETag read here, so a policy without one is never written blind.
+    - name: api | Check the reads
+      ansible.builtin.assert:
+        that: _tailscale_policy_errors | length == 0
+        fail_msg: "{{ _tailscale_policy_errors | join(' ') }}"
+        quiet: true
+      vars:
+        _tailscale_policy_errors: >-
+          {%- set out = [_tailscale_policy_live_text | tailscale_policy_api_error('read'),
+                         _tailscale_policy_live | tailscale_policy_api_error('read')] | select | unique | list -%}
+          {%- if not out and not _tailscale_policy_live_text.etag | default('') -%}
+          {%-   set out = ["Tailscale served the tailnet's policy without an ETag, which the write is conditional "
+                           ~ 'on. Nothing was written.'] -%}
+          {%- endif -%}
+          {{ out }}
+
+    - name: api | Find the backups
+      ansible.builtin.find:
+        paths: "{{ tailscale_policy_backups }}"
+        patterns: "*.hujson"
+      register: _tailscale_policy_found
+      when: _tailscale_policy_restore | length > 0
+
+    - name: api | Refuse a backup that is not there
+      ansible.builtin.assert:
+        that: _tailscale_policy_restore_file | length > 0
+        fail_msg: >-
+          There is no backup {{ _tailscale_policy_restore }} in {{ tailscale_policy_backups }}: name one of its
+          <time>.hujson files, or latest. Nothing was written.
+        quiet: true
+      when: _tailscale_policy_restore | length > 0
+
+    - name: api | Read the backup
+      ansible.builtin.slurp:
+        src: "{{ _tailscale_policy_restore_file }}"
+      no_log: true
+      register: _tailscale_policy_backup
+      when: _tailscale_policy_restore | length > 0
+
+    - name: api | Work out what to write
+      ansible.builtin.set_fact:
+        _tailscale_policy_plan: >-
+          {{ _tailscale_policy_live_text.content
+             | tailscale_policy_plan(_tailscale_policy_live.json, tailscale_policy_inputs,
+                                     tailscale_policy_overwrite | bool,
+                                     _tailscale_policy_backup.content | b64decode
+                                     if _tailscale_policy_restore else none) }}
+      no_log: true
+
+    - name: api | Show what the write changes
+      ansible.builtin.debug:
+        msg: "{{ [_tailscale_policy_head] + _tailscale_policy_plan.changes }}"
+      vars:
+        _tailscale_policy_head: >-
+          The tailnet's policy differs from {{ 'the backup ' ~ (_tailscale_policy_restore_file | basename)
+          if _tailscale_policy_restore else "this setup's" }}; writing it changes this (- out, + in):
+      when: _tailscale_policy_plan.action != 'none'
+
+    - name: api | Refuse a policy saved elsewhere since
+      ansible.builtin.assert:
+        that: _tailscale_policy_plan.action != 'refuse'
+        fail_msg: "{{ _tailscale_policy_plan.why }}"
+        quiet: true
+
+    - name: api | Have Tailscale check the new policy
+      ansible.builtin.uri:
+        url: "{{ _tailscale_policy_acl }}/validate"
+        method: POST
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Content-Type: application/hujson
+        body_format: raw
+        body: "{{ _tailscale_policy_plan.text }}"
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_check
+      when: _tailscale_policy_plan.action == 'write'
+
+    - name: api | Check Tailscale's answer
+      ansible.builtin.assert:
+        that: _tailscale_policy_error | length == 0
+        fail_msg: "{{ _tailscale_policy_error }}"
+        quiet: true
+      vars:
+        _tailscale_policy_error: "{{ _tailscale_policy_check | tailscale_policy_api_error('validate') }}"
+      when: _tailscale_policy_plan.action == 'write'
+
+    - name: api | Write the new policy, the old one backed up first
+      when: _tailscale_policy_plan.action == 'write' and not ansible_check_mode
+      block:
+        - name: api | Make the backups' directory
+          ansible.builtin.file:
+            path: "{{ tailscale_policy_backups }}"
+            state: directory
+            mode: "0700"
+
+        # Its name is the time, so the newest sorts last; Tailscale's ETag is the SHA-256 of this very text.
+        - name: api | Back the live policy up
+          ansible.builtin.copy:
+            content: "{{ _tailscale_policy_live_text.content }}"
+            dest: "{{ tailscale_policy_backups }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}.hujson"
+            mode: "0600"
+            force: false
+          no_log: true
+          register: _tailscale_policy_backed_up
+
+        - name: api | Write the policy, if it is still the one read
+          ansible.builtin.uri:
+            url: "{{ _tailscale_policy_acl }}"
+            method: POST
+            headers:
+              Authorization: "{{ _tailscale_policy_auth }}"
+              Content-Type: application/hujson
+              If-Match: "{{ _tailscale_policy_live_text.etag }}"
+            body_format: raw
+            body: "{{ _tailscale_policy_plan.text }}"
+            ca_path: "{{ tailscale_policy_api_ca or omit }}"
+            return_content: true
+          no_log: true
+          failed_when: false
+          changed_when: _tailscale_policy_wrote.status | default(-1) == 200
+          register: _tailscale_policy_wrote
+
+        - name: api | Check the write
+          ansible.builtin.assert:
+            that: _tailscale_policy_error | length == 0
+            fail_msg: "{{ _tailscale_policy_error }}"
+            quiet: true
+          vars:
+            _tailscale_policy_error: "{{ _tailscale_policy_wrote | tailscale_policy_api_error('write') }}"
+
+        - name: api | Read the policy back
+          ansible.builtin.uri:
+            url: "{{ _tailscale_policy_acl }}"
+            headers:
+              Authorization: "{{ _tailscale_policy_auth }}"
+              Accept: application/json
+            ca_path: "{{ tailscale_policy_api_ca or omit }}"
+            return_content: true
+          no_log: true
+          failed_when: false
+          register: _tailscale_policy_back
+
+        - name: api | Check that it reads back as written
+          ansible.builtin.assert:
+            that: _tailscale_policy_errors | length == 0
+            fail_msg: "{{ _tailscale_policy_errors | join(' ') }}"
+            quiet: true
+          vars:
+            _tailscale_policy_errors: >-
+              {%- set out = [_tailscale_policy_back | tailscale_policy_api_error('read')] | select | list -%}
+              {%- if not out and _tailscale_policy_back.json | default(none) != _tailscale_policy_plan.data -%}
+              {%-   set out = ["The tailnet's policy reads back different from what was written, which Tailscale "
+                               ~ 'accepted: run just check tailnet to see how. The policy it replaced is backed up as '
+                               ~ _tailscale_policy_backed_up.dest ~ '.'] -%}
+              {%- endif -%}
+              {{ out }}
+
+    - name: api | Read the console's lock
+      ansible.builtin.uri:
+        url: "{{ _tailscale_policy_settings_url }}"
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Accept: application/json
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_settings
+      when: tailscale_policy_lock | bool
+
+    - name: api | Turn the console's lock on
+      ansible.builtin.uri:
+        url: "{{ _tailscale_policy_settings_url }}"
+        method: PATCH
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+        body_format: json
+        body: "{{ _tailscale_policy_lock_wanted }}"
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      no_log: true
+      failed_when: false
+      changed_when: _tailscale_policy_locked.status | default(-1) == 200
+      register: _tailscale_policy_locked
+      when: _tailscale_policy_lock_state == 'off' and not ansible_check_mode
+
+    - name: api | Report the policy and the lock
+      ansible.builtin.debug:
+        msg: "{{ _tailscale_policy_report }}"
+
+    - name: api | Record what is left
+      ansible.builtin.set_stats:
+        data:
+          homeserver_next:
+            tailscale:
+              policy: >-
+                {{ {'text': _tailscale_policy_report[0], 'command': tailscale_policy_write_command}
+                   if _tailscale_policy_plan.action == 'write' and ansible_check_mode else {} }}
+              policy_lock: >-
+                {{ {'text': _tailscale_policy_report[-1]}
+                   if _tailscale_policy_lock_state in ['unread', 'refused'] else {} }}

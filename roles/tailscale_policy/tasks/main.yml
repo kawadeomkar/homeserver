@@ -1,8 +1,9 @@
 ---
 # Renders the tailnet's whole policy, the Proxmox host's entries and then the user's own (filter_plugins/
-# tailscale_policy.py), and writes it to tailscale_policy_dir as policy.hujson, for the owner to paste into
-# Tailscale's admin console. It changes no machine, so it writes in check mode too. The file holds the LAN's addresses
-# and the owner's login, so it is never printed: no diff, and no_log on the task that writes it.
+# tailscale_policy.py), and writes it to tailscale_policy_dir as policy.hujson. It changes no machine, so it writes in
+# check mode too. The file holds the LAN's addresses and the owner's login, so it is never printed: no diff, and no_log
+# on the task that writes it. Without the policy client the owner pastes it into Tailscale's admin console; with it,
+# api.yml writes it through Tailscale's API.
 
 # Each problem gets its own sentence, naming the variable to change. Tagged always, as every role's checks are, so any
 # run, whatever its tags, refuses bad settings first. The directory is compared with the repository's once ~ and links
@@ -26,6 +27,23 @@
       {%-   set out = out + ['tailscale_policy_dir must be outside the repository: the policy holds the LAN\'s '
                              ~ "addresses and your login, and a commit would publish them."] -%}
       {%- endif -%}
+      {%- set id = tailscale_policy_client_id | string | trim -%}
+      {%- if (id | length > 0) != (tailscale_policy_client_secret | string | length > 0) -%}
+      {%-   set out = out + ['tailscale_policy_client_id and tailscale_policy_client_secret go together: give both, '
+                             ~ 'for the run to write the policy, or neither, for it to render the file alone.'] -%}
+      {%- endif -%}
+      {%- if tailscale_policy_restore | string | trim and not tailscale_policy_writes -%}
+      {%-   set out = out + ['tailscale_policy_restore writes a backup back through Tailscale\'s API, which needs the '
+                             ~ 'policy client: tailscale_policy_client_id and tailscale_policy_client_secret.'] -%}
+      {%- endif -%}
+      {%- if tailscale_policy_restore | string | trim is search('/') -%}
+      {%-   set out = out + ['tailscale_policy_restore names a backup in ' ~ tailscale_policy_backups ~ ' by its file '
+                             ~ 'name, or latest, not ' ~ tailscale_policy_restore | to_json ~ '.'] -%}
+      {%- endif -%}
+      {%- if not tailscale_policy_api | string is match('https://[^/\\s]+') -%}
+      {%-   set out = out + ['tailscale_policy_api must be Tailscale\'s API over HTTPS, not '
+                             ~ tailscale_policy_api | to_json ~ ': the client secret goes there.'] -%}
+      {%- endif -%}
       {{ out }}
 
 - name: Make the policy's directory
@@ -45,16 +63,17 @@
   no_log: true
   register: tailscale_policy_written
 
-# Until the policy is written through Tailscale's API, the owner pastes it, and the role cannot tell whether the
-# console holds it already: every run says where it is, and whether it changed.
+# Without the policy client, the owner pastes it, and the role cannot tell whether the console holds it already: every
+# run says where it is, and whether it changed.
 - name: Say where the policy is, and record it
+  when: not tailscale_policy_writes
   vars:
     _changed: "{{ tailscale_policy_written is changed }}"
     _text: >-
       {{ ("The tailnet's policy changed: paste " if _changed else
           "The tailnet's policy is unchanged: if Tailscale's admin console does not hold it yet, paste ")
-         ~ tailscale_policy_path ~ " into the admin console's Access controls, in place of what is there"
-         ~ " (scripts/runbooks/tailscale.md, section 1)." }}
+         ~ tailscale_policy_path ~ " into the admin console's Access controls, in place of what is there, or add the"
+         ~ " policy client to the vault, for the run to write it itself (scripts/runbooks/tailscale.md, section 1)." }}
   block:
     - name: Report where the policy is
       ansible.builtin.debug:
@@ -67,3 +86,7 @@
             tailscale:
               policy:
                 text: "{{ _text }}"
+
+- name: Write the policy through Tailscale's API
+  ansible.builtin.import_tasks: api.yml
+  when: tailscale_policy_writes

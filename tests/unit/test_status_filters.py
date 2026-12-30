@@ -3206,6 +3206,8 @@ TAILNET_IPV4 = ".".join(["100", "64", "0", "20"])
 # A Mac's that backs up over the tailnet, built: the leak checks refuse a CGNAT address written out.
 MAC_TAILNET_IPV4 = ".".join(["100", "64", "0", "30"])
 TAILSCALE_COMMANDS = {
+    "tailnet_policy": "just deploy tailnet",
+    "tailnet_policy_check": "just check tailnet",
     "tailscale": "just deploy proxmox",
     "tailscale_login": "an auth key in the vault, then just deploy proxmox",
     "split_dns": "the admin console's DNS page",
@@ -3536,6 +3538,122 @@ def test_no_tailscale_section_when_it_is_off():
     assert model["tailscale"] is None and "TAILSCALE" not in fs.text(model, False)
     assert all("tailnet" not in page for page in model["admin"])
     assert "TAILSCALE" not in fs.text(tail_report(types=["apps", "vms"]), False)
+
+
+STAYS = "the next run refuses it until tailscale_policy_extra in group_vars/all/local.yml holds what is meant to stay"
+WRITTEN = "2026-12-30T10:15:00Z"
+
+
+def policy(state, **more):
+    """What roles/tailscale_policy's status entry point records, as group_vars/proxmox/status.yml hands it on."""
+    return {"state": state, "why": "", "changes": 0, "kind": "", "setup": "", "written": "", "lock": None} | more
+
+
+@pytest.mark.parametrize(
+    ("given", "line", "expected"),
+    [
+        (
+            {"state": "render", "path": "~/.tailscale/homeserver/policy.hujson"},
+            " Policy     rendered only, to paste: ~/.tailscale/homeserver/policy.hujson",
+            [],
+        ),
+        (
+            policy("matches", written=WRITTEN, lock=True),
+            " Policy     matches this configuration · written on 2026-12-30 10:15 UTC · console locked",
+            [],
+        ),
+        (
+            policy("pending", changes=1, written=WRITTEN, lock=False),
+            " Policy     1 change to write · written on 2026-12-30 10:15 UTC · console not locked",
+            [
+                (
+                    "todo",
+                    "the tailnet's policy differs from local.yml's: the next run writes 1 change",
+                    "just deploy tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="edited", written=WRITTEN, lock=True),
+            " Policy     saved in the console since, the next run refuses it · console locked",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was saved in the console since this setup wrote it on 2026-12-30 10:15 UTC: "
+                    f"{STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="edited"),
+            " Policy     saved in the console since, the next run refuses it",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was saved in the console since this setup wrote it: {STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="another", setup="192.0.2.21"),
+            " Policy     another setup's (192.0.2.21), the next run refuses it",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was written by another setup, whose Proxmox host is 192.0.2.21: {STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="unmarked", lock=False),
+            " Policy     written by hand, the next run refuses it · console not locked",
+            [("todo", f"the tailnet's policy was written by hand, not by this project: {STAYS}", "just check tailnet")],
+        ),
+        (
+            policy("invalid", why="tailscale_policy_login is not a login."),
+            " Policy     does not render from local.yml",
+            [
+                (
+                    "problem",
+                    "the tailnet's policy does not render: tailscale_policy_login is not a login.",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("unread", why="Tailscale's API did not answer for the tailnet's policy: timed out."),
+            " Policy     not read",
+            [
+                (
+                    "unread",
+                    "the tailnet's policy could not be read: Tailscale's API did not answer for the tailnet's policy: "
+                    "timed out.",
+                    "",
+                )
+            ],
+        ),
+    ],
+    ids=["render", "matches", "pending", "edited", "edited-no-backup", "another", "unmarked", "invalid", "unread"],
+)
+def test_the_tailnet_s_policy(given, line, expected):
+    """The Tailscale section's Policy line, and what needs doing about the policy, whatever the node's state."""
+    model = tail_report(tail_state(policy=given))
+    found_items = [(a["level"], a["text"], a["command"]) for a in model["attention"] if "policy" in a["text"]]
+    assert found_items == expected
+    assert model["exit"] == (2 if given["state"] == "unread" else 1 if given["state"] == "invalid" else 0)
+    out = fs.text(model, False)
+    assert line in out.splitlines(), out
+    assert max(len(line) for line in out.splitlines()) <= 100, out
+    # Read from this machine, the policy is shown even when the host's Tailscale does not answer.
+    stopped = fs.text(tail_report(tail_state(running=False, why="it did not answer", policy=given)), False)
+    assert line in stopped.splitlines(), stopped
+
+
+def test_no_policy_line_without_its_read():
+    assert " Policy " not in fs.text(tail_report(), False)
 
 
 # ------------------------------------------------------------------------------------- what is shown when ---

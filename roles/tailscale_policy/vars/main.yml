@@ -9,5 +9,10 @@ tailscale_policy_inputs:
   macs: "{{ tailscale_policy_macs }}"
   login: "{{ tailscale_policy_login }}"
   extra: "{{ tailscale_policy_extra }}"
-# Where the policy is written: the directory as given, ~ expanded on this machine.
-tailscale_policy_path: "{{ tailscale_policy_dir | string | trim | expanduser | regex_replace('/+$', '') }}/policy.hujson"
+# The directory as given, ~ expanded on this machine; the policy file in it, and its backups' directory.
+tailscale_policy_home: "{{ tailscale_policy_dir | string | trim | expanduser | regex_replace('/+$', '') }}"
+tailscale_policy_path: "{{ tailscale_policy_home }}/policy.hujson"
+tailscale_policy_backups: "{{ tailscale_policy_home }}/backups"
+# Whether the run writes the policy through Tailscale's API: with the client's id and secret both given.
+tailscale_policy_writes: >-
+  {{ tailscale_policy_client_id | string | trim | length > 0 and tailscale_policy_client_secret | string | length > 0 }}

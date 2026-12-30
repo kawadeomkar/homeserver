@@ -2489,6 +2489,36 @@ def _tailscale_attention(tail, commands):
     return out
 
 
+def _written(policy):
+    """When this setup last wrote the tailnet's policy, as a phrase ("on 2026-12-30 10:15 UTC"), "" when unknown."""
+    written = str(policy.get("written") or "")
+    return f"on {written[:10]} {written[11:16]} UTC" if written else ""
+
+
+def _policy_attention(policy, commands):
+    """Things to do about the tailnet's policy, as roles/tailscale_policy's status entry point read it: a change to
+    write, or a policy the next run refuses, which just check tailnet shows the differences of."""
+    state, check = policy.get("state"), commands.get("tailnet_policy_check", "")
+    stays = "until tailscale_policy_extra in group_vars/all/local.yml holds what is meant to stay"
+    if state == "pending":
+        n = policy.get("changes") or 0
+        text = f"the tailnet's policy differs from local.yml's: the next run writes {n} change{'s' if n != 1 else ''}"
+        return [_item("todo", "tailscale", text, commands.get("tailnet_policy", ""))]
+    if state == "invalid":
+        return [_item("problem", "tailscale", f"the tailnet's policy does not render: {policy.get('why')}", check)]
+    if state != "refused":
+        return []
+    kind = policy.get("kind")
+    if kind == "edited":
+        since = f" {_written(policy)}" if _written(policy) else ""
+        text = f"the tailnet's policy was saved in the console since this setup wrote it{since}"
+    elif kind == "another":
+        text = f"the tailnet's policy was written by another setup, whose Proxmox host is {policy.get('setup')}"
+    else:
+        text = "the tailnet's policy was written by hand, not by this project"
+    return [_item("todo", "tailscale", f"{text}: the next run refuses it {stays}", check)]
+
+
 def _version(text):
     return str(text or "").removeprefix("v")
 
@@ -2606,8 +2636,8 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
     commands to suggest by purpose (upgrade, proxmox_token, pveproxy, reboot, resume with {names}, talos_upgrade,
     credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock, nas_disk_heat, nas_disk_errors,
     nas_clients, time_machine, time_machine_quota, backup, backup_target, etcd_snapshot, tailscale, tailscale_login,
-    split_dns), `now` seconds since the epoch, `tailnet_dns` what tailscale dns status --json said on this machine, if
-    it runs Tailscale, `found`'s own when not given."""
+    split_dns, tailnet_policy, tailnet_policy_check), `now` seconds since the epoch, `tailnet_dns` what tailscale dns
+    status --json said on this machine, if it runs Tailscale, `found`'s own when not given."""
     shown, setup, commands = types_shown(types), dict(setup or {}), dict(commands or {})
     needed = sources(types)
     found = found or {}
@@ -2685,6 +2715,10 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
     )
     if "tailscale" in shown and tail:
         attention["tailscale"] += _tailscale_attention(tail, commands)
+        policy = tail.get("policy") or {}
+        if policy.get("state") == "unread":
+            unread.append(_item("unread", "tailscale", f"the tailnet's policy could not be read: {policy['why']}"))
+        attention["tailscale"] += _policy_attention(policy, commands)
     # In the sections' order.
     flat = [a for t in TYPES for a in attention[t]]
     ranked = unread + [a for a in flat if a["level"] == "problem"] + [a for a in flat if a["level"] == "todo"]
@@ -2909,7 +2943,38 @@ def _on_off(value):
 
 
 def _tailscale_lines(model):
+    """The Tailscale section: the Proxmox host's node, then the tailnet's policy, which is read from this machine."""
     tail = model["tailscale"]
+    return _tailscale_node_lines(tail) + _policy_lines(tail.get("policy"))
+
+
+def _policy_lines(policy):
+    if not policy:
+        return []
+    state = policy.get("state")
+    if state == "render":
+        phrases = [[("rendered only, to paste: ", "d"), (policy.get("path") or "", "b")]]
+    elif state == "unread":
+        phrases = [[("not read", "y")]]
+    elif state == "invalid":
+        phrases = [[("does not render from local.yml", "r")]]
+    elif state == "pending":
+        n = policy.get("changes") or 0
+        phrases = [[(f"{n} change{'s' if n != 1 else ''} to write", "y")]]
+    elif state == "refused":
+        kind = policy.get("kind")
+        said = {"edited": "saved in the console since", "another": f"another setup's ({policy.get('setup')})"}
+        phrases = [[(said.get(kind, "written by hand"), "y"), (", the next run refuses it", "d")]]
+    else:
+        phrases = [[("matches this configuration", "g")]]
+    if state in ("matches", "pending") and _written(policy):
+        phrases.append([(f"written {_written(policy)}", "d")])
+    if policy.get("lock") is not None:
+        phrases.append([("console locked", "d")] if policy["lock"] else [("console not locked", "y")])
+    return _phrases("Policy", phrases)
+
+
+def _tailscale_node_lines(tail):
     head = Line().add("TAILSCALE", "h").add("  ")
     if tail.get("unread"):
         return [head.add("not read: the Proxmox host did not answer", "d")]

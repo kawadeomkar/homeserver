@@ -554,7 +554,8 @@ with or without a NAS, whatever the router.
 LAN's prefix for the subnet router, and `tailscale_login` to your Tailscale login, and put a one-off, tagged auth key
 in the vault as `vault_tailscale_auth_key`. `just check tailnet` writes the tailnet's whole policy for this setup to
 `~/.tailscale/homeserver/policy.hujson`, your own entries included (`tailscale_policy_extra` in `local.yml`), to paste
-into the admin console. Then `just deploy proxmox`, which renders the policy again first:
+into the admin console; with an OAuth client of the tailnet's in the vault, `just deploy tailnet` writes it there
+itself, refusing a policy saved in the console since. Then `just deploy proxmox`, which puts the policy first:
 
 - installs Tailscale from its own repository, which the host's upgrade then keeps current (Tailscale's own updater
   stays off);
@@ -566,8 +567,8 @@ With `tailscale_enabled` alone, the host joins the tailnet as a device of its ow
 at its tailnet address, but nothing else on the LAN, since it forwards nothing from the tailnet.
 
 **The admin console, by hand.** The tailnet's side is set in Tailscale's admin console, following
-[scripts/runbooks/tailscale.md](scripts/runbooks/tailscale.md): the policy (the rendered file, pasted **before** the
-host's first run), with routes split DNS for the cluster's and the router's domains, and the auth key.
+[scripts/runbooks/tailscale.md](scripts/runbooks/tailscale.md): the policy (written by `just deploy tailnet` with the
+policy client, or the rendered file pasted, **before** the host's first run), with routes split DNS for the cluster's and the router's domains, and the auth key.
 
 **The NAS needs care, once the host routes the LAN.** It exports VM disks and backups to the Proxmox host's address
 with root kept as root, and the host masquerades every tailnet client to that address. Two controls keep tailnet

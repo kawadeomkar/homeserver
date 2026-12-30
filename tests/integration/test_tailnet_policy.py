@@ -1,23 +1,39 @@
-"""Runs tailnet.yml's play (tests/integration/tailnet.yml) on this machine: the tailnet's policy rendered to a file.
+"""Runs tailnet.yml's play (tests/integration/tailnet.yml) on this machine: the tailnet's policy rendered to a file,
+and with the policy client written through a fake of Tailscale's API (fake_tailscale_api.py).
 
-Nothing here reaches Tailscale: the role reads no machine and writes only the file, in a scratch tailscale_policy_dir
-or under a HOME of the test's own. A dry run writes the file too, mode 0600 in a 0700 directory, and a second run
-leaves it as it is; every run says where it is in NEXT STEPS; the policy, which holds the LAN's addresses and the
-owner's login, never reaches Ansible's output. Without Tailscale the play ends before the role, and a directory inside
-the repository, a missing login and an extra that would replace the project's entry are refused.
+Nothing here reaches Tailscale. Without the client the role writes only the file, in a scratch tailscale_policy_dir or
+under a HOME of the test's own: a dry run writes it too, mode 0600 in a 0700 directory, and a second run leaves it as
+it is; every run says where it is in NEXT STEPS; the policy, which holds the LAN's addresses and the owner's login,
+never reaches Ansible's output. Without Tailscale the play ends before the role, and a directory inside the repository,
+a missing login and an extra that would replace the project's entry are refused.
+
+With the client: a tailnet whose policy carries no marker is refused, then taken over with tailscale_policy_overwrite,
+the old policy backed up and the console's lock turned on; the second run writes nothing; a dry run reads with a
+read-only token, has Tailscale check the policy and writes nothing; a save "in the console" (the fake's state changed
+between runs) is refused; a policy whose tests fail, a write that finds the policy changed since its read (412) and a
+wrong client each stop the run with Tailscale's message and write nothing; a backup is written back on request; a lock
+Tailscale refuses is reported, not a failure. The secret and the tokens never reach Ansible's output.
 
 Run: just test idempotence
 """
 
 import json
+import os
 import re
+import socket
 import stat
+import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from test_idempotence import expect, next_steps, run  # noqa: E402
+sys.path.insert(0, str(HERE.parent))
+import certs  # noqa: E402
+from test_idempotence import expect, free_port, next_steps, run  # noqa: E402
 
 PLAYBOOK = "tailnet.yml"
 HOST = "localhost"
@@ -111,3 +127,221 @@ def test_tailscale_without_the_owner_s_login_is_refused(tmp_path):
     settings = {k: v for k, v in SETTINGS.items() if k != "tailscale_login"}
     rc, _, out = run(PLAYBOOK, settings, env=home(tmp_path))
     assert rc != 0 and "Tailscale is on, but group_vars/all/local.yml gives no tailscale_login" in out, out[-3000:]
+
+
+# --------------------------------------------------------------------------------------- With the policy client ---
+
+CLIENT_ID = "policy-client-sentinel"
+# The policy a tailnet holds before the role's first write, written by hand: no marker.
+HAND_WRITTEN = '// Written by hand in the console.\n{\n  "grants": [{"src": ["*"], "dst": ["*"], "ip": ["*"]}],\n}\n'
+LINK = "https://github.com/example/homeserver/blob/main/scripts/runbooks/tailscale.md"
+
+
+@pytest.fixture(scope="module")
+def api_certificates(tmp_path_factory):
+    """The fake API's CA, and the certificate for 127.0.0.1 it signs, which the fake serves."""
+    return certs.ca_and_server(tmp_path_factory.mktemp("tailscale-api"), "tailscale-api")
+
+
+class FakeApi:
+    """fake_tailscale_api.py for one test, on a port of its own, its state in tmp_path / "tailscale-api.json", seeded
+    with a client of its own and a hand-written policy, and every call logged."""
+
+    def __init__(self, tmp_path, certificates):
+        self.ca, cert, key = certificates
+        self.path = tmp_path / "tailscale-api.json"
+        self.log = tmp_path / "tailscale-api-calls.jsonl"
+        self.log.touch()
+        self.secret = "secret-sentinel-" + os.urandom(8).hex()
+        self.port = free_port()
+        self.save({"client_id": CLIENT_ID, "client_secret": self.secret, "policy": HAND_WRITTEN})
+        command = [sys.executable, HERE / "fake_tailscale_api.py", "--port", str(self.port), "--cert", cert]
+        command += ["--key", key, "--state", self.path, "--log", self.log]
+        self.proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.1)
+        self.proc.kill()
+        pytest.fail("the fake Tailscale API did not start")
+
+    def state(self):
+        return json.loads(self.path.read_text())
+
+    def save(self, state):
+        self.path.write_text(json.dumps(state))
+
+    def change(self, **given):
+        self.save(self.state() | given)
+
+    def calls(self):
+        """The calls since the last look, each {method, path, scope, secret, if_match}; the log starts anew."""
+        lines = self.log.read_text().splitlines()
+        self.log.write_text("")
+        return [json.loads(line) for line in lines]
+
+    def vars(self):
+        return {
+            "vault_tailscale_policy_client_id": CLIENT_ID,
+            "vault_tailscale_policy_client_secret": self.secret,
+            "tailscale_policy_api": f"https://127.0.0.1:{self.port}/api/v2",
+            "tailscale_policy_api_ca": str(self.ca),
+            "flux_sync_url": "https://github.com/example/homeserver.git",
+        }
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+
+
+@pytest.fixture
+def api(tmp_path, api_certificates):
+    fake = FakeApi(tmp_path, api_certificates)
+    yield fake
+    fake.stop()
+
+
+def written(api, tmp_path, check=False, **given):
+    """A run against the fake API, with the policy client, in a directory of the test's own."""
+    extra = {**SETTINGS, **api.vars(), "tailscale_policy_dir": str(tmp_path / "policy"), **given}
+    result = run(PLAYBOOK, extra, check=check, env=home(tmp_path))
+    assert api.secret not in result[2], "the client secret is never printed"
+    return result
+
+
+def shown(line, out):
+    """Whether a run showed this line of a report: the default callback prints a list of lines as JSON, its quotes
+    escaped."""
+    return line in out or json.dumps(line)[1:-1] in out
+
+
+def calls(api):
+    return [(call["method"], call["path"].removeprefix("/api/v2"), call["scope"]) for call in api.calls()]
+
+
+def test_the_first_write_is_refused_then_taken_over_and_the_second_run_writes_nothing(api, tmp_path):
+    rc, _, out = written(api, tmp_path)
+    assert rc != 0 and "The tailnet's policy carries no marker of this project's" in out, out[-3000:]
+    assert "just deploy tailnet -e tailscale_policy_overwrite=true" in out
+    assert shown('grants: - {"src": ["*"], "dst": ["*"], "ip": ["*"]}', out), "what the write would remove, by entry"
+    assert ("POST", "/tailnet/-/acl", "policy_file") not in calls(api)
+    assert api.state()["policy"] == HAND_WRITTEN
+
+    first = written(api, tmp_path, tailscale_policy_overwrite=True)
+    expect(first, HOST, True, "the overwrite")
+    made = calls(api)
+    assert [c for c in made if c[0] != "GET"] == [
+        ("POST", "/oauth/token", None),
+        ("POST", "/tailnet/-/acl/validate", "policy_file"),
+        ("POST", "/tailnet/-/acl", "policy_file"),
+        ("PATCH", "/tailnet/-/settings", "policy_file"),
+    ], made
+    policy = api.state()["policy"]
+    assert policy == (tmp_path / "policy" / "policy.hujson").read_text(), "the rendered file, as it was written"
+    assert re.search(r"(?m)^// homeserver marker: setup=192\.0\.2\.20 sha256=[0-9a-f]{64}$", policy)
+    backups = sorted((tmp_path / "policy" / "backups").glob("*.hujson"))
+    assert [b.read_text() for b in backups] == [HAND_WRITTEN]
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+    assert stat.S_IMODE(backups[0].parent.stat().st_mode) == 0o700
+    assert api.state()["settings"] == {"aclsExternallyManagedOn": True, "aclsExternalLink": LINK}
+    assert f"Wrote the tailnet's policy; the one it replaced is backed up as {backups[0]}." in first[2]
+    assert next_steps(first[2])["tailscale"].get("policy", {}) == {}
+
+    second = written(api, tmp_path)
+    expect(second, HOST, 0, "the second run")
+    assert [c for c in calls(api) if c[0] != "GET"] == [("POST", "/oauth/token", None)], "nothing but reads"
+    assert "The tailnet's policy holds this setup's already." in second[2]
+    assert "The admin console's lock on the policy is on." in second[2]
+    for out in (first[2], second[2]):
+        assert "homeserver marker:" not in out and "written by roles/tailscale_policy" not in out, "never whole"
+    assert LOGIN not in second[2], "with nothing to change, no entry is shown"
+
+
+def test_a_dry_run_reads_and_checks_with_a_read_token_and_writes_nothing(api, tmp_path):
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    api.calls()
+    extra = {"tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}}}
+    before = api.state()
+    result = written(api, tmp_path, check=True, **extra)
+    expect(result, HOST, None, "dry run")
+    made = calls(api)
+    assert {scope for _, path, scope in made if path != "/oauth/token"} == {"policy_file:read"}, made
+    assert ("POST", "/tailnet/-/acl/validate", "policy_file:read") in made
+    assert not [c for c in made if c[0] == "PATCH" or (c[1] == "/tailnet/-/acl" and c[0] == "POST")], made
+    assert api.state() == before
+    assert shown('tagOwners: + tag:vms ["autogroup:admin"]', result[2])
+    said = next_steps(result[2])["tailscale"]["policy"]
+    assert said["text"].startswith("The tailnet's policy differs from this setup's, and Tailscale accepts the new one")
+    assert said["command"] == "just deploy tailnet"
+
+
+def test_a_save_in_the_console_is_refused_and_the_overwrite_takes_it_over(api, tmp_path):
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    edited = api.state()["policy"].replace('"tests": [', '"randomizeClientPort": true,\n  "tests": [', 1)
+    api.change(policy=edited)
+    api.calls()
+    rc, _, out = written(api, tmp_path)
+    assert rc != 0 and "was saved elsewhere since this project wrote it" in out, out[-3000:]
+    assert "randomizeClientPort: removed, true" in out
+    assert api.state()["policy"] == edited and ("POST", "/tailnet/-/acl", "policy_file") not in calls(api)
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "taken over again")
+    assert "randomizeClientPort" not in api.state()["policy"]
+
+
+def test_another_setup_s_policy_is_refused(api, tmp_path):
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    rc, _, out = written(api, tmp_path, proxmox_address="192.0.2.30")
+    assert rc != 0 and "was written by the setup whose Proxmox host is 192.0.2.20, not this one's (192.0.2.30)" in out
+
+
+def test_a_policy_tailscale_refuses_is_never_written(api, tmp_path):
+    failing = [{"user": "owner@example.com", "errors": ['address "192.0.2.10:2049": want: Drop, got: Accept']}]
+    api.change(failing_tests=failing)
+    rc, _, out = written(api, tmp_path, tailscale_policy_overwrite=True)
+    assert rc != 0 and "Tailscale refused the policy: test(s) failed (owner@example.com: address" in out, out[-3000:]
+    assert api.state()["policy"] == HAND_WRITTEN
+    assert not (tmp_path / "policy" / "backups").exists(), "no backup without a write"
+
+
+def test_a_policy_changed_between_the_read_and_the_write_is_never_written(api, tmp_path):
+    answer = [412, {"message": "precondition failed, invalid old hash"}]
+    api.change(answers={"POST /api/v2/tailnet/-/acl": answer})
+    rc, _, out = written(api, tmp_path, tailscale_policy_overwrite=True)
+    assert rc != 0 and "changed between this run's read and its write (412): run again" in out, out[-3000:]
+    assert api.state()["policy"] == HAND_WRITTEN
+
+
+def test_a_backup_is_written_back_on_request(api, tmp_path):
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    result = written(api, tmp_path, tailscale_policy_restore="latest")
+    expect(result, HOST, True, "the restore")
+    assert api.state()["policy"] == HAND_WRITTEN
+    assert "Wrote the backup " in result[2] and "The next run writes this setup's policy again" in result[2]
+    assert len(list((tmp_path / "policy" / "backups").glob("*.hujson"))) == 2, "the restore backed up what it replaced"
+    rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson")
+    assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
+
+
+def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
+    rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
+    assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]
+    api.change(answers={"GET /api/v2/tailnet/-/acl": [429, {"message": "rate limit exceeded"}]})
+    rc, _, out = written(api, tmp_path)
+    assert rc != 0 and "Tailscale is limiting this client's calls (429)" in out, out[-3000:]
+
+
+def test_a_lock_tailscale_refuses_is_reported_and_recorded(api, tmp_path):
+    api.change(refuse_lock=True)
+    result = written(api, tmp_path, tailscale_policy_overwrite=True)
+    expect(result, HOST, True, "a write whose lock is refused")
+    assert "The admin console's lock on the policy stays off: Tailscale refused the console's lock (403" in result[2]
+    assert next_steps(result[2])["tailscale"]["policy_lock"]["text"].startswith("The admin console's lock")
+
+
+def test_without_the_client_nothing_reaches_the_api(api, tmp_path):
+    extra = {**SETTINGS, "tailscale_policy_dir": str(tmp_path / "policy")}
+    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 2, "render only")
+    assert api.calls() == []

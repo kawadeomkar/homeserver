@@ -1,14 +1,16 @@
 # tailscale_policy
 
-Renders the tailnet's whole policy file: the entries the Proxmox host's remote access needs, then the user's own. Runs
-on the controller, reads nothing from any machine and changes none: it writes `policy.hujson` to
-`tailscale_policy_dir`, for the owner to paste into Tailscale's admin console (Access controls). With only its defaults
-it refuses to run, since it needs the host's tag and the owner's login.
+Renders the tailnet's whole policy file, the entries the Proxmox host's remote access needs and then the user's own,
+and with an OAuth client of the tailnet's writes it there through Tailscale's API. Runs on the controller and reaches
+no machine of this setup. It always writes `policy.hujson` to `tailscale_policy_dir`; without the client that file is
+what the owner pastes into Tailscale's admin console (Access controls), and with it the role reads the live policy,
+refuses one saved anywhere else since it last wrote it, has Tailscale check the new one, backs the old one up, writes,
+reads it back and turns on the console's lock. With only its defaults it refuses to run, since it needs the host's
+tag, its address and the owner's login.
 
 A new tailnet lets every device reach every other on every port, subnet routes included, so the policy has to be in
 the tailnet before the host's first run. Until this role, it was assembled by hand from four variants in
-`scripts/runbooks/tailscale.md`; now each setup's policy is rendered from the settings `local.yml` already has, and
-the runbook's section 1 says to paste it.
+`scripts/runbooks/tailscale.md`; now each setup's policy is rendered from the settings `local.yml` already has.
 
 ## The policy
 
@@ -85,15 +87,77 @@ tailscale_policy_extra:
 
 ## The file
 
-`<tailscale_policy_dir>/policy.hujson`, HuJSON: a header saying who writes it and how to change it, each comment on a
-line of its own, each entry on one line, trailing commas. The directory is made 0700 and the file 0600, outside any
-repository: the role refuses a directory inside it, since the file holds the LAN's addresses and the owner's login. It
-is never printed: the task that writes it has no diff and `no_log`, in check mode too, where it is written all the
-same, since it changes no machine. Every run says where it is and whether it changed, in its report and in NEXT STEPS
-(subject `tailscale`, matter `policy`): the role cannot tell whether the console holds it already.
+`<tailscale_policy_dir>/policy.hujson`, HuJSON: a header saying who writes it and how to change it, then the marker,
+each comment on a line of its own, each entry on one line, trailing commas. The directory is made 0700 and the file
+0600, outside any repository: the role refuses a directory inside it, since the file holds the LAN's addresses and the
+owner's login. It is never printed: the task that writes it has no diff and `no_log`, in check mode too, where it is
+written all the same, since it changes no machine. Without the client, every run says where it is and whether it
+changed, in its report and in NEXT STEPS (subject `tailscale`, matter `policy`): the role cannot tell whether the
+console holds it already.
 
-What it never does: write to the tailnet, read it, or ask for a credential; print the policy; write inside the
-repository.
+**The marker** is the header's last line, `// homeserver marker: setup=<address> sha256=<hash>`: the setup that wrote
+the policy, named by its Proxmox host's LAN address (`tailscale_policy_proxmox_address`, which every setup has, where a
+named setup's name is empty in a checkout with its own files), and the SHA-256 of what it wrote, as parsed JSON with
+sorted keys and no spaces. Tailscale keeps a policy's comments as they were saved, and the console reformats nothing
+it was not asked to, so the marker survives a save that changes nothing, and a save that changes anything no longer
+matches it.
+
+## The write
+
+With `tailscale_policy_client_id` and `tailscale_policy_client_secret` (an OAuth client with the scope `policy_file`,
+which the console gives its two companions), `tasks/api.yml` runs after the file is written:
+
+1. **A token**: one form-encoded `POST /api/v2/oauth/token`, asking for `policy_file`, or `policy_file:read` in check
+   mode.
+2. **The live policy, read** as HuJSON (its text and `ETag`) and as JSON, with `check_mode: false`; a policy served
+   without an `ETag` is refused, since the write is conditional on it.
+3. **What to do**, by parsed content, never text (`filter_plugins/tailscale_policy.py`'s `tailscale_policy_plan`): the
+   same as the render, nothing (the second run's idempotence); else a write, shown by section and entry (`- ` out,
+   `+ ` in), never the policy whole.
+4. **A refusal** of a live policy with no marker (written by hand, the first run on a tailnet), another setup's marker,
+   or a marker whose hash it no longer has (saved in the console, or by another tool, since). The run stops, having
+   shown what the write would change, and says to move what is meant to stay into `tailscale_policy_extra` until
+   `just check tailnet` shows only what is meant to change, then to run `just deploy tailnet -e
+   tailscale_policy_overwrite=true` once.
+5. **Tailscale's check**: `POST /acl/validate` with the new policy, which always answers 200: `{}` or nothing is good,
+   anything else Tailscale's message (a failing test with its user and error), and the run stops.
+6. **A backup** of the live policy's HuJSON text, before the write, to `<tailscale_policy_dir>/backups/<UTC
+   time>.hujson`, 0600 in a 0700 directory. Its `ETag` is the SHA-256 of that very text, so it is not kept apart. The
+   role never deletes a backup.
+7. **The write**, as HuJSON, with `If-Match` the `ETag` read: a 412 (changed since the read) stops the run, never
+   retried; a refusal stops it with Tailscale's message, and the tailnet keeps the policy it had.
+8. **The policy, read back**, and compared with what was written.
+
+**`-e tailscale_policy_restore=<file>`** (a backup's file name, or `latest`) writes a backup back, marker and all, through
+the same steps bar the refusal, the policy it replaces backed up first too. The next run then writes this setup's
+policy again, unless `local.yml` has changed to match the backup.
+
+**Check mode** runs steps 1 to 5 (the check saves nothing) with a read-only token and says what the write would
+change; nothing is backed up or written, and NEXT STEPS records the write to make (`just deploy tailnet`).
+
+**The console's lock** (`tailscale_policy_lock`), once the policy is written: `GET /settings`, and when
+`aclsExternallyManagedOn` is off or its link is not `tailscale_policy_lock_link`, `PATCH` them on. An admin who opens
+Access controls then sees that the file is managed elsewhere, and where. It is advisory: the refusal in step 4 is the
+guard. A lock Tailscale refuses is reported and recorded in NEXT STEPS (matter `policy_lock`), never a failure.
+
+Every task that holds the secret, a token or the policy is `no_log`, since `uri` does not mask headers, and fails
+nothing by itself: the task after it checks the answer and prints only what Tailscale said
+(`tailscale_policy_api_error`): a wrong client (401), a scope missing (403, or 404 as Tailscale answers a token without
+`policy_file`), a rate limit (429) and no answer each get a sentence of their own.
+
+What it never does: write any section alone; retry a 412; replace a policy saved elsewhere without the switch; delete a
+backup; make, rotate or revoke a credential; mint an auth key; approve a route; delete a device; print the policy whole,
+the secret or a token; write inside the repository.
+
+## Read by just status
+
+The `status` entry point (`tasks/status.yml`), which `status.yml` imports on the Proxmox host's play, delegated to this
+machine, records in `tailscale_policy_status_state` what `just status` says on the Tailscale section's `Policy` line
+(`roles/status/README.md`): with the client, a `policy_file:read` token, the live policy as HuJSON and the settings,
+three calls, then `tailscale_policy_status`, which says whether the tailnet holds the render, how many changes the next
+run writes, or why it refuses, when this setup last wrote it (the newest backup's name), and whether the lock is on;
+without the client, that the policy is rendered only, and where. It never fails and keeps neither the policy, its
+logins nor the token.
 
 ## Variables
 
@@ -103,11 +167,20 @@ repository.
 | `tailscale_policy_routes` | `[]` | The LAN's prefixes the host advertises, IPv4 in CIDR form, no host bits |
 | `tailscale_policy_routes_wider` | `0` | How many bits wider than given the host advertises each |
 | `tailscale_policy_nas` | `[]` | The NAS's IPv4 addresses |
-| `tailscale_policy_proxmox_address` | `""` | The host's LAN address, where the tests reach its UI; needed with routes |
+| `tailscale_policy_proxmox_address` | `""` | The host's LAN address, which the marker names the setup by; with routes, the tests reach its UI there |
 | `tailscale_policy_macs` | `[]` | Macs that back up over the tailnet, each `{name, address}`; need routes and a NAS |
 | `tailscale_policy_login` | `""` | The owner's login, as the console's Users page shows it (`you@example.com`, `you@github`) |
 | `tailscale_policy_extra` | `{}` | The user's own entries, above |
-| `tailscale_policy_dir` | `~/.tailscale/homeserver` | Where `policy.hujson` is written, outside any repository |
+| `tailscale_policy_dir` | `~/.tailscale/homeserver` | Where `policy.hujson` is written, outside any repository, and its backups under `backups/` |
+| `tailscale_policy_client_id` | `""` | The OAuth client's id, scope `policy_file`; empty, the role only renders |
+| `tailscale_policy_client_secret` | `""` | Its secret (`no_log`); the two go together |
+| `tailscale_policy_overwrite` | `false` | For one run, with `-e`: replace a live policy the role would refuse |
+| `tailscale_policy_restore` | `""` | For one run, with `-e`: write a backup back, `latest` or its file name; needs the client |
+| `tailscale_policy_api` | `https://api.tailscale.com/api/v2` | Tailscale's API, over HTTPS |
+| `tailscale_policy_api_ca` | `""` | A CA file for the API's certificate (the tests' fake); empty, the system's |
+| `tailscale_policy_lock` | `false` | Turn on the console's lock once the policy is written |
+| `tailscale_policy_lock_link` | `""` | The page the lock's notice links to |
+| `tailscale_policy_write_command` | `""` | The command NEXT STEPS names for a write a dry run found |
 
 Each input the role refuses gets a sentence naming the variable (`tasks/main.yml`'s first task, through
 `filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`).
@@ -123,12 +196,18 @@ advertises a route: an auto-approver is not retroactive, and a route advertised 
   `tailscale_enabled` or its routes), the routes, the wider bits, the host's tag and the NAS's addresses (the static
   and the fresh install's, prefix stripped, each once). It sets this role's inputs from them, from `proxmox_address`,
   `timemachine_tailnet` (`group_vars/all/timemachine.yml`) and `local.yml`'s `tailscale_login`.
+- The client is the vault's `vault_tailscale_policy_client_id` and `vault_tailscale_policy_client_secret`, `""` until
+  the owner makes one (`scripts/runbooks/tailscale.md`, section 1); `tailscale_policy_present`, a switch worked out
+  from Tailscale on and both keys, says whether the run writes. The lock is on (`tailscale_policy_lock: true`), its
+  link the runbook in the repository Flux syncs (`flux_sync_url`, `.git` dropped, `blob/main`), none without one; the
+  write's command is `status_commands.tailnet_policy`.
 - `tailscale_policy_extra` and `tailscale_policy_dir` are set in `local.yml` by these names, when at all: no tracked
   file sets them, so they are in neither `local.yml.example` nor `just init`'s questions.
 - `tailnet.yml` asserts `switches_error` first; then `nas_section_error`, since a misspelt NAS address would read as
   no NAS and the policy would grant every port on the whole LAN, the NAS's NFS included; then
   `tailscale_settings_error`, which refuses `tailscale_enabled` as anything but true or false (a string counts as true,
-  even "false"), Tailscale on without `tailscale_login`, a login that is no login, and `tailscale_login` or
+  even "false"), Tailscale on without `tailscale_login`, a login that is no login, one half of the vault's client
+  without the other, and `tailscale_login` or
   `tailscale_policy_extra` with neither `tailscale_enabled` nor routes, which is what a misspelt one looks like
   (`tailscale_enabled: false` keeps them, off on purpose); then `timemachine_settings_error`, since the policy grants
   a Mac its SMB. Without Tailscale it says so and ends before the role runs. A refusal here stops `proxmox.yml` before
@@ -144,6 +223,23 @@ set"), so the prefix is stripped; and the home NAS's fresh-install address is it
 are named once. A new tailnet's default policy holds the SSH `check` rule the base keeps (Tailscale's kb/1192 and
 kb/1193), and the home tailnet's held exactly that rule.
 
+What the write is built on, seen the same day with an OAuth client on the Personal plan:
+
+- The token is a Bearer, valid an hour; a client made with `policy_file` alone mints `devices:core:read
+  devices:posture_attributes policy_file`, the console adding the two companions. Asked for `policy_file:read`, its
+  token's scope is that alone, and it reads the policy, validates and reads the lock's setting.
+- `GET /acl` answers the HuJSON text as saved with `Accept: application/hujson`, and JSON otherwise, exactly the HuJSON
+  parsed (no field added or normalised, the same order); both carry the same `ETag`, quoted, the SHA-256 of the HuJSON
+  text. A token without `policy_file` (narrowed to `feature_settings:read`) gets 404 `{"message": "not found"}`.
+- `/acl/validate` always answers 200: `{}` for a good policy, HuJSON comments and trailing commas included; `{"message":
+  "test(s) failed", "data": [{"user": …, "errors": […]}]}` for a failing test; `{"message": …}` alone for an invalid
+  policy or one that does not parse.
+- The lock's fields, `aclsExternallyManagedOn` and `aclsExternalLink`, belong to `policy_file`, not
+  `feature_settings`: a `policy_file:read` token sees them and no other setting, and the link is absent while unset.
+
+Unproven until the owner's first write: the `PATCH` of the lock, whether the console keeps the comments byte for byte,
+and the `ETag` after a write.
+
 ## Tests
 
 `tests/unit/test_tailscale_policy_filters.py` renders each of the runbook's variants (routes and a NAS, routes without
@@ -153,8 +249,15 @@ comment above every entry, the extras merged by each rule and marked where they 
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, and a
-directory inside the repository is refused. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals
-and the shared values both roles read.
+directory inside the repository is refused. With the client, against `tests/integration/fake_tailscale_api.py` (an HTTPS
+server on loopback with a CA of the test's own, written from the answers above): a hand-written policy refused, then
+taken over with the switch, backed up and locked, and a second run that only reads; a dry run with a read-only token
+that writes nothing; a save in the console, another setup's marker, a policy whose tests fail, a 412, a wrong client,
+a rate limit and a refused lock, each with its message and nothing written; a backup written back; and no call at all
+without the client. The secret and the tokens never reach the output. `tests/integration/test_status.py` reads the
+policy through `just status`'s play against the same fake, refused, taken over, matching and saved since, with three
+reads each and nothing written. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals and the
+shared values both roles read.
 
 ## Reference
 

@@ -133,7 +133,9 @@ report no change, and `pvesm status` on the host should show every NFS storage a
    `<hostname>-1`. Then make a new one-off, pre-approved auth key tagged `tag:homeserver` and put it in the vault as
    `vault_tailscale_auth_key` (`just vault`). The tailnet's policy, and with routes its auto-approver and split
    DNS, live in the console and survive; `local.yml` still needs `tailscale_login`, which `roles/tailscale_policy`
-   renders the policy's tests with. Until this run is done, remote access is down, so do it from home.
+   renders the policy's tests with. The policy client, when the vault has one (`vault_tailscale_policy_client_id`
+   and its secret), is the tailnet's too and survives with the vault: the run reads the policy with it and writes only
+   what `local.yml` changed. Until this run is done, remote access is down, so do it from home.
    [tailscale.md](tailscale.md) has the details.
 6. **Without a NAS, with `vm_backup_storage`**: re-add that storage by hand, under the same id, before
    `just check proxmox`, which refuses a backup storage that does not exist. A USB disk goes back as a checked
@@ -143,8 +145,9 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 ### Running it
 
 `just deploy proxmox` runs, in this order, with remote access `roles/tailscale_policy` (on this machine, the tailnet's
-policy rendered to `~/.tailscale/homeserver/policy.hujson`, for the console; nothing to paste after a rebuild unless
-`local.yml` changed), `roles/proxmox_apt` (the repositories and the upgrade),
+policy rendered to `~/.tailscale/homeserver/policy.hujson`, and with the policy client in the vault written to the
+tailnet; the tailnet keeps its policy through a rebuild of the host, so nothing changes there unless `local.yml`
+changed, and a workstation rebuilt without its backups' directory loses only the backups), `roles/proxmox_apt` (the repositories and the upgrade),
 `roles/proxmox_tailscale` (Tailscale and its guard), `roles/proxmox_storage` (the storages, the start-on-boot delay
 and the wait for the NAS), `roles/proxmox_backup` (the backup job) and `roles/proxmox_node_exporter` (the host's node
 exporter, which only the cluster's nodes may scrape, from the package lists `roles/proxmox_apt` refreshed). Each

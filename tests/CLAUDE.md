@@ -22,9 +22,10 @@ each role's README says which fakes and test playbooks cover it, and what the fa
 
 `tests/integration` checks every role against stateful fakes (`fake_truenas.py`, a TLS JSON-RPC server; `fake_pve.py`
 behind `fake_pve_bin/`, with `apt-get` reading the scratch repository directory the test passes as
-`proxmox_apt_sources_dir`; `fake_opnsense.py`, `fake_talos.py`, `fake_kubectl.py`, `fake_tailscale.py`), running each
-role with this repo's configuration: a dry run, an apply, a second apply, a dry run, then drift corrected once. A new
-API method or command needs a matching fake, or the test fails on purpose. `just status`, which changes nothing, has its
+`proxmox_apt_sources_dir`; `fake_opnsense.py`, `fake_talos.py`, `fake_kubectl.py`, `fake_tailscale.py`;
+`fake_tailscale_api.py`, an HTTPS server for Tailscale's API), running each role with this repo's configuration: a dry
+run, an apply, a second apply, a dry run, then drift corrected once. A new API method or command needs a matching
+fake, or the test fails on purpose. `just status`, which changes nothing, has its
 own tests there, reading the fake host's API too (`fake_pve_api.py`, an HTTPS server on the same state). The fakes
 always answer, so `tests/unit/test_truenas_client.py` covers in process, with a scripted socket and a clock that never
 waits, what they never do: TrueNAS refusing a login or a call, rate-limiting logins, dropping the connection, failing or
