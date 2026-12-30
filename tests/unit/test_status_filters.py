@@ -3199,8 +3199,12 @@ def test_the_backups_report_is_json():
 # ------------------------------------------------------------------------------------------ Tailscale ---
 
 ROUTE = "192.0.2.0/24"
+# The LAN's prefix one bit wider, as the host advertises it.
+WIDE = "192.0.2.0/23"
 SUFFIX = "tail0example" + ".ts.net"
 TAILNET_IPV4 = ".".join(["100", "64", "0", "20"])
+# A Mac's that backs up over the tailnet, built: the leak checks refuse a CGNAT address written out.
+MAC_TAILNET_IPV4 = ".".join(["100", "64", "0", "30"])
 TAILSCALE_COMMANDS = {
     "tailscale": "just deploy proxmox",
     "tailscale_login": "an auth key in the vault, then just deploy proxmox",
@@ -3219,6 +3223,7 @@ def tail_state(routes=(ROUTE,), served=True, **more):
     """What roles/proxmox_tailscale's status entry point records for a subnet router that is as configured."""
     state = {
         "wanted_routes": list(routes),
+        "guard_routes": list(routes),
         "wanted_tags": ["tag:homeserver"],
         "guard_hosts": ["192.0.2.10"],
         "guard_allow": ["tcp/443"],
@@ -3351,6 +3356,36 @@ def test_tailnet_clients_outside_the_allowlist():
     assert "clients arrive as 192.0.2.20, outside the allowlist" in fs.text(model, False)
 
 
+def test_a_guard_that_lets_a_mac_through_to_the_nas():
+    """A Mac that backs up over the tailnet: the guard lets its tailnet address alone through to the NAS's SMB, which
+    the Guard line names after the port every client may reach, and as configured, nothing is left to do."""
+    allow_from = {"192.0.2.10": [f"tcp/445 from {MAC_TAILNET_IPV4}"]}
+    guard = tail_state()["guard"] | {"allow_from": allow_from}
+    model = tail_report(tail_state(guard=guard, guard_allow_from=allow_from))
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    out = fs.text(model, False)
+    assert (
+        f" Guard      loaded · guards 192.0.2.10 (tcp/443, tcp/445 from {MAC_TAILNET_IPV4} only) · forwarding on" in out
+    )
+
+
+def test_a_route_advertised_wider_than_the_guard_forwards():
+    """The host advertises the LAN one bit wider, and its guard forwards to the LAN's own prefix alone: an address in
+    the rest of the wider prefix is outside the routes, a page's and Traefik's alike, and one on the LAN is not."""
+    other_half = ".".join(["192", "0", "3", "1"])
+    state = tail_state(routes=(WIDE,), guard_routes=[ROUTE])
+    state["guard"] = state["guard"] | {"routes": [ROUTE]}
+    model = tail_report(state, admin=[*ADMIN_PAGES, {"name": "Router", "url": f"https://{other_half}"}])
+    out = fs.text(model, False)
+    assert re.search(rf"^ Router +https://{re.escape(other_half)} +outside the routes$", out, re.M), out
+    assert re.search(r"^ Kubernetes API +https://192\.0\.2\.30:6443 +through the route$", out, re.M), out
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    outside = fs._tailscale_model(state, ADMIN_PAGES, other_half, "homeserver.internal", "", None)["reach"]
+    inside = fs._tailscale_model(state, ADMIN_PAGES, "192.0.2.40", "homeserver.internal", "", None)["reach"]
+    assert (outside["state"], outside["address"]) == ("outside", other_half)
+    assert (inside["state"], inside["route"]) == ("served", WIDE)
+
+
 def test_a_host_on_the_tailnet_without_routes():
     guard = {"loaded": True, "routes": [], "guarded": ["192.0.2.10"], "allow": {"192.0.2.10": ["tcp/443"]}}
     model = tail_report(tail_state(routes=(), guard=guard))
@@ -3416,6 +3451,38 @@ def test_a_host_on_the_tailnet_without_routes():
             ],
         ),
         (
+            {"guard_allow_from": {"192.0.2.10": [f"tcp/445 from {MAC_TAILNET_IPV4}"]}},
+            [
+                (
+                    "todo",
+                    "the tailnet guard on the host is not the one this configuration describes",
+                    "just deploy proxmox",
+                )
+            ],
+        ),
+        (
+            {
+                "routes": (WIDE,),
+                "guard_routes": [ROUTE],
+                "guard": {"loaded": True, "routes": [ROUTE], "guarded": ["192.0.2.10"], "allow": {}},
+            },
+            [],
+        ),
+        (
+            {
+                "routes": (WIDE,),
+                "guard_routes": [ROUTE],
+                "guard": {"loaded": True, "routes": [WIDE], "guarded": ["192.0.2.10"], "allow": {}},
+            },
+            [
+                (
+                    "todo",
+                    "the tailnet guard on the host is not the one this configuration describes",
+                    "just deploy proxmox",
+                )
+            ],
+        ),
+        (
             {"forwarding": False},
             [("problem", f"the host forwards no IPv4, so {ROUTE} leads nowhere", "just deploy proxmox")],
         ),
@@ -3438,6 +3505,9 @@ def test_a_host_on_the_tailnet_without_routes():
         "stopped",
         "guard-not-loaded",
         "guard-differs",
+        "guard-lets-no-mac-through-yet",
+        "advertised-wider-guard-on-the-lan",
+        "guard-lets-the-whole-wider-route-through",
         "forwarding-off",
         "preferences-differ",
         "health-shown-only",

@@ -214,17 +214,20 @@ the text gives the `/etc/hosts` lines that reach them meanwhile.
 
 **The Proxmox host's Tailscale**, when the setup turns it on: whether it is installed and `tailscaled` answers, the
 backend state, the node's tailnet name, address, tags and key expiry, each route as configured, advertised and served
-by this host, the guard's table as loaded and what it guards, IPv4 forwarding, the preferences, a Serve
+by this host, the guard's table as loaded, what it guards and what it lets every client or one client alone (a Mac
+that backs up over the tailnet) reach on each guarded host, IPv4 forwarding, the preferences, a Serve
 configuration and Tailscale's health warnings, then how the apps answer from the tailnet: through a route this host
 serves that holds Traefik's address, tailnet clients arriving as the host's own address (masqueraded; the admin page
 marked `tailscale_node`), which Traefik's allowed range must let in, with the tailnet's split DNS for the apps' domain
 as this machine's own Tailscale has it, when it runs one on the same tailnet. The routes are read from the host alone,
 so a route another subnet router serves reads as not served. The admin pages gain a tailnet column: the node's own
 page at its tailnet name, every other through the route, on the ports the guard allows. Not installed, not logged in,
-preferences or a guard other than configured, no split DNS for the apps' domain, and what only the admin console can
-fix (roles/proxmox_tailscale's own report, word for word, bar the health warnings, which are only shown) are things to
-do; `tailscaled` not answering, Tailscale stopped, the guard not loaded and a router that does not forward are
-problems. No other device, login or the tailnet's name is ever kept (a personal tailnet's name is its owner's login).
+preferences or a guard other than configured (its routes, guarded hosts or what one client alone may reach), no split
+DNS for the apps' domain, and what only the admin console can fix (roles/proxmox_tailscale's own report, word for word,
+bar the health warnings, which are only shown) are things to do; `tailscaled` not answering, Tailscale stopped, the
+guard not loaded and a router that does not forward are problems. No other device, login or the tailnet's name is ever
+kept from Tailscale's own reads (a personal tailnet's name is its owner's login); the guard's table names one other
+device, a Mac that backs up over the tailnet, by the address `local.yml` gives it, which `--mask` hides.
 What `status_tailscale_state` holds comes from roles/proxmox_tailscale's read-only `status` entry point
 (`roles/proxmox_tailscale/tasks/status.yml`), which `status.yml` runs on the Proxmox host before this role: its module
 `tailscale_read` runs `tailscale status --json`, `get --json`, `serve status --json`, `nft list table inet
