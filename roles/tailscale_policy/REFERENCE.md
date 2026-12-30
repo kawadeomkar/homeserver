@@ -506,7 +506,7 @@ classDef rescue stroke:#665352,stroke-width:2px;
   api___Find_the_backups3-->|Task| api___Refuse_a_backup_that_is_not_there4[api   refuse a backup that is not there<br>When: **tailscale policy restore   length   0**]:::task
   api___Refuse_a_backup_that_is_not_there4-->|Task| api___Read_the_backup5[api   read the backup<br>When: **tailscale policy restore   length   0**]:::task
   api___Read_the_backup5-->|Task| api___Work_out_what_to_write6[api   work out what to write]:::task
-  api___Work_out_what_to_write6-->|Task| api___Show_what_the_write_changes7[api   show what the write changes<br>When: **tailscale policy plan action     none**]:::task
+  api___Work_out_what_to_write6-->|Task| api___Show_what_the_write_changes7[api   show what the write changes<br>When: **tailscale policy plan action     none  and <br>tailscale policy plan changes   length   0**]:::task
   api___Show_what_the_write_changes7-->|Task| api___Refuse_a_policy_saved_elsewhere_since8[api   refuse a policy saved elsewhere since]:::task
   api___Refuse_a_policy_saved_elsewhere_since8-->|Task| api___Have_Tailscale_check_the_new_policy9[api   have tailscale check the new policy<br>When: **tailscale policy plan action     write**]:::task
   api___Have_Tailscale_check_the_new_policy9-->|Task| api___Check_Tailscale_s_answer10[api   check tailscale s answer<br>When: **tailscale policy plan action     write**]:::task

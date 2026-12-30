@@ -180,7 +180,7 @@
         _tailscale_policy_head: >-
           The tailnet's policy differs from {{ 'the backup ' ~ (_tailscale_policy_restore_file | basename)
           if _tailscale_policy_restore else "this setup's" }}; writing it changes this (- out, + in):
-      when: _tailscale_policy_plan.action != 'none'
+      when: _tailscale_policy_plan.action != 'none' and _tailscale_policy_plan.changes | length > 0
 
     - name: api | Refuse a policy saved elsewhere since
       ansible.builtin.assert:

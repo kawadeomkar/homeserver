@@ -565,6 +565,7 @@ def test_a_policy_saved_elsewhere_is_refused_unless_overwritten_or_restored(live
 
 def test_a_backup_that_does_not_parse_is_refused():
     plan = tp.plan("{}", {}, inputs(), restore='{"grants": [')
+    assert (plan["changes"], plan["kind"], plan["text"]) == ([], "", ""), "every key the tasks read"
     assert plan["action"] == "refuse" and plan["why"].startswith(
         "The backup to restore is not a policy Tailscale reads"
     )

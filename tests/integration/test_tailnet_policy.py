@@ -347,6 +347,17 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
     assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
 
 
+def test_a_backup_that_does_not_parse_is_refused_with_the_role_s_own_sentence(api, tmp_path):
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    ours = api.state()["policy"]
+    # A backup cut short, as a full disk leaves one, and the newest by its name.
+    (tmp_path / "policy" / "backups" / "29991231T235959Z.hujson").write_text('{\n  "grants": [\n')
+    rc, _, out = written(api, tmp_path, tailscale_policy_restore="latest")
+    assert rc != 0 and "The backup to restore is not a policy Tailscale reads" in out, out[-3000:]
+    assert "has no attribute" not in out, "the role's refusal, not a template's error"
+    assert api.state()["policy"] == ours, "nothing is written"
+
+
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
     assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]

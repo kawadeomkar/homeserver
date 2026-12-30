@@ -642,7 +642,8 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
         try:
             data = hujson(restore)
         except ValueError as error:
-            return {"action": "refuse", "why": f"The backup to restore is not a policy Tailscale reads: {error}."}
+            why = f"The backup to restore is not a policy Tailscale reads: {error}. Nothing was written."
+            return {"action": "refuse", "why": why, "kind": "", "changes": [], "text": "", "data": None}
         body = restore
     else:
         policy, out = render(inputs)
