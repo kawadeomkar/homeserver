@@ -34,6 +34,12 @@ updates:
     # in the lock would move only for a security advisory.
     allow:
       - dependency-type: all
+    ignore:
+      # cryptography 51 deprecates DSA, which ansible-core 2.21 imports as it starts, so every ansible
+      # command prints a CryptographyDeprecationWarning, `just status` too. Remove this once an ansible-core
+      # release imports it only on use (ansible/ansible#88033, still open on 2026-12-28).
+      - dependency-name: cryptography
+        versions: [">=51"]
     groups:
       ansible:
         patterns: ["ansible-core", "ansible-lint"]

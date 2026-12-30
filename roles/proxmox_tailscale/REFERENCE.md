@@ -364,7 +364,8 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 | install ¦ Read the node's Debian release | ansible.builtin.shell | True |
 | install ¦ Use the Debian release | ansible.builtin.set_fact | False |
 | install ¦ Refuse to write a repository for an unknown release | ansible.builtin.assert | False |
-| install ¦ Download Tailscale's signing key, once | ansible.builtin.get_url | False |
+| install ¦ Look for Tailscale's signing key | ansible.builtin.stat | False |
+| install ¦ Download Tailscale's signing key, once | ansible.builtin.get_url | True |
 | install ¦ Write Tailscale's repository file | ansible.builtin.copy | False |
 | install ¦ Refresh the package lists | ansible.builtin.command | False |
 | install ¦ Simulate installing or upgrading Tailscale | ansible.builtin.command | True |
@@ -493,13 +494,14 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Start-->|Task| install___Read_the_node_s_Debian_release0[install   read the node s debian release<br>When: **proxmox tailscale suite   length    0**]:::task
   install___Read_the_node_s_Debian_release0-->|Task| install___Use_the_Debian_release1[install   use the debian release]:::task
   install___Use_the_Debian_release1-->|Task| install___Refuse_to_write_a_repository_for_an_unknown_release2[install   refuse to write a repository for an<br>unknown release]:::task
-  install___Refuse_to_write_a_repository_for_an_unknown_release2-->|Task| install___Download_Tailscale_s_signing_key__once3[install   download tailscale s signing key  once]:::task
-  install___Download_Tailscale_s_signing_key__once3-->|Task| install___Write_Tailscale_s_repository_file4[install   write tailscale s repository file]:::task
-  install___Write_Tailscale_s_repository_file4-->|Task| install___Refresh_the_package_lists5[install   refresh the package lists]:::task
-  install___Refresh_the_package_lists5-->|Task| install___Simulate_installing_or_upgrading_Tailscale6[install   simulate installing or upgrading<br>tailscale<br>When: **ansible check mode**]:::task
-  install___Simulate_installing_or_upgrading_Tailscale6-->|Task| install___Install_or_upgrade_Tailscale7[install   install or upgrade tailscale]:::task
-  install___Install_or_upgrade_Tailscale7-->|Task| install___Show_what_installing_or_upgrading_changes8[install   show what installing or upgrading<br>changes]:::task
-  install___Show_what_installing_or_upgrading_changes8-->End
+  install___Refuse_to_write_a_repository_for_an_unknown_release2-->|Task| install___Look_for_Tailscale_s_signing_key3[install   look for tailscale s signing key]:::task
+  install___Look_for_Tailscale_s_signing_key3-->|Task| install___Download_Tailscale_s_signing_key__once4[install   download tailscale s signing key  once<br>When: **not proxmox tailscale keyring file stat exists**]:::task
+  install___Download_Tailscale_s_signing_key__once4-->|Task| install___Write_Tailscale_s_repository_file5[install   write tailscale s repository file]:::task
+  install___Write_Tailscale_s_repository_file5-->|Task| install___Refresh_the_package_lists6[install   refresh the package lists]:::task
+  install___Refresh_the_package_lists6-->|Task| install___Simulate_installing_or_upgrading_Tailscale7[install   simulate installing or upgrading<br>tailscale<br>When: **ansible check mode**]:::task
+  install___Simulate_installing_or_upgrading_Tailscale7-->|Task| install___Install_or_upgrade_Tailscale8[install   install or upgrade tailscale]:::task
+  install___Install_or_upgrade_Tailscale8-->|Task| install___Show_what_installing_or_upgrading_changes9[install   show what installing or upgrading<br>changes]:::task
+  install___Show_what_installing_or_upgrading_changes9-->End
 ```
 
 

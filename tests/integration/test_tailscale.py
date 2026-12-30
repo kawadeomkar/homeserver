@@ -173,6 +173,18 @@ def test_tailscale_role_is_idempotent(tmp_path):
         assert AUTH_KEY not in out, "the auth key reached Ansible's output"
 
 
+def test_tailscale_role_never_fetches_the_signing_key_again(tmp_path):
+    """Once the key is on the node the keyring package owns it: a new key in the repository is never fetched, by a run
+    or a dry run, since asking the repository on every run made each dry run report a change."""
+    extra, _ = settled(tmp_path)
+    keyring = Path(extra["proxmox_tailscale_keyring"])
+    first = keyring.read_bytes()
+    (tmp_path / "repository" / "trixie.noarmor.gpg").write_bytes(b"another key\n")
+    for check in (True, False):
+        expect(run(PLAYBOOK, extra, check=check), "homeserver", changed=0, note="a new key in the repository")
+    assert keyring.read_bytes() == first, "the signing key was fetched again"
+
+
 def test_tailscale_role_corrects_drift(tmp_path):
     """Preferences, routes, forwarding and the guard's table changed by hand: one run puts them back, reloading the
     guard, and the next changes nothing."""

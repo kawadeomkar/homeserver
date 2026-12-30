@@ -19,3 +19,10 @@ app_scale_late_label: ""
 app_scale_annotation: ""
 # How long a real run waits for an app's pods to stop, or for it to be available again.
 app_scale_timeout: 10m
+# How long, in seconds, kubectl waits for the cluster's API to answer the role's first question, before any read.
+app_scale_request_timeout: 10
+# When the cluster's API does not answer: false fails the run; true leaves the apps as they are and says so, for a run
+# that stops the cluster another way, such as by shutting its VMs down.
+app_scale_skip_unanswered: false
+# What the role adds when the cluster's API does not answer, to its refusal or its report: what to do, or what follows.
+app_scale_unanswered_note: ""

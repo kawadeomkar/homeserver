@@ -13,8 +13,9 @@ the node runs Tailscale behind a forwarding guard of its own. With only its defa
 In order, on every run:
 
 1. **Tailscale's repository.** Its signing key is downloaded once from Tailscale's repository, as Tailscale's
-   instructions do. The `tailscale-archive-keyring` package then owns the same file and brings a new key through
-   apt. The repository is written as a deb822 `tailscale.sources` file, for the node's Debian release.
+   instructions do, and only while the file is missing. The `tailscale-archive-keyring` package then owns the same file
+   and brings a new key through apt. The repository is written as a deb822 `tailscale.sources` file, for the node's
+   Debian release.
 2. **The packages.** `tailscale`, `tailscale-archive-keyring` and `nftables` are installed and, with
    `proxmox_tailscale_upgrade`, upgraded, through `apt-get install`. Without it, an upgrade of the whole node, such as
    `roles/proxmox_apt`'s, still upgrades them with the rest. Tailscale's own updater is meant to stay off: on Debian
@@ -270,15 +271,17 @@ URL serving a fake signing key, and the addresses RFC 5737's, so nothing reaches
 
 From a fresh host, a dry run changes nothing and says what it would do; the first run installs Tailscale, loads the
 guard, turns on forwarding and logs the node in, in that order; a second run and a dry run after it change nothing;
-drift is corrected by one run and left alone by the next. The tests also cover a node stopped by hand, brought back
-up without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused;
-the key never reaching an argument list or Ansible's output; an upgrade installed only when asked for; the guard's
-hosts following the setup (none without a NAS, the bootstrap address alone, both addresses); a Mac that backs up over
-the tailnet let through to the NAS's SMB alone, at both addresses, until it is retired; the guard reloaded and
-never restarted, since the fake's `systemctl` refuses a plain restart of the guard, which would restart `tailscaled`
-through its drop-in; Debian's `nftables.service` refused enabled or running; a `tailscaled` without `tailscale0`
-refused before it logs in, in a dry run too; the node alone without routes, forwarding left as it is; routes taken out,
-withdrawn; and the repo's preferences, each a flag the fake's `tailscale set` knows, so a typo fails the tests.
+drift is corrected by one run and left alone by the next. The tests also cover a node stopped by hand, brought back up
+without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused; the key
+never reaching an argument list or Ansible's output; the signing key never fetched again once it is on the node, by a
+run or a dry run (asked for on every run, it made each dry run on the real host report a change); an upgrade installed
+only when asked for; the guard's hosts following the setup (none without a NAS, the bootstrap address alone, both
+addresses); a Mac that backs up over the tailnet let through to the NAS's SMB alone, at both addresses, until it is
+retired; the guard reloaded and never restarted, since the fake's `systemctl` refuses a plain restart of the guard,
+which would restart `tailscaled` through its drop-in; Debian's `nftables.service` refused enabled or running; a
+`tailscaled` without `tailscale0` refused before it logs in, in a dry run too; the node alone without routes, forwarding
+left as it is; routes taken out, withdrawn; and the repo's preferences, each a flag the fake's `tailscale set` knows, so
+a typo fails the tests.
 
 The fake follows Tailscale 1.104 on Linux: its flags; `status --json` as 1.104.2 prints it on a Proxmox host, with
 another device and its owner, which nothing may keep; `get --json` as a 1.102 client prints it, `advertise-routes` a
