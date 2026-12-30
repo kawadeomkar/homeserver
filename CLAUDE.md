@@ -59,14 +59,14 @@ Run tools from the project's virtualenv, never from `PATH`: on this machine the 
 overrides it, and the top of the justfile says how just finds one. `just install`'s `poetry sync` empties whatever it is
 pointed at, so never pyenv's global version, and just never creates an environment. Poetry (pipx) and just (Homebrew,
 1.55 or later) come from `PATH`, as do kubeconform, kube-linter, kustomize, helm, talosctl, gitleaks and `openssl`.
-Outside the checkout `python3` is a broken pyenv build (3.13.1, `libintl` dyld error), and
+Outside the checkout `python3` is pyenv's global 3.14.6, which the virtualenv is built on, so never uninstall it;
 `~/.local/bin/ansible-playbook` and `~/.local/bin/yamllint` have a dead shebang. ansible-core 2.21 treats a non-boolean
 conditional as a fatal error. When the shell's standard handles are non-blocking, ansible commands exit with "Ansible
 requires blocking IO"; redirect stdin from `/dev/null` and stdout/stderr to a file.
 
 **The vault** is `group_vars/all/local.vault.yml`, git-ignored like `local.yml` and committed nowhere, since this public
 repo would publish even its ciphertext; every setup needs it and `.vault_pass` (`just vault new`).
-`local.vault.yml.example` is its template: every key, each `""` (`{}` for a mapping) under a comment saying what it is
+`local.vault.yml.example` is its template: every key, each `""`, a mapping too, under a comment saying what it is
 for (`vault_discord_token`, in an older vault, is left over from the deleted roles). The Talos secrets bundle, every key of
 the cluster, lives in `talos_config_dir` alone, and a Kubernetes Secret is a SOPS file. **Never print the vault's
 contents; check it by listing variable names only.**
@@ -109,13 +109,13 @@ only reads `local.yml`'s settings. A host sees only its own groups' files, so wh
 `group_vars/all/`.
 
 **The switches.** `nas_present` (a NAS address in `local.yml`), `kubernetes_present` (node addresses), `router_present`
-(`opnsense_address`) and `haos_present` (`haos_mac`) are worked out, never set: each guard refuses one given with `-e`,
-which would be a string that counts as true even when it says `false`. A misspelt address would look exactly like no NAS
-or no cluster, so every playbook first asserts the guards it depends on (`nas_section_error` and the `*_settings_error`
-of what it reaches), whose messages are the list of what each refuses. Without a NAS every VM disk is on the installer's
-storage. In both setups the cluster is a control plane, which runs Talos, etcd and the API alone and keeps Talos's
-taint, and a worker that runs the apps; until 2026-10-19 a setup without a NAS had a single schedulable control plane,
-and one shape keeps the two setups from drifting apart.
+(`opnsense_address`), `haos_present` (`haos_mac`) and every other `*_present` are worked out, never set: each playbook's
+first task (`switches_error`) refuses one given with `-e`, a string that counts as true even when it says `false`. A
+misspelt address would look like no NAS or no cluster, so each playbook then asserts the guards it depends on
+(`nas_section_error` and the `*_settings_error` of what it reaches), whose messages are the list of what each refuses.
+Without a NAS every VM disk is on the installer's storage. In both setups the cluster is a control plane, which runs
+Talos, etcd and the API alone and keeps Talos's taint, and a worker that runs the apps; until 2026-10-19 a setup
+without a NAS had a single schedulable control plane, and one shape keeps the two setups from drifting apart.
 
 **Storage.** The NAS's two pools are named by class, `persistent` and `ephemeral`, never by hardware, and storage ids
 say who owns a storage and what it is for, never the backend (`roles/truenas/README.md`,

@@ -59,8 +59,25 @@ Then log in at `http://homeassistant.<local domain>/` as the owner, and either f
 a backup (Settings, System, Backups). Home Assistant updates itself; the pinned OVA only ever makes a new VM. A later
 run corrects the VM's size, USB devices and other settings, reports what waits for a restart, and leaves Home
 Assistant itself alone: a Home Assistant that has its owner, set up by hand or restored, is never onboarded again.
-Each run still asks Home Assistant on `haos_port` (`group_vars/all/haos.yml`, 80), and so does `just status`: leave
-its port alone in its HTTP server settings (Settings, System, Network), or change `haos_port` with it.
+Each run still asks Home Assistant on `haos_port`, and so does `just status`: leave its port alone in its HTTP server
+settings (Settings, System, Network), or follow it with `haos_port` in `local.yml` (below).
+
+**Its port.** `haos_port` is 80 (`group_vars/all/haos.yml`) unless `group_vars/all/local.yml` sets it, which is read
+after that file and so wins. `just init` never asks it, and keeps the line once it is there:
+
+```yaml
+haos_port: 8123
+```
+
+Home Assistant can also leave 80 by itself (read in its source, `homeassistant/components/http/config.py`, not seen
+here):
+
+- a backup restored from, or an upgrade of, a Home Assistant whose `configuration.yaml` has an `http:` block without
+  `server_port`: moving that block into its own storage, once, fills in the old default, 8123;
+- recovery mode, when it cannot bind 80: it tries 8123.
+
+Every `just deploy homeassistant` then waits half an hour for it on 80 and fails, and `just status` does not find it.
+Put it back on 80 in Settings, System, Network, or set `haos_port: 8123` in `local.yml`.
 
 ## Stopping it for a while
 

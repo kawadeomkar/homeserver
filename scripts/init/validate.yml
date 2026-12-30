@@ -7,10 +7,15 @@
   hosts: localhost
   gather_facts: false
   tasks:
+    # Every *_settings_error and *_section_error group_vars/all defines, found by name, so a check added there is in
+    # the summary with no change here (tests/unit/test_make_init.py).
     - name: Write each check's message for just init
       ansible.builtin.copy:
         content: >-
-          {{ {'nas': nas_section_error, 'kubernetes': kubernetes_settings_error,
-              'homeassistant': haos_settings_error, 'timemachine': timemachine_settings_error} | to_json }}
+          {%- set checks = {} -%}
+          {%- for name in query('ansible.builtin.varnames', '^[a-z_]+_(settings|section)_error$') | sort -%}
+          {%-   set _ = checks.update({name: lookup('ansible.builtin.vars', name)}) -%}
+          {%- endfor -%}
+          {{ checks | to_json }}
         dest: "{{ init_checks_file }}"
         mode: "0600"

@@ -3,6 +3,7 @@ paths:
   - "roles/talos/**"
   - "group_vars/kubernetes/talos.yml"
   - "group_vars/all/kubernetes.yml"
+  - "group_vars/kubernetes/connection.yml"
   - "talos-upgrade.yml"
   - "etcd-snapshot.yml"
   - "tests/unit/test_talos_filters.py"

@@ -55,7 +55,8 @@ commit subjects, so they read `[dependencies] Bump …`. Read each PR before mer
 is green. The required check is strict, so a PR must be up to date with `main` before it merges, and Dependabot
 rebases only on its schedule or a conflict: after merging one of its PRs, comment `@dependabot rebase` on the others
 (or use "Update branch"). A Dependabot bump of docsible that changes the role references fails `just lint docs` until
-`just fix docs` is run on its branch.
+`just fix docs` is run on its branch. `ignore` holds `cryptography` below 51 until ansible-core stops printing its DSA
+warning at every start; its comment says when to remove it.
 
 What neither Dependabot nor Renovate can see is bumped by hand each quarter: `scripts/runbooks/dependency-bumps.md`
 lists every such pin with the integrity value that moves with it. Renovate, for what is under `k8s/`, is in

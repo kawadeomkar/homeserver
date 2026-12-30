@@ -3,6 +3,9 @@
 Addresses and MACs are built at run time: gitleaks flags any written out in a tracked file.
 """
 
+import json
+import os
+import re
 import shutil
 import stat
 import subprocess
@@ -548,6 +551,11 @@ def test_the_macs_are_asked_with_a_nas_and_their_passwords_go_to_the_vault(repo)
     assert "vault_timemachine_passwords/studio" not in console.topics
     assert read_vault(repo)["vault_timemachine_passwords"] == {"studio": studio}
 
+    # The last password cleared: the key is "", as the template leaves every key, never {}.
+    path.write_text(path.read_text().replace("name: studio, retired: true", "name: studio"))
+    init_run(repo, Scripted({"vault_timemachine_passwords/laptop": "-", "vault_timemachine_passwords/studio": "-"}))
+    assert read_vault(repo)["vault_timemachine_passwords"] == ""
+
 
 def test_time_machine_is_not_asked_without_a_nas(repo):
     console = Scripted(first_run_answers())
@@ -681,6 +689,44 @@ def test_the_summary_carries_the_playbooks_own_refusals(repo):
     (repo / "group_vars/all/local.yml").write_text(text.replace("kubernetes_lb_frigate_ip", "kubernetes_lb_frigate_x"))
     messages = init.checks()
     assert len(messages) == 1 and "kubernetes_lb_frigate_ip" in messages[0]
+
+
+def test_the_settings_checks_are_every_one_the_group_vars_define(repo):
+    """validate.yml reports each *_settings_error and *_section_error of group_vars/all, found by name, so a check
+    added there reaches the summary with no change to validate.yml: a hand-kept list of them lacked the router's from
+    its first day. The implicit localhost validate.yml runs on reads group_vars/all alone, so none is defined in a
+    group's own directory."""
+    pattern = re.compile(r"[a-z_]+_(settings|section)_error")
+    defined = {
+        name: str(path.relative_to(ROOT))
+        for path in sorted((ROOT / "group_vars").glob("*/*.yml"))
+        for name in yaml.safe_load(path.read_text()) or {}
+        if pattern.fullmatch(name)
+    }
+    assert [f"{name} ({path})" for name, path in defined.items() if "/all/" not in path] == []
+    make_vault(repo, {})
+    (repo / "group_vars/all/local.yml").write_text("---\nrouter_backup_dir: /srv/router-backups\n")
+    out = repo / "checks.json"
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).parent / "ansible-playbook"),
+            str(wizard.VALIDATE),
+            "-e",
+            json.dumps({"init_checks_file": str(out)}),
+        ],
+        cwd=repo,
+        env={**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-3000:]
+    checks = json.loads(out.read_text())
+    assert sorted(checks) == sorted(defined), (
+        f"scripts/init/validate.yml reports {sorted(checks)}, and group_vars/all defines {sorted(defined)}: report "
+        "every one, by its own name"
+    )
+    assert "sets router_backup_dir but no opnsense_address" in checks["router_settings_error"]
 
 
 def owner_password_answers(password: str) -> dict:

@@ -22,7 +22,8 @@ haos_vm_size: >-
 # the Supervisor since Home Assistant 2026.8 (homeassistant/components/http/const.py, SUPERVISOR_DEFAULT_PORT). While
 # onboarding is open, Home Assistant also redirects the old 8123 to it, and closes 8123 for good once onboarding is
 # finished (http/server.py), so nothing here may count on 8123. Home Assistant OS 18.3's landing page, shown while it
-# prepares on its first boot, is on 80 too.
+# prepares on its first boot, is on 80 too. A Home Assistant on another port: haos_port in local.yml, read after this
+# file so its value wins, and never asked by just init (scripts/runbooks/haos.md, "Its port").
 haos_port: 80
 # The owner account homeassistant.yml creates on a new Home Assistant; the password is the vault's.
 haos_owner: >-
