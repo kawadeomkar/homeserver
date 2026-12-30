@@ -748,12 +748,13 @@ def test_pool_names_follow_local_yml(tmp_path):
         "truenas_mail_server: smtp.example.org",
         "truenas_alert_email: a@b.c",
         "timemachine_backups: [{name: laptop, quota_gib: 2048, uid: 3101}]",
+        "windows_backups: [{name: desktop, quota_gib: 1024, uid: 3201}]",
         "truenas_smb_closed_users: [someone]",
     ],
 )
 def test_nas_settings_given_without_an_address_are_refused(tmp_path, setting):
-    """Pool names, the alert mail and the Macs' backups are TrueNAS settings: given without a NAS address they read as
-    a misspelt address."""
+    """Pool names, the alert mail and the Macs' and PCs' backups are TrueNAS settings: given without a NAS address they
+    read as a misspelt address."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + setting + "\n")
     rc, out = argspec_pass(tree, "proxmox.yml")
     assert rc != 0, out[-3000:]
@@ -820,6 +821,21 @@ def test_backup_storage_is_for_a_setup_without_a_nas(tmp_path):
     assert resolve_on(tree, "truenas", "nas_section_error") == ""
 
 
+@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n", ""])
+def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_nas(tmp_path, address):
+    """The NAS exports the VM and backup shares to the Proxmox host's address alone and every SMB share refuses it, and
+    TrueNAS matches no host name: a host name is refused with a NAS, by every playbook, Macs and PCs listed or not, and
+    so is an address that ends in a newline, as a YAML block scalar gives it, the check holding to the very end.
+    Without a NAS it is left to the roles that read it."""
+    message = "proxmox_address must be an IPv4 address with a NAS"
+    given = json.dumps({"proxmox_address": address})
+    tree = example_tree(tmp_path / "nas")
+    assert message in resolve_on(tree, "truenas", "nas_section_error", "-e", given)
+    assert resolve_on(tree, "truenas", "nas_section_error", "-e", json.dumps({"proxmox_address": "192.0.2.20"})) == ""
+    alone = example_tree(tmp_path / "alone", PROXMOX_ONLY_LOCAL_YML)
+    assert resolve_on(alone, "truenas", "nas_section_error", "-e", given) == ""
+
+
 def test_alert_mail_follows_local_yml(tmp_path):
     """No mail server in local.yml, no mail settings and no alert service; with one, both, with authentication
     only when a user is given. The password comes from the vault."""
@@ -861,6 +877,13 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
             {"Laptop!": SMB_PASSWORD},
             ["timemachine_backups: Laptop!: the name must be 1 to 16 lower-case letters, digits and hyphens"],
             id="bad-name",
+        ),
+        # A YAML block scalar (name: |) ends the name in a newline, which a regular expression's $ lets through.
+        pytest.param(
+            [{**MAC, "name": "laptop\n"}],
+            {"laptop\n": SMB_PASSWORD},
+            ["the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="name-ends-in-a-newline",
         ),
         pytest.param(
             [MAC, {**MAC, "uid": 3102}],
@@ -991,17 +1014,6 @@ def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
 
 
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_mac(tmp_path):
-    """Each share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there."""
-    given = {
-        "timemachine_backups": [MAC],
-        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
-        "proxmox_address": "pve.example.org",
-    }
-    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
-    assert any("proxmox_address must be an IPv4 address with a Mac listed" in error for error in errors), errors
-
-
 def test_timemachine_present_given_with_e_is_refused(tmp_path):
     """The switch is worked out from timemachine_backups; given with -e it is a string, true whatever it says."""
     tree = example_tree(tmp_path)
@@ -1009,17 +1021,6 @@ def test_timemachine_present_given_with_e_is_refused(tmp_path):
         tree, "truenas", "timemachine_settings_error", "-e", json.dumps({"timemachine_present": "false"})
     )
     assert any("timemachine_present is worked out from timemachine_backups" in error for error in errors), errors
-
-
-def test_the_time_machine_test_playbook_runs_the_real_pre_task():
-    """tests/integration/truenas.yml asserts the Time Machine section as truenas.yml does, so the integration tests
-    run the check just deploy truenas runs."""
-    name = "Refuse an incomplete Time Machine section"
-    real = next(play for play in yaml.safe_load((ROOT / "truenas.yml").read_text()) if play.get("pre_tasks"))
-    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "truenas.yml").read_text())
-    ours = [t for t in real["pre_tasks"] if t["name"] == name]
-    assert ours and [t for t in test["pre_tasks"] if t["name"] == name] == ours, "the pre-task is missing or differs"
-    assert test["roles"] == real["roles"]
 
 
 # What the NAS is handed for Time Machine, from group_vars/nas/timemachine.yml: the passwords by name alone, since a
@@ -1133,6 +1134,381 @@ def test_time_machine_gives_each_mac_a_dataset_login_and_share(tmp_path):
     assert got["api_user_smb"] is None and got["smb_service"] == {"enabled": False, "state": "stopped"}
     assert got["cifs"] is None
     assert "service_announcement" not in got["network"]
+
+
+# A PC that backs up to the NAS with Veeam Agent, and a second password, built at run time.
+PC = {"name": "desktop", "quota_gib": 1024, "uid": 3201}
+OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
+
+
+@pytest.mark.parametrize(
+    ("pcs", "passwords", "macs", "expected"),
+    [
+        pytest.param([PC], {"desktop": SMB_PASSWORD}, [], [], id="one-pc"),
+        pytest.param([{**PC, "retired": True}], {}, [], [], id="retired-needs-no-password"),
+        pytest.param("desktop", {}, [], ["windows_backups is a list of PCs"], id="not-a-list"),
+        pytest.param(PC, {"desktop": SMB_PASSWORD}, [], ["windows_backups is a list of PCs"], id="a-mapping"),
+        pytest.param(True, {}, [], ["windows_backups is a list of PCs"], id="a-boolean-not-a-list"),
+        pytest.param(["desktop"], {}, [], ["each entry of windows_backups is a PC"], id="entry-not-a-mapping"),
+        pytest.param(
+            [{**PC, "name": "Desktop!"}],
+            {"Desktop!": SMB_PASSWORD},
+            [],
+            ["windows_backups: Desktop!: the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="bad-name",
+        ),
+        # A YAML block scalar (name: |) ends the name in a newline, which a regular expression's $ lets through.
+        pytest.param(
+            [{**PC, "name": "desktop\n"}],
+            {"desktop\n": SMB_PASSWORD},
+            [],
+            ["the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="name-ends-in-a-newline",
+        ),
+        pytest.param(
+            [{**PC, "name": 1234}],
+            {"1234": SMB_PASSWORD},
+            [],
+            ["the name must be text, such as desktop: quoted, if it is all digits"],
+            id="name-not-text",
+        ),
+        pytest.param(
+            [{**PC, "name": SMB_PASSWORD}],
+            {SMB_PASSWORD: OTHER_PASSWORD},
+            [],
+            ["windows_backups: an entry whose name is too long to show: the name must be 1 to 16"],
+            id="password-typed-as-the-name",
+        ),
+        pytest.param(
+            [PC, {**PC, "uid": 3202}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop is given twice."],
+            id="name-twice",
+        ),
+        pytest.param(
+            [{**PC, "quota_gib": 10}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
+            id="quota-too-small",
+        ),
+        pytest.param(
+            [{**PC, "quota_gib": True}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
+            id="quota-a-boolean",
+        ),
+        pytest.param(
+            [{"name": "desktop", "quota_gib": 1024}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
+            id="uid-missing",
+        ),
+        pytest.param(
+            [{**PC, "uid": 950}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
+            id="uid-too-low",
+        ),
+        pytest.param(
+            [PC, {**PC, "name": "tower"}],
+            {"desktop": SMB_PASSWORD, "tower": SMB_PASSWORD},
+            [],
+            ["windows_backups: tower: uid 3201 is another PC's or a Mac's too."],
+            id="uid-twice",
+        ),
+        pytest.param(
+            [{**PC, "uid": 3101}],
+            {"desktop": SMB_PASSWORD},
+            [MAC],
+            ["windows_backups: desktop: uid 3101 is another PC's or a Mac's too."],
+            id="uid-of-a-mac",
+        ),
+        pytest.param(
+            [{**PC, "uid": 3101}],
+            {"desktop": SMB_PASSWORD},
+            [{**MAC, "retired": True}],
+            ["windows_backups: desktop: uid 3101 is another PC's or a Mac's too."],
+            id="uid-of-a-retired-mac",
+        ),
+        pytest.param([PC], {"desktop": SMB_PASSWORD}, [MAC], [], id="beside-a-mac"),
+        pytest.param(
+            [{**PC, "retired": "yes"}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: retired must be true or false."],
+            id="retired-not-a-boolean",
+        ),
+        pytest.param(
+            [PC],
+            {},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="no-password",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": "short"},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="short-password",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": {"password": SMB_PASSWORD}},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="password-not-a-string",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": SMB_PASSWORD, "old": SMB_PASSWORD},
+            [],
+            ["vault_windowsbackup_passwords has a password for old, which windows_backups does not list"],
+            id="password-for-no-pc",
+        ),
+        pytest.param(
+            [{**PC, "retierd": True}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: unknown key(s) retierd; an entry has name, quota_gib, uid and"],
+            id="misspelt-key",
+        ),
+        # The password typed inside the template's braces without its name: YAML reads it as a key with no value.
+        pytest.param(
+            [PC],
+            {SMB_PASSWORD: None},
+            [],
+            [
+                "windows_backups: desktop: the vault has no SMB password of 20 characters or more",
+                "vault_windowsbackup_passwords has a key that is no PC's name, not shown here in case it is a password",
+            ],
+            id="password-typed-as-a-key",
+        ),
+        # A password pasted into a PC's entry without its key: YAML reads it as a key with no value.
+        pytest.param(
+            [{**PC, SMB_PASSWORD: None}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: unknown key(s) one too long to show"],
+            id="password-typed-as-an-entry-key",
+        ),
+        pytest.param(
+            [PC],
+            f"desktop: {SMB_PASSWORD}",
+            [],
+            ["vault_windowsbackup_passwords must be a mapping of each PC's name to its SMB password"],
+            id="passwords-not-a-mapping",
+        ),
+        # Windows backups turned off keep their passwords in the vault, which nothing reads then.
+        pytest.param([], {"desktop": SMB_PASSWORD}, [], [], id="no-pc-left-passwords"),
+        # The key as the template leaves it, "": unset.
+        pytest.param([], "", [], [], id="no-pc-passwords-unset"),
+        pytest.param(
+            [PC],
+            "",
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="passwords-unset",
+        ),
+        pytest.param([{**PC, "retired": True}], "", [], [], id="retired-pc-passwords-unset"),
+    ],
+)
+def test_windows_backup_settings_are_checked(tmp_path, pcs, passwords, macs, expected):
+    """What truenas.yml refuses in the Windows backups section before the role runs, by the same rules as the Macs';
+    a PC's uid is checked against the Macs' too, since both are logins on the one NAS; no message carries a password."""
+    given = {"windows_backups": pcs, "vault_windowsbackup_passwords": passwords, "timemachine_backups": macs}
+    errors = resolve_on(example_tree(tmp_path), "truenas", "windowsbackup_settings_error", "-e", json.dumps(given))
+    if not expected:
+        assert errors == []
+    for text in expected:
+        assert any(text in error for error in errors), f"{text!r} not in {errors}"
+    secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
+    secrets += (
+        [str(v) for pc in pcs if isinstance(pc, dict) for v in (*pc, pc.get("name"))] if isinstance(pcs, list) else []
+    )
+    assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
+
+
+def test_windowsbackup_present_given_with_e_is_refused(tmp_path):
+    """The switch is worked out from windows_backups; given with -e it is a string, true whatever it says."""
+    tree = example_tree(tmp_path)
+    given = json.dumps({"windowsbackup_present": "false"})
+    errors = resolve_on(tree, "truenas", "windowsbackup_settings_error", "-e", given)
+    assert any("windowsbackup_present is worked out from windows_backups" in error for error in errors), errors
+    assert "windowsbackup_present is worked out from windows_backups" in " ".join(
+        resolve_on(tree, "truenas", "switches_error", "-e", given)
+    )
+
+
+@pytest.mark.parametrize("playbook", ["truenas.yml", "proxmox.yml"])
+def test_a_complete_pc_without_a_nas_address_is_refused(tmp_path, playbook):
+    """A PC listed with its password but no NAS address is what a misspelt address looks like: refused by both
+    playbooks before anything runs, as a Mac is, never taken for a setup without a NAS and its backups dropped."""
+    tree = example_tree(
+        tmp_path, PROXMOX_ONLY_LOCAL_YML + "windows_backups: [{name: desktop, quota_gib: 1024, uid: 3201}]\n"
+    )
+    passwords = json.dumps({"vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD}})
+    rc, out = argspec_pass(tree, playbook, "-e", passwords)
+    assert rc != 0, out[-3000:]
+    assert "sets windows_backups but neither truenas_static_address nor truenas_bootstrap_address" in out, out[-3000:]
+    assert SMB_PASSWORD not in out
+
+
+@pytest.mark.parametrize(
+    "name", ["Refuse an incomplete Time Machine section", "Refuse an incomplete Windows backups section"]
+)
+def test_the_nas_test_playbook_runs_the_real_pre_tasks(name):
+    """tests/integration/truenas.yml asserts the Time Machine and Windows backups sections as truenas.yml does, so the
+    integration tests run the checks just deploy truenas runs."""
+    real = next(play for play in yaml.safe_load((ROOT / "truenas.yml").read_text()) if play.get("pre_tasks"))
+    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "truenas.yml").read_text())
+    ours = [t for t in real["pre_tasks"] if t["name"] == name]
+    assert ours and [t for t in test["pre_tasks"] if t["name"] == name] == ours, "the pre-task is missing or differs"
+    assert test["roles"] == real["roles"]
+
+
+# What the NAS is handed for the PCs, from group_vars/nas/windowsbackup.yml and group_vars/nas/smb.yml: Time Machine's,
+# each feature's own lists the PCs'.
+WINDOWS_BACKUP_INPUTS = TIME_MACHINE_INPUTS.replace("_timemachine", "_windowsbackup")
+
+
+def test_windows_backups_give_each_pc_a_dataset_login_and_share(tmp_path):
+    """Per PC a dataset with its quota and no refquota under one of their own, a daily and a weekly task, an SMB-only
+    login with its uid, its directory's owner and a plain share that refuses the Proxmox host, and the SMB service
+    started by the SMB stage; a retired PC's login, share and tasks closed and its password not wanted; nothing
+    without a PC; and a Mac beside a PC, each with its own."""
+    tree = example_tree(tmp_path)
+    pve = resolve_on(tree, "truenas", "proxmox_address")
+    old = {"name": "old", "quota_gib": 512, "uid": 3202, "retired": True}
+    given = {"windows_backups": [PC, old], "vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD}}
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(given))
+    assert [(d["name"], d["share_type"], d["properties"]) for d in got["datasets"]] == [
+        ("persistent/windowsbackup", "SMB", {"quota": (1024 + 512) * 2**30}),
+        ("persistent/windowsbackup/desktop", "SMB", {"quota": 1024 * 2**30, "sync": "STANDARD"}),
+        ("persistent/windowsbackup/old", "SMB", {"quota": 512 * 2**30, "sync": "STANDARD"}),
+    ]
+    assert set(got["all_datasets"]) >= {d["name"] for d in got["datasets"]}
+    # Daily for 14 days and weekly for four weeks, both at 06:00; the weekly task keeps the name it was deployed with,
+    # so the NAS updates it in place.
+    daily = {"minute": "00", "hour": "06", "dom": "*", "month": "*", "dow": "*"}
+    weekly = {**daily, "dow": "7"}
+    assert got["tasks"] == [
+        {
+            "dataset": f"persistent/windowsbackup/{name}",
+            "allow_empty": True,
+            "recursive": False,
+            "enabled": enabled,
+            "naming_schema": schema,
+            "lifetime_value": value,
+            "lifetime_unit": unit,
+            "schedule": schedule,
+        }
+        for name, enabled in (("desktop", True), ("old", False))
+        for schema, value, unit, schedule in (
+            ("daily-%Y-%m-%d_%H-%M", 14, "DAY", daily),
+            ("weekly-%Y-%m-%d_%H-%M", 4, "WEEK", weekly),
+        )
+    ]
+    assert set(got["all_tasks"]) >= {"persistent/windowsbackup/desktop", "persistent/windowsbackup/old"}
+    assert got["smb"] == {
+        "aapl_extensions": True,
+        "encryption": "REQUIRED",
+        "enable_smb1": False,
+        "ntlmv1_auth": False,
+        "multichannel": False,
+        "localmaster": False,
+        "smb_options": "",
+        "admin_group": None,
+    }
+    assert got["users"] == [
+        {
+            "username": "wb-desktop",
+            "uid": 3201,
+            "full_name": "Windows backups, desktop",
+            "smb": True,
+            "shell": "/usr/sbin/nologin",
+            "locked": False,
+            "password_disabled": False,
+        },
+        {
+            "username": "wb-old",
+            "uid": 3202,
+            "full_name": "Windows backups, old",
+            "smb": False,
+            "shell": "/usr/sbin/nologin",
+            "locked": True,
+            "password_disabled": True,
+        },
+    ]
+    assert got["passwords"] == ["wb-desktop"] and got["api_user_smb"] is False
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(given)) == {
+        "wb-desktop": SMB_PASSWORD
+    }
+    assert got["permissions"] == [
+        {"path": f"/mnt/persistent/windowsbackup/{name}", "user": f"wb-{name}", "group": f"wb-{name}", "mode": "700"}
+        for name in ("desktop", "old")
+    ]
+    assert got["shares"] == [
+        {
+            "name": f"wb-{name}",
+            "path": f"/mnt/persistent/windowsbackup/{name}",
+            "purpose": "DEFAULT_SHARE",
+            "comment": f"Windows backups, {name}",
+            "enabled": enabled,
+            "options": {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": [pve]},
+        }
+        for name, enabled in (("desktop", True), ("old", False))
+    ]
+    assert got["smb_service"] == {"enabled": True, "state": "started"} and got["cifs"] is None
+    assert got["network"]["service_announcement"] == {"netbios": False, "mdns": True, "wsd": False}
+
+    # Every PC retired: the service is stopped by the SMB stage, with no login check, and no password is wanted, the
+    # passwords as the template leaves them, "", too.
+    for passwords in ({}, ""):
+        retired = {"windows_backups": [{**PC, "retired": True}, old], "vault_windowsbackup_passwords": passwords}
+        got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(retired))
+        assert got["smb_service"] == {"enabled": False, "state": "stopped"} and got["cifs"] is None
+        assert got["passwords"] == [] and not [sh for sh in got["shares"] if sh["enabled"]]
+        assert not [t for t in got["tasks"] if t["enabled"]] and len(got["datasets"]) == 3
+    # An active PC's password unset is empty, which truenas.yml's check refuses before the role runs.
+    unset = {"windows_backups": [PC], "vault_windowsbackup_passwords": ""}
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(unset)) == {"wb-desktop": ""}
+
+    # No PC: nothing of the PCs', and with no Mac either nothing for the SMB stage, SMB stopped.
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS)
+    assert (got["datasets"], got["tasks"], got["smb"], got["users"], got["shares"]) == ([], [], {}, [], [])
+    assert got["api_user_smb"] is None and got["smb_service"] == {"enabled": False, "state": "stopped"}
+    assert "service_announcement" not in got["network"]
+
+    # A Mac and a PC: each its own login, password, owner and share, the Mac's first, and one SMB service.
+    both = {
+        **given,
+        "timemachine_backups": [MAC],
+        "vault_timemachine_passwords": {"laptop": OTHER_PASSWORD},
+    }
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(both))
+    assert [u["username"] for u in got["users"]] == ["tm-laptop", "wb-desktop", "wb-old"]
+    assert [(sh["name"], sh["purpose"]) for sh in got["shares"]] == [
+        ("tm-laptop", "TIMEMACHINE_SHARE"),
+        ("wb-desktop", "DEFAULT_SHARE"),
+        ("wb-old", "DEFAULT_SHARE"),
+    ]
+    assert [p["user"] for p in got["permissions"]] == ["tm-laptop", "wb-desktop", "wb-old"]
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(both)) == {
+        "tm-laptop": OTHER_PASSWORD,
+        "wb-desktop": SMB_PASSWORD,
+    }
+    assert {"persistent/timemachine/laptop", "persistent/windowsbackup/desktop"} <= set(got["all_datasets"])
+    assert got["smb_service"] == {"enabled": True, "state": "started"}
+    # The Mac retired beside an active PC: SMB stays up for the PC.
+    mac_retired = {**both, "timemachine_backups": [{**MAC, "retired": True}], "vault_timemachine_passwords": ""}
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(mac_retired))
+    assert got["smb_service"] == {"enabled": True, "state": "started"} and got["passwords"] == ["wb-desktop"]
 
 
 def without(settings, *names):
@@ -2252,14 +2628,16 @@ def test_status_refuses_a_kept_upgrade_answer_at_a_relative_path(tmp_path):
 def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source):
     """just status reads the NAS through roles/truenas's status entry point, with the NAS play's own connection
     settings (the static address, then the bootstrap one; the pinned certificate), and only with a NAS; it judges each
-    Time Machine share by local.yml's Macs, each service by the NAS play's configuration, and each NFS client by the
-    machines local.yml gives addresses."""
+    Time Machine share by local.yml's Macs, each PC's share by its PCs, each service by the NAS play's configuration,
+    and each NFS client by the machines local.yml gives addresses."""
     tree = example_tree(tmp_path, local_yml)
     names = (
-        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address}"
+        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address,"
+        " 'veeam': truenas_status_veeam_shares}"
     )
     found = resolve_on(tree, "truenas", names)
     assert found["status_source"] == source
+    assert found["veeam"] == [], "no PC, no file read"
     if source:
         assert found["truenas_api_hosts"] == ["192.0.2.10", "192.0.2.50"]
     # The NAS's static address, the first it is tried at, which status compares with the one that answered.
@@ -2284,6 +2662,15 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
         found = resolve_on(tree, "truenas", names, "-e", json.dumps({"timemachine_backups": macs}))
         assert found["macs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in found["shares"]]
         assert [mac["share"] for mac in found["macs"]] == ["tm-laptop", "tm-desk", "tm-old"]
+        # Each PC likewise, beside a Mac, and the read handed its share by name, since TrueNAS cannot tell a PC's
+        # share from any other plain share.
+        pcs = [PC, {**PC, "name": "office", "uid": 3202, "retired": True}]
+        names = "{'pcs': status_nas_pcs, 'shares': truenas_smb_shares, 'veeam': truenas_status_veeam_shares}"
+        given = {"windows_backups": pcs, "timemachine_backups": [MAC]}
+        found = resolve_on(tree, "truenas", names, "-e", json.dumps(given))
+        handed = [s for s in found["shares"] if s["purpose"] == "DEFAULT_SHARE"]
+        assert found["pcs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in handed]
+        assert [pc["share"] for pc in found["pcs"]] == found["veeam"] == ["wb-desktop", "wb-office"]
     # The services as the NAS play keeps them, SMB's as its SMB stage does, without a Mac and with one; and the
     # machines of this setup by address, by which the report names who has the NFS shares mounted.
     names = "{'services': status_nas_services, 'truenas': truenas_services, 'known': status_nas_known_clients}"

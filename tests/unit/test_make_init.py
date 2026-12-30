@@ -575,6 +575,105 @@ def test_macs_left_after_the_nas_is_turned_off_are_deleted_by_default(repo):
     assert "timemachine_backups" not in local(repo)
 
 
+def test_the_pcs_are_asked_with_a_nas_and_their_passwords_go_to_the_vault(repo):
+    """The PCs' backups are asked as the Macs' are, only with a NAS: the PCs' names, then each one's quota (1024
+    offered) and uid (3201 up offered), and each PC's SMB password into the vault, never to the screen, 20 characters at
+    least; the summary names the PC's own steps."""
+    make_vault(repo, {"vault_other": "left-alone"})
+    desktop, office = ("-".join([name, "smb", "password", "for", "the", "test"]) for name in ("desktop", "office"))
+    answers = nas_answers(
+        **{
+            "switch:timemachine": "n",
+            "switch:windowsbackup": "y",
+            "windows_backups/names": "desktop, office",
+            "windows_backups/office.quota_gib": ["10", "512"],
+            "vault_windowsbackup_passwords/desktop": desktop,
+            "vault_windowsbackup_passwords/office": ["too-short", office],
+        }
+    )
+    console = Scripted(answers)
+    init_run(repo, console)
+    assert local(repo)["windows_backups"] == [
+        {"name": "desktop", "quota_gib": 1024, "uid": 3201},
+        {"name": "office", "quota_gib": 512, "uid": 3202},
+    ]
+    assert read_vault(repo) == {
+        "vault_other": "left-alone",
+        "vault_windowsbackup_passwords": {"desktop": desktop, "office": office},
+    }
+    assert "the PCs' names" in console.text and "the Macs' names" not in console.text
+    assert "give a whole number of GiB, 64 or more" in console.text
+    assert "at least 20 characters" in console.text
+    assert desktop not in console.text and office not in console.text and "too-short" not in console.text
+    assert "each PC's own steps: install Veeam Agent" in console.out[-1]
+    assert "scripts/runbooks/windowsbackup.md" in console.out[-1] and "each Mac's own steps" not in console.out[-1]
+
+    # A PC retired by hand wants no password and gets no step; the last password cleared leaves the key "", as the
+    # template leaves every key, never {}.
+    path = repo / "group_vars/all/local.yml"
+    path.write_text(path.read_text().replace("name: office", "name: office, retired: true"))
+    console = Scripted({"vault_windowsbackup_passwords/desktop": "-"})
+    init_run(repo, console)
+    assert "vault_windowsbackup_passwords/office" not in console.topics
+    assert read_vault(repo)["vault_windowsbackup_passwords"] == {"office": office}
+    path.write_text(path.read_text().replace("name: desktop", "name: desktop, retired: true"))
+    console = Scripted()
+    init_run(repo, console)
+    assert "each PC's own steps" not in console.out[-1]
+    path.write_text(path.read_text().replace("name: office, retired: true", "name: office"))
+    init_run(repo, Scripted({"vault_windowsbackup_passwords/office": "-"}))
+    assert read_vault(repo)["vault_windowsbackup_passwords"] == ""
+
+
+def test_a_pc_is_never_offered_a_macs_uid(repo):
+    """The playbooks refuse a uid a Mac and a PC share, so the PC's offer passes over the Macs' uids, and a Mac's over
+    the PCs'."""
+    make_vault(repo, {})
+    path = repo / "group_vars/all/local.yml"
+    init_run(repo, Scripted(nas_answers(**{"switch:timemachine": "n", "switch:windowsbackup": "n"})))
+    path.write_text(path.read_text() + "timemachine_backups:\n  - {name: laptop, quota_gib: 2048, uid: 3201}\n")
+    init_run(repo, Scripted({"switch:windowsbackup": "y", "windows_backups/names": "desktop"}))
+    assert local(repo)["windows_backups"] == [{"name": "desktop", "quota_gib": 1024, "uid": 3202}]
+    path.write_text(path.read_text().replace("uid: 3201", "uid: 3101"))
+    path.write_text(path.read_text().replace("uid: 3202", "uid: 3102"))
+    init_run(repo, Scripted({"timemachine_backups/names": "laptop, studio"}))
+    assert local(repo)["timemachine_backups"][1] == {"name": "studio", "quota_gib": 2048, "uid": 3103}
+
+
+def test_windows_backups_are_not_asked_without_a_nas(repo):
+    console = Scripted(first_run_answers())
+    init_run(repo, console)
+    assert "switch:windowsbackup" not in console.topics and "windows_backups" not in local(repo)
+
+
+def test_pcs_left_after_the_nas_is_turned_off_are_deleted_by_default(repo):
+    init_run(repo, Scripted(first_run_answers()))
+    path = repo / "group_vars/all/local.yml"
+    path.write_text(path.read_text() + "windows_backups:\n  - {name: desktop, quota_gib: 1024, uid: 3201}\n")
+    console = Scripted(first_run_answers())
+    init_run(repo, console)
+    assert "switch:windowsbackup" not in console.topics and "clear:windowsbackup" in console.topics
+    assert "Without the TrueNAS NAS the playbooks refuse them." in "\n".join(console.out), console.out[-5:]
+    assert "windows_backups" not in local(repo)
+
+
+def test_closed_smb_users_are_kept_with_pcs_and_no_mac(repo):
+    """truenas_smb_closed_users is the NAS's, read while a Mac or a PC backs up: with PCs alone it is neither offered
+    for deletion nor taken for a sign of Macs."""
+    make_vault(repo, {})
+    init_run(repo, Scripted(nas_answers(**{"switch:timemachine": "n", "switch:windowsbackup": "n"})))
+    path = repo / "group_vars/all/local.yml"
+    path.write_text(
+        path.read_text()
+        + "windows_backups:\n  - {name: desktop, quota_gib: 1024, uid: 3201}\ntruenas_smb_closed_users: [someone]\n"
+    )
+    console = Scripted()
+    init_run(repo, console)
+    assert local(repo)["truenas_smb_closed_users"] == ["someone"]
+    assert not {"clear:timemachine", "remove:truenas_smb_closed_users"} & set(console.topics), console.topics
+    assert "truenas_smb_closed_users" not in console.topics, "asked by --full alone"
+
+
 @pytest.mark.parametrize("routes", [True, False], ids=["subnet-router", "host-only"])
 def test_remote_access_requires_the_auth_key_for_the_hosts_first_login(repo, routes):
     # proxmox.yml refuses a host that is not logged in without the key, after changing it, and a dry run cannot tell;

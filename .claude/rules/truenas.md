@@ -4,6 +4,7 @@ paths:
   - "group_vars/nas/**"
   - "group_vars/all/storage.yml"
   - "group_vars/all/timemachine.yml"
+  - "group_vars/all/windowsbackup.yml"
   - "truenas.yml"
   - "tests/unit/test_truenas_*.py"
   - "tests/integration/truenas*.yml"

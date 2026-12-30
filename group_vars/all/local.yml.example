@@ -71,9 +71,24 @@ truenas_pool_disks:
 # its password can then leave the vault.
 # timemachine_backups:
 #   - {name: laptop, quota_gib: 2048, uid: 3101}
-# An SMB login made on the NAS by hand stops just deploy truenas while a Mac
-# backs up, since it could log in over SMB; each login named here is taken out
-# of SMB and otherwise left alone.
+
+# ---------------------------------------------------------- Windows backups ---
+# With a NAS: Windows PCs that back up to it with Veeam Agent, over SMB on the
+# LAN (scripts/runbooks/windowsbackup.md). Each gets a dataset, an SMB share
+# and a login of its own, wb-<name> (the dataset <name>), and SMB starts; the
+# backup job is made on the PC by hand. Per PC: its name, lower-case letters,
+# digits and hyphens, up to 16; the most its dataset may hold in GiB, snapshots
+# included; and the login's uid, 3000 or more and a number of its own, never a
+# Mac's. Each login's password goes in the vault, under the PC's name in
+# vault_windowsbackup_passwords (just vault). A PC whose entry also says
+# retired: true keeps its backup, its login and share closed; its password can
+# then leave the vault.
+# windows_backups:
+#   - {name: desktop, quota_gib: 1024, uid: 3201}
+
+# An SMB login made on the NAS by hand stops just deploy truenas while a Mac or
+# a PC backs up, since it could log in over SMB; each login named here is taken
+# out of SMB and otherwise left alone.
 # truenas_smb_closed_users: [someone]
 
 # ------------------------------------------------------------------ Proxmox ---

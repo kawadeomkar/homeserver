@@ -539,6 +539,7 @@ def test_status_reports_the_nas_health_in_the_same_login():
             {"address": "192.0.2.31", "clients": 1},
             {"address": "2001:db8::5", "clients": 1},
         ],
+        "veeam_backups": [],
         "unread": {},
     }
     for secret in (SERIAL, MODEL, VDEV_NAME, LINK_ADDRESS, CLIENT_NAME, OPEN_FILE):
@@ -671,12 +672,215 @@ def test_no_snapshot_is_read_without_an_enabled_time_machine_share_on_a_dataset(
     assert [b["last_backup"] for b in result["status"]["time_machine"]] == [None] * len(shares)
 
 
+def veeam_share(share_id, pc, enabled=True):
+    """A PC's plain share as sharing.smb.query returns it, at its dataset under persistent/windowsbackup."""
+    return {
+        "id": share_id,
+        "name": f"wb-{pc}",
+        "path": f"/mnt/persistent/windowsbackup/{pc}",
+        "purpose": "DEFAULT_SHARE",
+        "enabled": enabled,
+        "options": {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": ["192.0.2.20"]},
+    }
+
+
+PC_DIR = "/mnt/persistent/windowsbackup/desktop"
+JOB = f"{PC_DIR}/Job DESKTOP"
+
+
+class PCsAPI(ScriptedAPI):
+    """Three PCs' shares beside the Mac's and another share: desktop's enabled, its backup files in a job folder and an
+    older full backup in the share itself, beside what is no backup's: the chain's metadata, a disk image copied there
+    by hand with its checksum, dot files and folders, a link, and a folder one level deeper; office's disabled; and
+    gone's at a path where the NAS has no dataset. filesystem.listdir and filesystem.stat answer by path, every entry
+    with more than the select asks, as a NAS that ignored it would answer; any other path fails the test."""
+
+    ANSWERS: ClassVar[dict] = ScriptedAPI.ANSWERS | {
+        "pool.dataset.query": [
+            *ScriptedAPI.ANSWERS["pool.dataset.query"],
+            {
+                "id": "persistent/windowsbackup/desktop",
+                "used": size(300 * 2**30),
+                "quota": size(TIB),
+                "usedbysnapshots": size(20 * 2**30),
+            },
+            {"id": "persistent/windowsbackup/office", "used": size(2**30), "quota": size(TIB)},
+        ],
+        "sharing.smb.query": [
+            *ScriptedAPI.ANSWERS["sharing.smb.query"],
+            veeam_share(6, "desktop"),
+            veeam_share(7, "office", enabled=False),
+            veeam_share(8, "gone"),
+        ],
+    }
+    LISTINGS: ClassVar[dict] = {
+        PC_DIR: [
+            ("Job DESKTOP", "DIRECTORY"),
+            ("old.vbk", "FILE"),
+            ("disk.VHDX", "FILE"),
+            ("disk.VHDX.sha256", "FILE"),
+            (".DS_Store", "FILE"),
+            (".hidden.vib", "FILE"),
+            (".snapshots", "DIRECTORY"),
+            ("link.vib", "SYMLINK"),
+        ],
+        JOB: [
+            ("Job DESKTOP2026-10-18T020000.vbk", "FILE"),
+            ("Job DESKTOP2026-10-20T160000.vib", "FILE"),
+            ("Job DESKTOP.vbm", "FILE"),
+            ("Job DESKTOP2100-01-01T000000.VIB", "FILE"),
+            ("deeper", "DIRECTORY"),
+        ],
+    }
+    # Each backup file's modification time: the increment newest, one in 2100 ignored, and the files no backup's newer
+    # still, so that reading any of them would show.
+    MTIMES: ClassVar[dict] = {
+        f"{PC_DIR}/old.vbk": 1791763200.0,
+        f"{JOB}/Job DESKTOP2026-10-18T020000.vbk": 1792497600.0,
+        f"{JOB}/Job DESKTOP2026-10-20T160000.vib": 1792512000.5,
+        f"{JOB}/Job DESKTOP2100-01-01T000000.VIB": 4102444800.0,
+    }
+
+    def __init__(self, refused=(), slow=()):
+        super().__init__()
+        self.refused, self.slow = refused, slow
+
+    def call(self, method, *params, timeout=None):
+        if method not in ("filesystem.listdir", "filesystem.stat"):
+            return super().call(method, *params, timeout=timeout)
+        self.calls.append(method)
+        self.sent.append((method, params))
+        self.timeouts[method] = timeout
+        if method in self.refused:
+            raise api.TrueNASCallError(f"{method}: [EPERM] Not authorized")
+        if method in self.slow:
+            raise api.TrueNASConnectionError(f"{method}: connection to 192.0.2.10 failed: timed out")
+        if method == "filesystem.listdir":
+            where = params[0]
+            return [{"name": n, "path": f"{where}/{n}", "type": k, "size": 1} for n, k in self.LISTINGS[where]]
+        return {"realpath": params[0], "type": "FILE", "mtime": self.MTIMES[params[0]], "btime": 0.0}
+
+
+PCS = ["wb-desktop", "wb-office", "wb-gone", "wb-unknown"]
+
+
+def test_each_pcs_newest_backup_file_is_read():
+    """Each share named, from the NAS's shares: its dataset's sizes, and, for an enabled share on its dataset, the
+    newest .vbk or .vib in the share or in a folder directly under it, a time ahead of now ignored, the case of the
+    extension not minded; never the chain's metadata, another file, a dot file or folder, a link or a folder deeper.
+    Last, each call within 10 s; a disabled share and a missing dataset not read, a name the NAS has no share of
+    absent."""
+    api = PCsAPI()
+    status = info.gather(api, importable=False, status=True, veeam_shares=PCS)["status"]
+    select = {"select": ["name", "type"]}
+    assert [params for method, params in api.sent if method == "filesystem.listdir"] == [
+        (PC_DIR, [], select),
+        (JOB, [], select),
+    ]
+    assert sorted(params[0] for method, params in api.sent if method == "filesystem.stat") == sorted(PCsAPI.MTIMES)
+    assert api.calls[-6:] == ["filesystem.listdir", "filesystem.listdir", *["filesystem.stat"] * 4]
+    assert api.timeouts["filesystem.listdir"] == api.timeouts["filesystem.stat"] == 10
+    assert status["veeam_backups"] == [
+        {
+            "name": "wb-desktop",
+            "enabled": True,
+            "dataset": "persistent/windowsbackup/desktop",
+            "dataset_found": True,
+            "used": 300 * 2**30,
+            "quota": TIB,
+            "snapshots_used": 20 * 2**30,
+            "read": True,
+            "last_backup": "2026-10-20T16:00:00.500000+00:00",
+        },
+        {
+            "name": "wb-office",
+            "enabled": False,
+            "dataset": "persistent/windowsbackup/office",
+            "dataset_found": True,
+            "used": 2**30,
+            "quota": TIB,
+            "snapshots_used": None,
+            "read": False,
+            "last_backup": None,
+        },
+        {
+            "name": "wb-gone",
+            "enabled": True,
+            "dataset": "persistent/windowsbackup/gone",
+            "dataset_found": False,
+            "used": None,
+            "quota": None,
+            "snapshots_used": None,
+            "read": False,
+            "last_backup": None,
+        },
+    ]
+    assert status["unread"] == {}
+
+
+def test_a_share_without_backup_files_has_none():
+    """A PC that has never backed up: its share read, and no time."""
+    api = PCsAPI()
+    api.LISTINGS = {PC_DIR: [("disk.VHDX", "FILE"), ("Job DESKTOP.vbm", "FILE")]}
+    status = info.gather(api, importable=False, status=True, veeam_shares=["wb-desktop"])["status"]
+    assert [(b["read"], b["last_backup"]) for b in status["veeam_backups"]] == [(True, None)]
+    assert "filesystem.stat" not in api.calls
+
+
+@pytest.mark.parametrize("names", [[], ["wb-office"], ["wb-gone"], ["wb-unknown"]], ids=str)
+def test_no_file_is_read_without_an_enabled_pc_share_on_a_dataset(names):
+    api = PCsAPI()
+    status = info.gather(api, importable=False, status=True, veeam_shares=names)["status"]
+    assert not {"filesystem.listdir", "filesystem.stat"} & set(api.calls)
+    assert [b["read"] for b in status["veeam_backups"]] == [False] * len(set(names) - {"wb-unknown"})
+
+
+@pytest.mark.parametrize(
+    ("refused", "slow", "why"),
+    [
+        (["filesystem.listdir"], [], "filesystem.listdir: [EPERM] Not authorized"),
+        (["filesystem.stat"], [], "filesystem.stat: [EPERM] Not authorized"),
+        ([], ["filesystem.listdir"], "filesystem.listdir: connection to 192.0.2.10 failed: timed out"),
+        ([], ["filesystem.stat"], "filesystem.stat: connection to 192.0.2.10 failed: timed out"),
+    ],
+    ids=["listdir-refused", "stat-refused", "listdir-timed-out", "stat-timed-out"],
+)
+def test_a_pcs_files_that_cannot_be_read_leave_the_rest_whole(refused, slow, why):
+    """The first call that fails ends that share's read, says why, and asks nothing more of it: its sizes stay, its
+    time is not given, and the rest of the NAS is read all the same."""
+    api = PCsAPI(refused, slow)
+    status = info.gather(api, importable=False, status=True, veeam_shares=PCS)["status"]
+    whole = info.gather(PCsAPI(), importable=False, status=True, veeam_shares=PCS)["status"]
+    assert status["unread"] == {"veeam_backups": why}
+    listings = ["filesystem.listdir"] if "filesystem.listdir" in refused + slow else ["filesystem.listdir"] * 2
+    asked = listings + (["filesystem.stat"] if "filesystem.stat" in refused + slow else [])
+    assert [m for m in api.calls if m.startswith("filesystem.")] == asked
+    desktop = status["veeam_backups"][0]
+    assert (desktop["read"], desktop["last_backup"], desktop["used"]) == (False, None, 300 * 2**30)
+    assert status["veeam_backups"][1:] == whole["veeam_backups"][1:]
+    for key in ("pools", "alerts", "snapshot_tasks", "time_machine", "temperatures", "nfs_clients", "datetime"):
+        assert status[key] == whole[key], key
+
+
+@pytest.mark.parametrize("method", ["filesystem.listdir", "filesystem.stat"])
+def test_a_null_answer_from_a_pcs_files_is_said(method):
+    class Null(PCsAPI):
+        def call(self, name, *params, timeout=None):
+            answer = super().call(name, *params, timeout=timeout)
+            return None if name == method else answer
+
+    status = info.gather(Null(), importable=False, status=True, veeam_shares=["wb-desktop"])["status"]
+    assert status["unread"] == {"veeam_backups": f"{method}: TrueNAS answered null"}
+    assert status["veeam_backups"][0]["read"] is False
+
+
 def test_without_status_nothing_more_is_asked():
     api = ScriptedAPI()
-    result = info.gather(api, importable=False)
+    result = info.gather(api, importable=False, veeam_shares=["files"])
     assert "status" not in result
-    status_reads = {"alert.list", "pool.snapshottask.query", "pool.scrub.query", "pool.snapshot.query"}
+    status_reads = {"alert.list", "pool.snapshottask.query", "pool.snapshot.query", "pool.scrub.query"}
     status_reads |= {"disk.temperatures", "nfs.get_nfs3_clients", "nfs.get_nfs4_clients"}
+    status_reads |= {"filesystem.listdir", "filesystem.stat"}
     assert not status_reads & set(api.calls)
     assert [share["name"] for share in result["smb_shares"]] == ["tm-laptop", "files"]
     assert result["smb_shares"][0] == {

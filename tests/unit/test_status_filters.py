@@ -1599,6 +1599,8 @@ NAS_COMMANDS = {
     "nas_clients": "who holds the address",
     "time_machine": "look on the Mac",
     "time_machine_quota": "raise quota_gib",
+    "windows_backup": "look on the PC",
+    "windows_backup_quota": "raise the PC's quota_gib",
 }
 HOURLY = {"minute": "0", "hour": "*", "dom": "*", "month": "*", "dow": "*"}
 DAILY = {"minute": "0", "hour": "0", "dom": "*", "month": "*", "dow": "*"}
@@ -1741,7 +1743,7 @@ def configured(*shares, retired=()):
     return [{"share": share, "retired": share in retired} for share in shares]
 
 
-def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, **more):
+def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, pc_backups=(), **more):
     """What truenas_info returns with status, as roles/truenas's status entry point registers it: the ports, the disks
     (with their serials and models) and the shares beside the health, which `health` changes. The disks' temperatures
     and the NFS clients read, none of them, and the NAS's clock and this machine's alike."""
@@ -1771,6 +1773,7 @@ def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, **more
             if tasks is None
             else tasks,
             "time_machine": list(backups),
+            "veeam_backups": list(pc_backups),
             "datetime": iso(NAS_NOW),
             "read_at": iso(NAS_NOW),
             "temperatures": temperatures(),
@@ -1793,12 +1796,14 @@ NAS_SERVICES = {
 NAS_MACHINES = {"192.0.2.20": "the Proxmox host", "192.0.2.30": "homeserver-cp-1", "192.0.2.31": "homeserver-worker-1"}
 
 
-def nas_report(state=None, types=(), release="25.10", configured_macs=(), services=None, known=None, **found):
-    """The report of the NAS beside a Proxmox host that holds nothing to report, with the Macs configured, and the
-    services and machines of this setup when given."""
+def nas_report(
+    state=None, types=(), release="25.10", configured_macs=(), services=None, known=None, configured_pcs=(), **found
+):
+    """The report of the NAS beside a Proxmox host that holds nothing to report, with the Macs and the PCs configured,
+    and the services and machines of this setup when given."""
     state = nas_state() if state is None else state
     return fs.report(
-        {"proxmox": {}, "nas": fs.nas(state, release, configured_macs, services, known), **found},
+        {"proxmox": {}, "nas": fs.nas(state, release, configured_macs, services, known, pcs=configured_pcs), **found},
         NAS_SETUP,
         types,
         now=NAS_NOW,
@@ -2129,9 +2134,9 @@ def test_a_backup_in_good_order_asks_for_nothing_and_shows_on_a_line():
     assert " Macs       tm-laptop backed up 2 h ago, 0.4 / 2.0 TiB, snapshots 20 GiB · tm-old retired" in out, out
 
 
-def test_without_smb_shares_the_report_has_no_smb_or_macs_line():
+def test_without_smb_shares_the_report_has_no_smb_macs_or_pcs_line():
     out = fs.text(nas_report(), False)
-    assert " SMB " not in out and " Macs " not in out
+    assert " SMB " not in out and " Macs " not in out and " PCs " not in out
 
 
 @pytest.mark.parametrize(
@@ -2311,6 +2316,160 @@ def test_a_retired_mac_is_never_late_or_full_whatever_its_share(enabled):
     assert model["exit"] == 0
     lines = fs.text(model, False).splitlines()
     assert f" Macs       tm-laptop retired{', share enabled' if enabled else ''}" in lines, lines
+
+
+def pc_backup(
+    name="wb-desktop",
+    used=300,
+    quota=1024,
+    snapshots=20,
+    last_backup="2026-10-20T22:00:00+00:00",
+    enabled=True,
+    read=True,
+):
+    """A PC's share's backup as truenas_info's status reads it, sizes in GiB: never read when its share is disabled."""
+    return {
+        "name": name,
+        "enabled": enabled,
+        "dataset": f"persistent/windowsbackup/{name.removeprefix('wb-')}",
+        "dataset_found": True,
+        "used": used * 2**30,
+        "quota": quota * 2**30,
+        "snapshots_used": snapshots * 2**30,
+        "read": read and enabled,
+        "last_backup": last_backup if read and enabled else None,
+    }
+
+
+def pcs(*backups, mac_backups=(), smb="RUNNING"):
+    """The NAS with the PCs' backups, and the Macs' when given, each one's share, and the SMB service."""
+    services = {"nfs": {"enable": True, "state": "RUNNING"}, "cifs": {"enable": smb == "RUNNING", "state": smb}}
+    shares = [{"name": b["name"], "purpose": "TIMEMACHINE_SHARE", "enabled": b["enabled"]} for b in mac_backups]
+    shares += [{"name": b["name"], "purpose": "DEFAULT_SHARE", "enabled": b["enabled"]} for b in backups]
+    return nas_state(backups=mac_backups, pc_backups=backups, services=services, smb_shares=shares)
+
+
+# desktop, a PC that backs up, as the configuration has it.
+DESKTOP = configured("wb-desktop")
+
+
+def test_a_pcs_backup_in_good_order_asks_for_nothing_and_shows_on_a_line():
+    """A retired PC is the configuration's: its share is disabled, and the module reads no file of it."""
+    old = pc_backup("wb-old", enabled=False)
+    model = nas_report(pcs(pc_backup(), old), configured_pcs=configured("wb-desktop", "wb-old", retired=["wb-old"]))
+    assert model["attention"] == [] and model["exit"] == 0
+    keys = ("name", "configured", "retired", "share_found", "enabled", "dataset_found", "read", "ago")
+    assert [tuple(b[key] for key in keys) for b in model["nas"]["windows_backups"]] == [
+        ("wb-desktop", True, False, True, True, True, True, 2 * 3600),
+        ("wb-old", True, True, True, False, True, False, None),
+    ]
+    out = fs.text(model, False)
+    assert " SMB        running · 1 share" in out, out
+    line = " PCs        wb-desktop backup written 2 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-old retired"
+    assert line in out, out
+    assert " Macs " not in out and model["nas"]["time_machine"] == []
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param(
+            pcs(pc_backup(used=850)),
+            (
+                "todo",
+                "wb-desktop",
+                "its backup is 83% of its quota: 0.8 / 1.0 TiB, its snapshots 20 GiB",
+                "raise the PC's quota_gib",
+            ),
+            id="quota-80",
+        ),
+        pytest.param(
+            pcs(pc_backup(used=950, snapshots=400)),
+            (
+                "problem",
+                "wb-desktop",
+                "its backup is 93% of its quota: 0.9 / 1.0 TiB, its snapshots 400 GiB",
+                "raise the PC's quota_gib",
+            ),
+            id="quota-90",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup="2026-10-10T00:00:00+00:00")),
+            ("todo", "wb-desktop", "its newest Veeam backup file was written 11 d ago", "look on the PC"),
+            id="late",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup="2026-10-11T00:00:00+00:00")),
+            ("todo", "wb-desktop", "its newest Veeam backup file was written 10 d ago", "look on the PC"),
+            id="late-exactly-10-days",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup=None)),
+            ("todo", "wb-desktop", "no Veeam backup has been written to it yet", "look on the PC"),
+            id="none-yet",
+        ),
+        pytest.param(
+            pcs(pc_backup(enabled=False)),
+            ("problem", "wb-desktop", "its share is disabled, so the PC cannot back up", "just deploy truenas"),
+            id="share-disabled",
+        ),
+        pytest.param(
+            pcs(),
+            ("todo", "wb-desktop", "the NAS has no share of this name yet", "just deploy truenas"),
+            id="no-share",
+        ),
+        pytest.param(
+            pcs(pc_backup(read=False) | {"dataset_found": False, "used": None, "quota": None, "snapshots_used": None}),
+            (
+                "problem",
+                "wb-desktop",
+                "its dataset persistent/windowsbackup/desktop is missing, so the PC cannot back up",
+                "just deploy truenas",
+            ),
+            id="no-dataset",
+        ),
+    ],
+)
+def test_what_a_pcs_backup_needs(state, expected):
+    """desktop is a PC the configuration has, not retired: the Macs' rules, in the PCs' words."""
+    model = nas_report(state, configured_pcs=DESKTOP)
+    assert attention(model) == [expected]
+    assert model["exit"] == (1 if expected[0] == "problem" else 0)
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["share-disabled", "share-enabled"])
+def test_a_retired_pc_is_never_late_or_full_whatever_its_share(enabled):
+    retired = pc_backup(used=1000, last_backup="2026-01-01T00:00:00+00:00", enabled=enabled)
+    model = nas_report(pcs(retired), configured_pcs=configured("wb-desktop", retired=["wb-desktop"]))
+    text = "the PC is retired, but its share is still enabled"
+    assert attention(model) == ([("todo", "wb-desktop", text, "just deploy truenas")] if enabled else [])
+    assert f" PCs        wb-desktop retired{', share enabled' if enabled else ''}" in fs.text(model, False)
+
+
+def test_a_pcs_files_not_read_leave_its_age_unknown_never_missing():
+    """The read of a PC's files failed: among the reads that failed, the PC neither late nor without a backup, its
+    line saying the age was not read, and its quota still judged from its dataset."""
+    why = "filesystem.listdir: [EPERM] Not authorized"
+    state = pcs(pc_backup(used=850, read=False))
+    state["status"]["unread"] = {"veeam_backups": why}
+    model = nas_report(state, configured_pcs=DESKTOP)
+    assert [a[2] for a in attention(model)] == ["its backup is 83% of its quota: 0.8 / 1.0 TiB, its snapshots 20 GiB"]
+    assert model["nas"]["errors"] == [f"the PCs' newest backups: {why}"]
+    out = fs.text(model, False)
+    assert " PCs        wb-desktop age not read, 0.8 / 1.0 TiB, snapshots 20 GiB" in out, out
+    assert "no backup yet" not in out
+    assert dict(fs.blocks(model))["errors"] == [f" not read: the PCs' newest backups: {why}", ""]
+
+
+def test_the_macs_line_comes_before_the_pcs_line():
+    state = pcs(pc_backup(last_backup="2026-10-01T00:00:00+00:00"), mac_backups=[backup()])
+    model = nas_report(state, configured_macs=LAPTOP, configured_pcs=DESKTOP)
+    lines = fs.text(model, False).splitlines()
+    macs = lines.index(" Macs       tm-laptop backed up 2 h ago, 0.4 / 2.0 TiB, snapshots 20 GiB")
+    assert lines[macs + 1] == " PCs        wb-desktop backup written 20 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB"
+    assert attention(model) == [
+        ("todo", "wb-desktop", "its newest Veeam backup file was written 20 d ago", "look on the PC")
+    ]
 
 
 def test_the_nas_report_is_json():
@@ -2676,16 +2835,20 @@ def rich_nas():
             "read_at": iso(NAS_NOW),
         },
         alerts=[{"klass": "SMART", "level": "WARNING", "text": "A disk wears out."}],
+        pc_backups=[pc_backup(last_backup="2026-10-01T00:00:00+00:00")],
     )
     state["services"]["ssh"] = {"enable": False, "state": "RUNNING"}
-    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES)
+    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES, pcs=DESKTOP)
 
 
 def unread_nas():
     """A NAS whose temperatures and NFS clients were refused: the reads that failed instead of what they say."""
     why = {"temperatures": "disk.temperatures: [EPERM] x", "nfs_clients": "nfs.get_nfs3_clients: [EPERM] x"}
-    state = nas_state(health={"temperatures": None, "nfs_clients": None, "unread": why})
-    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES)
+    why |= {"veeam_backups": "filesystem.stat: [EPERM] x"}
+    state = nas_state(
+        health={"temperatures": None, "nfs_clients": None, "unread": why}, pc_backups=[pc_backup(read=False)]
+    )
+    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES, pcs=DESKTOP)
 
 
 @pytest.mark.parametrize("nas_found", [rich_nas(), unread_nas()], ids=["every-new-line", "reads-refused"])
@@ -2703,10 +2866,10 @@ def test_just_status_shows_the_nas_as_just_status_nas_does(nas_found, every):
     assert all(line in whole["attention"] for line in alone.get("attention", [])[1:])
     assert all(line in whole.get("errors", []) for line in alone.get("errors", []))
     if nas_found["unexpected_services"]:
-        assert {a["subject"] for a in items} == {"nas", "nfs", "persistent", "nvme3n1"}
-        assert alone_model["counts"]["nas"] == {"problem": 3, "todo": 3}
+        assert {a["subject"] for a in items} == {"nas", "nfs", "persistent", "nvme3n1", "wb-desktop"}
+        assert alone_model["counts"]["nas"] == {"problem": 3, "todo": 4}
     else:
-        assert len(alone["errors"]) == 3
+        assert len(alone["errors"]) == 4
 
 
 # ------------------------------------------------------------------------------------------------ backups ---

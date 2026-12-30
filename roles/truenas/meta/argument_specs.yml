@@ -241,6 +241,13 @@ argument_specs:
         type: dict
         default: {}
         description: Service name to {enabled, state}; state is started or stopped.
+      truenas_status_veeam_shares: &truenas_status_veeam_shares
+        type: list
+        elements: str
+        default: []
+        description:
+          - The status entry point's alone, which the main one ignores. The SMB shares Veeam Agent backs up to, by name,
+            whose newest backup file the read reports (truenas_info's veeam_shares); empty reads none.
   status:
     short_description: Read the NAS's state and health for just status, in one login, changing nothing
     description:
@@ -257,3 +264,4 @@ argument_specs:
       truenas_api_cert_sha256: *truenas_api_cert_sha256
       truenas_api_timeout: *truenas_api_timeout
       truenas_api_login_wait: *truenas_api_login_wait
+      truenas_status_veeam_shares: *truenas_status_veeam_shares

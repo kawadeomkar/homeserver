@@ -51,7 +51,8 @@ Two entry points:
     state and errors, TrueNAS's alerts, each snapshot task's last run, the NFS and SMB services and their shares, who
     has the NFS shares mounted (named by `status_nas_known_clients`), the services that run though `status_nas_services`
     keeps them stopped, the NAS's clock against this machine's, each Time Machine backup against the Macs of
-    `status_nas_macs`, and whether the NAS runs `status_nas_release`. The `status` option adds `pool.scrub.query`,
+    `status_nas_macs`, each PC's Veeam Agent backup against the PCs of `status_nas_pcs`, and whether the NAS runs
+    `status_nas_release`. The `status` option adds `pool.scrub.query`,
     `alert.list` and `pool.snapshottask.query` to `truenas_info`'s reads, and one `pool.snapshot.query` for every
     enabled Time Machine share whose dataset exists, none without one: `[["dataset", "in", [<their datasets>]]]` with
     `{"select": ["name"]}`, which TrueNAS answers on its fast path (`plugins/zfs_/snapshot.py` at TS-25.10.7), listing
@@ -284,9 +285,9 @@ Celsius (a half rounded up), yellow within 10 °C of its critical one and red at
 brackets `gone` and a state other than ONLINE (red) and its errors (yellow), as `nvme3n1 33 (3 checksum)`; `Snapshots`;
 `NFS`, with who has its shares mounted, `mounted by the Proxmox host · homeserver-worker-1`, an address that is more
 than one client with how many, `the Proxmox host (2 clients)`, each client a phrase of its own, so that many wrap the
-line between them, an address no machine has in red, or `mounted by nothing`; `SMB` and `Macs`; `Services`, only when
-one runs that is to be stopped, SMB by that name, where TrueNAS's id is `cifs`; `Alerts`. A disk that is gone (no disk
-at its path and its state not ONLINE) goes by the name TrueNAS last knew at its place, as `nvme2n1 (gone, unavail)`,
+line between them, an address no machine has in red, or `mounted by nothing`; `SMB`, `Macs` and `PCs`; `Services`,
+only when one runs that is to be stopped, SMB by that name, where TrueNAS's id is `cifs`; `Alerts`. A disk that is
+gone (no disk at its path and its state not ONLINE) goes by the name TrueNAS last knew at its place, as `nvme2n1 (gone, unavail)`,
 with no reading: the kernel may since have given that name to another disk, its replacement even, which keeps its own
 line and reading. A disk at or above its critical temperature is red and nothing more: TrueNAS's own alert (Disk
 Temperature Is Too Hot, critical, its serial left out) is among the alerts already. A pool whose disks have errors reads
@@ -318,6 +319,24 @@ use against its quota, in yellow from 80% and red from 90% as a pool's bar is, a
 first months after a Mac's backup fills up are watched for. A retired Mac's share reads `retired` (`retired, share
 enabled` while it is), a Mac's share the NAS does not have `no share yet`, one without its dataset `dataset missing`, a
 disabled one `share disabled` in place of its age, and a share no Mac names `not configured`, its name in cyan.
+
+**A PC's Veeam Agent backup** is judged by the PCs of `status_nas_pcs` by the Macs' rules, in its own words: a disabled
+share or a missing dataset a problem, 90% of its quota a problem and 80% a thing to do (`windows_backup_quota`), no
+backup file yet and a newest one ten days old or more things to do (`windows_backup`), a PC the NAS has no share for yet
+and a retired PC's share still enabled things to do (`nas`). Nothing on a plain share marks a finished backup, so its
+time is when its newest backup file was **written**: the newest modification time of a full backup (`.vbk`) or an
+increment (`.vib`) in the share or in a folder directly under it, where Veeam Agent keeps each job's files. It proves a
+run wrote a file, never that the run succeeded, which Veeam Agent's own log says on the PC (event 190), and the report
+words it so: `its newest Veeam backup file was written 11 d ago`, and `backup written 5 h ago` on the `PCs` line. The
+chain's metadata (`.vbm`), which every session updates, a failed one too, is never read, nor any other file, such as a
+disk image copied to the share by hand. The read is `truenas_info`'s, handed the PCs' shares by name
+(`truenas_status_veeam_shares`), since TrueNAS cannot tell a PC's plain share from any other: it lists the share and
+each folder in it (`filesystem.listdir`, names and types alone) and reads each backup file's time (`filesystem.stat`),
+last, each call within 10 seconds, about one call per folder and file, some 50 ms each on the home NAS. A call that
+fails ends that share's read: the reads that failed say why (`the PCs' newest backups: …`), the PC's line says `age not
+read`, never `no backup yet`, and its backup is neither late nor missing, while its quota is still judged from its
+dataset. A disabled share or a missing dataset is never read, and a share named that the NAS does not have is a PC
+without a share yet.
 
 **A NAS that answered at its bootstrap address** has lost its static one: `status_nas_static_address`, the first
 address the NAS is tried at, did not answer and the next did, in this repository the bootstrap lease
@@ -363,6 +382,7 @@ its mount in `status_cluster_volumes`.
 | `status_nas_static_address` | `""` | The address the NAS is to answer at, its static one, the first it is tried at; one that answered at another, its bootstrap lease, has lost it, a thing to do; empty compares none |
 | `status_nas_release` | `""` | The TrueNAS release (major.minor) the NAS's configuration is written for; empty compares none |
 | `status_nas_macs` | `[]` | The Macs that back up to the NAS with Time Machine, each `{share, retired}`, which each Time Machine share is judged by; empty judges none |
+| `status_nas_pcs` | `[]` | The Windows PCs that back up to the NAS with Veeam Agent, each `{share, retired}`, which each of their shares is judged by; empty judges none |
 | `status_nas_services` | `{}` | The NAS's services as its configuration keeps them, `{name: {enabled, state}}` as roles/truenas takes them; one running that is to be stopped is a problem; empty judges none |
 | `status_nas_known_clients` | `{}` | The machines of this setup, `{address: name}`, which name who has the NFS shares mounted; any other address is a problem; empty judges none |
 | `status_proxmox_run_dir` | `""` | Where Proxmox keeps a `<vmid>.pid` for each VM running on the node, which says whose day's history to read; empty reads `/cluster/resources` first instead |
@@ -385,13 +405,14 @@ its mount in `status_cluster_volumes`.
 | `status_probe_apps` | `true` | Whether each host's play asks the addresses of the apps it found from this machine |
 | `status_probe_timeout` | `5` | Seconds each lookup and request may take |
 | `status_admin` | `[]` | report: the admin pages it lists, each `{name, url}`; `tailscale_node: true` marks the page the Proxmox host serves itself |
-| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`) |
+| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`) |
 
 ## In this repository
 
 This repository's `status.yml` reads the Proxmox host (and its Tailscale), the cluster and the NAS at once (`strategy:
 free`), then reports, with `group_vars/all/status.yml` (the VMs this repo makes, the same the nightly backup covers; the
-Macs `local.yml`'s `timemachine_backups` backs up to the NAS, as `status_nas_macs`; the Proxmox host and the cluster's
+Macs `local.yml`'s `timemachine_backups` backs up to the NAS, as `status_nas_macs`, and the PCs of its
+`windows_backups`, as `status_nas_pcs`; the Proxmox host and the cluster's
 nodes by the addresses `local.yml` gives them, `proxmox_address` and `kubernetes_node_addresses`, as
 `status_nas_known_clients`; the admin pages; the commands), `group_vars/proxmox/status.yml` (the API on the host's
 loopback with the project's token, from `group_vars/proxmox/connection.yml`, the node's certificate files, and the paths
@@ -404,13 +425,14 @@ read at once) and `group_vars/nas/status.yml` (what roles/truenas's `status` ent
 `truenas_api_hosts`, the static address, as `status_nas_static_address`,
 `truenas_supported_version`, the release that role is written for, in scope through `status.yml`'s import of it, and
 `truenas_services` with the SMB service, `cifs`, from `truenas_smb_service`, which the SMB stage keeps and the services
-stage refuses, as `status_nas_services`). `status_source` is `proxmox` on the Proxmox host, `cluster` on
+stage refuses, as `status_nas_services`, and the PCs' shares, as `truenas_status_veeam_shares`, which the read is
+handed). `status_source` is `proxmox` on the Proxmox host, `cluster` on
 `homeserver-k8s` and `nas` on `truenas`, the last two empty without a cluster or a NAS. `status_vms` is the same list of
 VMIDs as `vm_backup_vmids` (the cluster's nodes, Home Assistant's, and `local.yml`'s `vm_backup_extra_vmids`), which
 `test_status_reports_on_the_vms_the_backup_covers` (`tests/policy/test_roles.py`) checks in each setup. Each of
 `status_nas_macs` is a Mac by the share `tm-<name>` that `group_vars/nas/timemachine.yml` hands the NAS for it, retired
-as `local.yml` says, which `test_status_reads_the_nas_as_its_play_reaches_it` checks against the shares the NAS is
-handed.
+as `local.yml` says, and each of `status_nas_pcs` a PC by its share `wb-<name>` (`group_vars/nas/windowsbackup.yml`),
+which `test_status_reads_the_nas_as_its_play_reaches_it` checks against the shares the NAS is handed.
 
 Its plays: the first, on localhost, says what the report is of in `status_settings` (the setup, the sections, when it
 was read, the admin pages, the commands, the reading play's hosts by the report's label for each), tagged `always`,
@@ -483,7 +505,12 @@ Without the filter, the sections are shown at the end, and the callback says so 
   and missing dataset problems, a Mac without a share a thing to do, and a share no Mac names listed and never judged,
   nearly full and never backed up (`test_each_share_is_judged_by_the_macs_configured`); each threshold at its edge,
   exactly 80% and 90% of the quota and exactly ten days a thing to do or a problem, 79.9%, nine days and 23 hours and no
-  quota at all nothing; and the `Macs` line's colours, plain, yellow and red as a pool's bar. The NAS's details: the
+  quota at all nothing; and the `Macs` line's colours, plain, yellow and red as a pool's bar. The PCs' tests hold the
+  same rules in the PCs' words (`test_what_a_pcs_backup_needs`,
+  `test_a_retired_pc_is_never_late_or_full_whatever_its_share`), a PC whose files were not read among the reads that
+  failed, `age not read` on its line and never late or without a backup, its quota still judged
+  (`test_a_pcs_files_not_read_leave_its_age_unknown_never_missing`), and the `Macs` line before the `PCs` line. The
+  NAS's details: the
   `Network` and `Disks` lines exactly, each disk by pool, the boot pool's and one in no pool, with no serial or model in
   the JSON; a reading exactly 10 °C below its critical temperature (and 70.5 against 81, shown as 71) a thing to do in
   yellow, 11 below nothing, at or above it red and nothing more, and none without a critical temperature or with one of
@@ -506,7 +533,13 @@ Without the filter, the sections are shown at the end, and the callback says so 
   (`test_no_snapshot_is_read_without_an_enabled_time_machine_share_on_a_dataset`); each backup's time from its own
   dataset's snapshots, though another Mac's is newer, a disabled share's never read, a time in 2100 or in the year 10000
   ignored, and a share whose path names no dataset said so, without sizes
-  (`test_each_time_machine_backup_is_its_own_datasets_newest`); each pool's disks, a gone one by the disk TrueNAS knew
+  (`test_each_time_machine_backup_is_its_own_datasets_newest`); each PC's newest backup file, the share and each folder
+  directly in it listed by name and type, never a dot folder or one deeper, each `.vbk` and `.vib` read whatever the
+  case of its extension, never the `.vbm`, a disk image, its checksum, a dot file or a link, a time in 2100 ignored, a
+  disabled share, a missing dataset and a name the NAS has no share of not read
+  (`test_each_pcs_newest_backup_file_is_read`, `test_no_file_is_read_without_an_enabled_pc_share_on_a_dataset`), and a
+  listing or a time refused, timed out or null ending that share's read with why, the rest of the NAS whole
+  (`test_a_pcs_files_that_cannot_be_read_leave_the_rest_whole`); each pool's disks, a gone one by the disk TrueNAS knew
   there or its guid, a cache disk too; every disk's temperature, `disk.temperatures` asked `[]` and `true`; the NFS
   clients' addresses once each, without their ports, with how many live clients each is, two NFSv4 clients behind one
   address, and none that is courtesy, expirable or unconfirmed, `nfs.get_nfs4_clients` asked for `info.address` and
@@ -536,7 +569,8 @@ Without the filter, the sections are shown at the end, and the callback says so 
   short list of modules, delegated to localhost alone, and the report entry point's two writes, its own action, to
   `status_report_file` and `status_upgrades_kept_file` alone; `test_status_reads_the_nas_as_its_play_reaches_it`, that
   `status_nas_static_address` is the first address the NAS play tries, the static one, that `status_nas_macs` names the
-  shares the NAS is handed for `local.yml`'s Macs, retired as it says, that
+  shares the NAS is handed for `local.yml`'s Macs, retired as it says, and `status_nas_pcs` and
+  `truenas_status_veeam_shares` those it is handed for its PCs, that
   `status_nas_services` is `truenas_services` with SMB's state as the SMB stage keeps it, without a Mac and with one,
   and that `status_nas_known_clients` names the Proxmox host and each node by `local.yml`'s addresses.
 - `tests/integration/test_status.py` runs the real `status.yml`, callback and `just status` in a scratch tree against
@@ -551,7 +585,10 @@ Without the filter, the sections are shown at the end, and the callback says so 
   nothing but reads and no secret in the
   report, the Macs' Time Machine backups judged by `timemachine_backups` (`sharing.smb.query` once, one
   `pool.snapshot.query` whose parameters the fake's call log shows, none without a Time Machine share, a retired Mac's
-  share listed, and laptop's backup late while desk's is an hour old: each Mac's time from its own dataset), the NAS
+  share listed, and laptop's backup late while desk's is an hour old: each Mac's time from its own dataset), the PCs'
+  beside them (`test_the_pcs_backups_are_read_from_the_nas`: the share and its job's folder listed, the backup files'
+  times read and never the metadata's or a disk image's, a retired PC's share not read, the `PCs` line after the `Macs`
+  line, then a late one), no file read without a PC, the NAS
   section's details (`test_the_nas_sections_details`: the `Network`, `Disks`, `NFS` and `Services` lines exactly and in
   order after the header, matched whether or not it gives the address the NAS answered at, a hot disk, one with checksum
   errors and its pool's problem naming them, ssh running, two NFSv4 clients behind the Proxmox host's address, an NFS

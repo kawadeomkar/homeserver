@@ -1,0 +1,95 @@
+---
+# Windows PCs' backups on the NAS, with Veeam Agent for Microsoft Windows (scripts/runbooks/windowsbackup.md), from
+# local.yml's windows_backups (group_vars/all/windowsbackup.yml): for each PC a dataset, a daily and a weekly snapshot
+# task, an SMB-only login, its directory's owner and a plain SMB share, all wb-<name> or <name>. Everything here is empty
+# without a PC. group_vars/nas/truenas.yml takes the datasets and the snapshot tasks in, and group_vars/nas/smb.yml the
+# logins, passwords, owners and shares, with the SMB settings and the service they share with the Macs'. Veeam's job
+# is made on the PC by hand, since its free edition imports none.
+
+# The PCs' datasets sit under one of their own on the redundant pool, made with the SMB preset (case-insensitive, NFSv4
+# ACLs), as the Macs' are. Compression, atime and the 128K record size are inherited from the pool's root: 128K is what
+# TrueNAS asks of a Veeam dataset too. sync stays STANDARD, as there is no UPS. One limit, the quota, snapshots
+# included: Veeam writes plain files here, so a full dataset is a failed run that Veeam reports, not writes failing
+# inside a disk image as with Time Machine, and no refquota is needed.
+windowsbackup_dataset_root: "{{ nas_pools.persistent }}/windowsbackup"
+truenas_datasets_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- if windowsbackup_present -%}
+  {%-   set total = windowsbackup_pcs | map(attribute='quota_gib') | map('int') | sum -%}
+  {%-   set _ = out.append({'name': windowsbackup_dataset_root, 'share_type': 'SMB',
+                            'properties': {'quota': total * 1073741824}}) -%}
+  {%-   for pc in windowsbackup_pcs -%}
+  {%-     set _ = out.append({'name': windowsbackup_dataset_root ~ '/' ~ pc.name, 'share_type': 'SMB',
+                            'properties': {'quota': (pc.quota_gib | int) * 1073741824, 'sync': 'STANDARD'}}) -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {{ out }}
+
+# Each PC's dataset is snapshotted daily, kept 14 days, and weekly, kept four weeks: the PC holds its login's password,
+# so malware with administrator rights there can delete the backup files, but never a snapshot, which is the point of
+# keeping them on ZFS. Each day Veeam folds its oldest increment into the full backup and deletes it, so the snapshots
+# keep about twice a day's change for as long as they live: four weeks fit a 1 TiB quota at some 10 GiB a day, eight
+# would not. Both at 06:00, once a PC's nightly backup is done, since a snapshot taken while Veeam merges holds a
+# half-written full backup. Both allow empty snapshots, since TrueNAS destroys a batch of snapshots that are all empty
+# unless a task in it allows them. Disabled for a retired PC, so its snapshots are neither taken nor expired.
+truenas_snapshot_tasks_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- for pc in windowsbackup_pcs -%}
+  {%-   set common = {'dataset': windowsbackup_dataset_root ~ '/' ~ pc.name, 'allow_empty': true, 'recursive': false,
+                      'enabled': not (pc.retired | default(false))} -%}
+  {%-   set _ = out.append(common | combine({'naming_schema': 'daily-%Y-%m-%d_%H-%M', 'lifetime_value': 14,
+                                             'lifetime_unit': 'DAY',
+                                             'schedule': {'minute': '00', 'hour': '06', 'dom': '*', 'month': '*',
+                                                          'dow': '*'}})) -%}
+  {%-   set _ = out.append(common | combine({'naming_schema': 'weekly-%Y-%m-%d_%H-%M', 'lifetime_value': 4,
+                                             'lifetime_unit': 'WEEK',
+                                             'schedule': {'minute': '00', 'hour': '06', 'dom': '*', 'month': '*',
+                                                          'dow': '7'}})) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# A login per PC, for SMB alone: no shell, no home. Its uid is pinned, so a reinstalled NAS that imports the pool gives
+# the files back to the same number. A retired PC's login is closed: out of SMB, locked, its password disabled.
+truenas_users_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- for pc in windowsbackup_pcs -%}
+  {%-   set retired = pc.retired | default(false) -%}
+  {%-   set _ = out.append({'username': 'wb-' ~ pc.name, 'uid': pc.uid | int, 'full_name': 'Windows backups, ' ~ pc.name,
+                            'smb': not retired, 'shell': '/usr/sbin/nologin', 'locked': retired,
+                            'password_disabled': retired}) -%}
+  {%- endfor -%}
+  {{ out }}
+# Set when a login is made, and after that only when reset (scripts/runbooks/windowsbackup.md, rotating the password).
+truenas_user_passwords_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- for pc in windowsbackup_active -%}
+  {%-   set _ = out.append({'key': 'wb-' ~ pc.name,
+                            'value': vault_windowsbackup_passwords[pc.name] | default('', true)}) -%}
+  {%- endfor -%}
+  {{ out | items2dict }}
+
+# One owner and 0700 on each PC's directory, the SMB preset's template ACL stripped: in it, every SMB login could
+# modify any PC's backup, and any Mac's.
+truenas_permissions_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- for pc in windowsbackup_pcs -%}
+  {%-   set _ = out.append({'path': vm_storage_mount_root ~ '/' ~ windowsbackup_dataset_root ~ '/' ~ pc.name,
+                            'user': 'wb-' ~ pc.name, 'group': 'wb-' ~ pc.name, 'mode': '700'}) -%}
+  {%- endfor -%}
+  {{ out }}
+
+# A plain share per PC (DEFAULT_SHARE: TrueNAS's Veeam preset needs an enterprise licence), which Veeam's job names by
+# its path. It refuses the Proxmox host's address, which every tailnet client reaches the LAN as, as the Macs' shares
+# do; hostsallow is pinned empty, since an allow list set by hand would override the deny list. Windows' Previous
+# Versions tab is not promised: it was reported empty on this TrueNAS release. A retired PC's share is disabled.
+truenas_smb_shares_windowsbackup: >-
+  {%- set out = [] -%}
+  {%- for pc in windowsbackup_pcs -%}
+  {%-   set _ = out.append({'name': 'wb-' ~ pc.name,
+                            'path': vm_storage_mount_root ~ '/' ~ windowsbackup_dataset_root ~ '/' ~ pc.name,
+                            'purpose': 'DEFAULT_SHARE', 'comment': 'Windows backups, ' ~ pc.name,
+                            'enabled': not (pc.retired | default(false)),
+                            'options': {'aapl_name_mangling': false, 'hostsallow': [],
+                                        'hostsdeny': [proxmox_address]}}) -%}
+  {%- endfor -%}
+  {{ out }}

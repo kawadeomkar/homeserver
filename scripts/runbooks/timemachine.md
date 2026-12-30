@@ -181,20 +181,26 @@ one shows, report it to Apple, set Time Machine to back up daily, and lean on a 
    unused), its share and weekly task are disabled, and its dataset and snapshots stay as they are. With no Mac left
    backing up, the SMB stage stops SMB, and no login check stands in the way of that. Its password can then leave the
    vault, and must when the Mac was lost or stolen: un-retiring it turns its password back on and sends the vault's.
-2. The entry can stay, or go: once retired, its login is no SMB login, so deleting it is refused by nothing.
+2. **Keep the entry, retired, for as long as its dataset is on the NAS.** The run counts the Macs `local.yml` lists,
+   and nothing else: their parent dataset's quota is the sum of theirs, and the check of the section refuses a uid two
+   Macs share. With the entry gone and its backup kept, the parent's quota falls below what the datasets under it
+   hold, which TrueNAS refuses, or leaves the other Macs less room than their quotas say; and `just init` may offer a
+   new Mac the uid the old login still holds, which the NAS refuses halfway through a run.
 3. **Deleting the backup itself** is by hand, as `teardown.md` does for the cluster's datasets. What the role never
    does, deleting, rolling back and a snapshot's check clone with its temporary share, is the owner's alone, made in
-   TrueNAS's web UI only where a runbook says how; never an agent's. Once you no longer want it, remove in TrueNAS's web
-   UI the share (Shares, SMB), the snapshot task (Data Protection), the login (Credentials, Users) and the dataset with
-   its snapshots (Datasets), in that order. Remove the entry from `local.yml` first, or the next run makes them again.
+   TrueNAS's web UI only where a runbook says how; never an agent's. Once you no longer want it, remove the entry from
+   `local.yml` first, or the next run makes them again; then, before the next `just deploy truenas`, remove in
+   TrueNAS's web UI the share (Shares, SMB), the snapshot task (Data Protection), the login (Credentials, Users) and the
+   dataset with its snapshots (Datasets), in that order.
 
 ## When the deploy refuses an SMB login
 
-While a Mac backs up, `just deploy truenas` refuses to start or keep SMB while a local login it does not know has SMB
-on, since that login could log in over the network; the message names it and says whether SMB runs already.
+While a Mac or a Windows PC backs up (`windowsbackup.md`), `just deploy truenas` refuses to start or keep SMB while a
+local login it does not know has SMB on, since that login could log in over the network; the message names it and says
+whether SMB runs already.
 
-- **A `tm-<name>` login**: a Mac whose entry left `local.yml` while it still backed up. Put the entry back with
-  `retired: true`, which closes its login.
+- **A `tm-<name>` or `wb-<name>` login**: a Mac or a PC whose entry left `local.yml` (`timemachine_backups` or
+  `windows_backups`) while it still backed up. Put the entry back with `retired: true`, which closes its login.
 - **Any other**, such as a user made in TrueNAS's web UI, which makes every new user an SMB login unless told: name it
   in `local.yml`'s `truenas_smb_closed_users: [<name>]` and deploy. It is taken out of SMB and otherwise left alone.
-- **To stop SMB meanwhile**, retire every Mac: a run that stops SMB is never refused.
+- **To stop SMB meanwhile**, retire every Mac and every PC: a run that stops SMB is never refused.

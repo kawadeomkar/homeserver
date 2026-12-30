@@ -388,16 +388,19 @@ class Init:
     def needed(self, s: cfg.Setting) -> str:
         if s.required_without_nas and not self.on("nas"):
             return "required"
-        if s.kind == "mac_passwords" and not self.active_macs():
-            return "optional"  # every Mac retired: its login is closed and wants no password
+        if s.kind in cfg.PASSWORDS and not self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
+            return "optional"  # every Mac or PC retired: its login is closed and wants no password
         return s.need
 
-    def active_macs(self) -> list[str]:
-        """The names of the Macs timemachine_backups lists that are not retired."""
-        macs = self.values.get("timemachine_backups")
-        if not isinstance(macs, list):
+    def active(self, key: str) -> list[str]:
+        """The names of the machines a list of them (timemachine_backups, windows_backups) holds that are not
+        retired."""
+        machines = self.values.get(key)
+        if not isinstance(machines, list):
             return []
-        return [str(m["name"]) for m in macs if isinstance(m, dict) and m.get("name") and m.get("retired") is not True]
+        return [
+            str(m["name"]) for m in machines if isinstance(m, dict) and m.get("name") and m.get("retired") is not True
+        ]
 
     def applies(self, s: cfg.Setting) -> bool:
         """Whether the setting means anything in this setup: with or without a NAS as it needs, its lead set."""
@@ -524,8 +527,8 @@ class Init:
             if not self.vault.is_open:
                 self.console.say(f"  Skipped: the vault {self.vault_problem()}.")
                 return
-            if s.kind == "mac_passwords":
-                self.ask_mac_passwords(s)
+            if s.kind in cfg.PASSWORDS:
+                self.ask_passwords(s)
                 return
             self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t), secret=True))
         elif s.kind == "bool":
@@ -540,8 +543,8 @@ class Init:
             self.ask_parts(s, ("cores", "memory_mib", "disk_gib"), cfg.DEFAULTS["haos_size"])
         elif s.kind == "pool_disks":
             self.ask_pool_disks(s)
-        elif s.kind == "macs":
-            self.ask_macs(s)
+        elif s.kind in cfg.MACHINES:
+            self.ask_machines(s)
         elif not (s.key in PINNED and self.offer_certificate(s)):
             now = self.current(s)
             if s.key == "flux_sync_url" and not has_value(now):
@@ -644,28 +647,33 @@ class Init:
                 out[pool] = answer
         self.apply(s, out or CLEAR)
 
-    def ask_macs(self, s: cfg.Setting) -> None:
-        """timemachine_backups: the Macs' names, then each one's quota and uid, offered for a new one. Whatever else an
-        entry holds (retired, set by hand) is kept, and a Mac whose name is left out goes."""
+    def ask_machines(self, s: cfg.Setting) -> None:
+        """timemachine_backups or windows_backups: the Macs' or the PCs' names, then each one's quota and uid, offered
+        for a new one, never a uid the other list gives, which the playbooks refuse. Whatever else an entry holds
+        (retired, set by hand) is kept, and a machine whose name is left out goes."""
+        kind = cfg.MACHINES[s.kind]
         now = self.current(s)
-        macs = [m for m in now if isinstance(m, dict) and m.get("name")] if isinstance(now, list) else []
-        by_name = {str(m["name"]): m for m in macs}
+        machines = [m for m in now if isinstance(m, dict) and m.get("name")] if isinstance(now, list) else []
+        by_name = {str(m["name"]): m for m in machines}
         names = self.ask_value(
-            s, list(by_name) or None, None, cfg.PARSERS["mac_names"], part="names", label="the Macs' names"
+            s, list(by_name) or None, None, cfg.PARSERS["machine_names"], part="names", label=kind.names
         )
         if names is CLEAR:
             self.apply(s, CLEAR)
             return
         if names is KEEP:
             names = list(by_name)
-        taken = {m.get("uid") for m in macs}
+        taken = {m.get("uid") for m in machines}
+        for other in (o.key for o in cfg.MACHINES.values() if o.key != kind.key):
+            listed = self.values.get(other)
+            taken |= {m.get("uid") for m in listed if isinstance(m, dict)} if isinstance(listed, list) else set()
         out = []
         for name in names:
-            mac = dict(by_name.get(name, {"name": name}))
-            quota, uid = mac.get("quota_gib"), mac.get("uid")
-            free = next(n for n in range(cfg.MAC_FIRST_UID, cfg.MAC_FIRST_UID + 1000) if n not in taken)
+            machine = dict(by_name.get(name, {"name": name}))
+            quota, uid = machine.get("quota_gib"), machine.get("uid")
+            free = next(n for n in range(kind.first_uid, kind.first_uid + 1000) if n not in taken)
             for part, value, suggestion, parse, label in (
-                ("quota_gib", quota, cfg.MAC_QUOTA_GIB, "quota_gib", f"{name}: the most its dataset may hold, in GiB"),
+                ("quota_gib", quota, kind.quota_gib, "quota_gib", f"{name}: the most its dataset may hold, in GiB"),
                 ("uid", uid, free, "uid", f"{name}: its login's uid"),
             ):
                 answer = self.ask_value(
@@ -677,19 +685,19 @@ class Init:
                     label=label,
                 )
                 if answer is CLEAR:
-                    mac.pop(part, None)
+                    machine.pop(part, None)
                 elif answer is not KEEP:
-                    mac[part] = answer
-            taken.add(mac.get("uid"))
-            out.append(mac)
+                    machine[part] = answer
+            taken.add(machine.get("uid"))
+            out.append(machine)
         self.apply(s, out or CLEAR)
 
-    def ask_mac_passwords(self, s: cfg.Setting) -> None:
-        """vault_timemachine_passwords: each Mac's SMB password, a retired one's not asked; no suggestion is shown,
-        since a password the screen showed is one the scrollback keeps."""
+    def ask_passwords(self, s: cfg.Setting) -> None:
+        """vault_timemachine_passwords or vault_windowsbackup_passwords: each Mac's or PC's SMB password, a retired
+        one's not asked; no suggestion is shown, since a password the screen showed is one the scrollback keeps."""
         now = self.current(s) if isinstance(self.current(s), dict) else {}
         out = dict(now)
-        for name in self.active_macs():
+        for name in self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
             answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name, secret=True)
             if answer is CLEAR:
                 out.pop(name, None)
@@ -1270,10 +1278,15 @@ class Init:
                 + " in Tailscale's admin console, before the first run (scripts/runbooks/tailscale.md, "
                 + ("sections 1 and 2)" if routes else "section 1)")
             )
-        if on["timemachine"] and self.active_macs():
+        if on["timemachine"] and self.active("timemachine_backups"):
             manual.append(
                 "After just deploy truenas, each Mac's own steps: add its disk in Time Machine's settings, with "
                 "encryption on (scripts/runbooks/timemachine.md)"
+            )
+        if on["windowsbackup"] and self.active("windows_backups"):
+            manual.append(
+                "After just deploy truenas, each PC's own steps: install Veeam Agent and make its backup job, with "
+                "encryption on (scripts/runbooks/windowsbackup.md)"
             )
         if on["cluster"]:
             macs = v.get("kubernetes_node_macs") if isinstance(v.get("kubernetes_node_macs"), dict) else {}

@@ -65,5 +65,5 @@
       nas: >-
         {{ status_nas_state
            | status_nas(status_nas_release, status_nas_macs, status_nas_services, status_nas_known_clients,
-                        static_address=status_nas_static_address) }}
+                        static_address=status_nas_static_address, pcs=status_nas_pcs) }}
   when: status_source == 'nas' and status_source | status_host_reads(status_types) | length > 0

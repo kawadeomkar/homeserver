@@ -131,3 +131,8 @@ truenas_alert_services: []
 # Service name -> {enabled: bool, state: started|stopped}. Applied last, after the shares exist. The SMB service (cifs)
 # is truenas_smb_service's, and the role refuses it here.
 truenas_services: {}
+
+# ---------------------------------------------------------------------- status ---
+# The status entry point's: the SMB shares Veeam Agent backs up to, by name, whose newest backup file it reads; empty
+# reads none.
+truenas_status_veeam_shares: []

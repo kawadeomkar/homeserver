@@ -80,6 +80,10 @@ status_nas_release: ""
 # thing to do, an active Mac's disabled share is a problem and a missing one a thing to do, and a share none names is
 # only listed. Empty judges none.
 status_nas_macs: []
+# The Windows PCs that back up to the NAS with Veeam Agent, each {share, retired}: the name of its share, and whether
+# the PC is retired. Each such share is judged by them as a Mac's is; a plain share none names is not a PC's, and is
+# never listed here. Empty judges none.
+status_nas_pcs: []
 # The NAS's services as its configuration keeps them, {name: {enabled, state}} as roles/truenas takes them: one that
 # runs while it is to be stopped is a problem. Empty judges none.
 status_nas_services: {}
@@ -122,8 +126,9 @@ status_admin: []
 # nas_network (interface changes never committed), nas_clock (the NAS's clock a minute or more from this machine's),
 # nas_disk_heat (a disk near its critical temperature), nas_disk_errors (a pool not healthy for its disks' errors),
 # nas_clients (an NFS share mounted from an address no machine of this setup has), time_machine (a Mac's backup late or
-# never completed, looked at on the Mac), time_machine_quota (a Mac's backup nearing its quota), backup (a backup job
-# applied again), backup_target (where backups could go, when there is no job), etcd_snapshot (taking one), tailscale
-# (the Proxmox host's Tailscale applied again), tailscale_login (its first login), split_dns (the tailnet's split DNS
-# for the apps' domain). One left out is suggested by text alone.
+# never completed, looked at on the Mac), time_machine_quota (a Mac's backup nearing its quota), windows_backup and
+# windows_backup_quota (the same of a PC's), backup (a backup job applied again), backup_target (where backups could go,
+# when there is no job), etcd_snapshot (taking one), tailscale (the Proxmox host's Tailscale applied again),
+# tailscale_login (its first login), split_dns (the tailnet's split DNS for the apps' domain). One left out is suggested
+# by text alone.
 status_commands: {}

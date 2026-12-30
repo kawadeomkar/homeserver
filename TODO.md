@@ -20,8 +20,9 @@ audit of the tree before the cluster was built.
 - [ ] A servers VLAN for the NAS, the Proxmox host and the nodes, which the IoT and Wi-Fi devices cannot reach: NFS
       with sec=sys trusts addresses, and the nightly VM backups on the NAS hold the cluster's keys and etcd
       (CLAUDE.md, Landmines). Then narrow `kubernetes_ingress_allowed_range` to the clients' VLAN, and let the clients'
-      VLAN reach the NAS on tcp/445 for Time Machine: Bonjour stops at the VLAN's edge, so a Mac then adds its disk by
-      address (`smb://tm-<name>@<nas>/tm-<name>`), or the router repeats mDNS
+      VLAN reach the NAS on tcp/445 for Time Machine and the PCs' backups: Bonjour stops at the VLAN's edge, so a Mac
+      then adds its disk by address (`smb://tm-<name>@<nas>/tm-<name>`), or the router repeats mDNS; a PC's Veeam job
+      names the share by address or name already
 
 ## CI
 
@@ -59,8 +60,16 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
          Ethernet, then one automatic backup.
       4. Over the first months, the snapshots' share of each Mac's quota (`just status nas`).
 - [ ] A local disk of 1 TB or more for each Mac, as Time Machine's second destination beside the NAS
-- [ ] When the router takes over Tailscale (`docs/WIREGUARD-PLAN.md`), each Time Machine share's
-      `hostsdeny: [proxmox_address]` (`group_vars/nas/timemachine.yml`) no longer names the address tailnet clients
+- [ ] Back the Windows PCs up to the NAS with Veeam Agent (`scripts/runbooks/windowsbackup.md`). In order:
+      1. Each PC in `local.yml`'s `windows_backups` and its SMB password in the vault, then `just check truenas`, and
+         `just deploy truenas` twice; the second changes nothing.
+      2. The PC's own steps in the runbook: Veeam Agent installed, its job with encryption on and done before 06:00,
+         the first backup on Ethernet, and the recovery media booted once.
+      3. After the first month, the snapshots' share of each PC's quota (`just status nas`), and the snapshots kept
+         longer or shorter to fit.
+- [ ] When the router takes over Tailscale (`docs/WIREGUARD-PLAN.md`), each Time Machine and Windows backup share's
+      `hostsdeny: [proxmox_address]` (`group_vars/nas/timemachine.yml`, `group_vars/nas/windowsbackup.yml`) no longer
+      names the address tailnet clients
       come from: replace it with an allow list of the LAN except the router's masquerading address
       (`hostsallow: ['<LAN> EXCEPT <address>']`, from `local.yml`'s variables), and check what routed WireGuard
       clients arrive as

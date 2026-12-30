@@ -185,8 +185,9 @@ Secrets go in the vault, `group_vars/all/local.vault.yml`, an Ansible Vault file
 status` reads the host with: `scripts/runbooks/proxmox-token.md`), `vault_truenas_api_key` with a NAS,
 `vault_truenas_mail_password` with alert mail, `vault_opnsense_api_key`, `vault_opnsense_api_secret`,
 `vault_opnsense_backup_password` and `vault_opnsense_root_password` with the router, `vault_tailscale_auth_key` with
-remote access, `vault_haos_owner_password` with Home Assistant and `vault_timemachine_passwords`, each Mac's SMB
-password under its name, with Time Machine (`local.vault.yml.example` lists them, each explained). Both files are
+remote access, `vault_haos_owner_password` with Home Assistant, `vault_timemachine_passwords`, each Mac's SMB
+password under its name, with Time Machine, and `vault_windowsbackup_passwords`, each Windows PC's, with its backups
+(`local.vault.yml.example` lists them, each explained). Both files are
 gitignored, like `local.yml`: nothing reads them
 from the repository, and this public repository would publish even the vault's ciphertext, for anyone to guess its
 password at leisure. Every run decrypts the vault, so both must exist even when they hold nothing a setup uses:
@@ -457,6 +458,11 @@ With a NAS, the Macs listed in `local.yml`'s `timemachine_backups` back up to it
 LAN: a dataset, a share and an SMB-only login per Mac, the backup encrypted by the Mac itself, and snapshots after every
 completed backup and weekly, so a damaged disk image can be rolled back. Each Mac's SMB password goes in the vault, and
 adding the disk on the Mac is by hand: `scripts/runbooks/timemachine.md`.
+
+The Windows PCs listed in `local.yml`'s `windows_backups` back up to it in the same way with Veeam Agent's free edition:
+a dataset, a plain share and an SMB-only login per PC, the backup encrypted by Veeam on the PC, and snapshots daily for
+two weeks and weekly for four, which malware on the PC cannot delete. Each PC's SMB password goes in the vault, and
+Veeam's backup job is made on the PC by hand, since the free edition imports none: `scripts/runbooks/windowsbackup.md`.
 
 ### Home Assistant
 
