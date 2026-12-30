@@ -592,8 +592,8 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
     action (none, write or refuse), why (a sentence, for a refusal), kind (for a refusal: unmarked, another or edited,
     whether the live policy has no marker, another setup's, or one whose hash it no longer has), changes (changes(live,
     what is written)), text (the HuJSON to write) and data (what it parses to, for the read-back). With restore, a
-    backup's HuJSON text, that text is written back whatever the live policy's marker says (README.md, "The
-    write")."""
+    backup's HuJSON text, that text is written back whatever the live policy's marker says, and ours says whether it
+    carries this setup's own marker, which decides what the next run does with it (README.md, "The write")."""
     if restore is not None:
         try:
             data = hujson(restore)
@@ -608,6 +608,9 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
         body = text(policy, marker(_ipv4(inputs["proxmox_address"]), data))
     live = _plain(live) if isinstance(live, dict) else {}
     result = {"action": "none", "why": "", "kind": "", "changes": changes(live, data), "text": body, "data": data}
+    if restore is not None:
+        found = read_marker(restore)
+        result["ours"] = found == (_ipv4(inputs["proxmox_address"]), digest(data))
     if data == live:
         return result
     result["action"] = "write"

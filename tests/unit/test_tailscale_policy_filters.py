@@ -494,6 +494,9 @@ def test_a_policy_saved_elsewhere_is_refused_unless_overwritten_or_restored(live
     backup = '// An old backup.\n{"grants": [],}\n'
     restore = tp.plan(live_text, live_data, inputs(), restore=backup)
     assert restore["action"] == "write" and restore["text"] == backup and restore["data"] == {"grants": []}
+    assert restore["ours"] is False, "no marker: the next run refuses what was restored"
+    ours = tp.plan(live_text, live_data, inputs(), restore=live()[0])
+    assert ours["action"] == "write" and ours["ours"] is True, "this setup's own write: the next run writes anew"
 
 
 def test_a_backup_that_does_not_parse_is_refused():

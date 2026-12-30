@@ -319,8 +319,20 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
     result = written(api, tmp_path, tailscale_policy_restore="latest")
     expect(result, HOST, True, "the restore")
     assert api.state()["policy"] == HAND_WRITTEN
-    assert "Wrote the backup " in result[2] and "The next run writes this setup's policy again" in result[2]
+    # The newest backup is the hand-written policy the takeover replaced, which carries no marker of this setup's.
+    assert (
+        "Wrote the backup " in result[2]
+        and "This setup did not write the backup, so the next run refuses it" in result[2]
+    )
     assert len(list((tmp_path / "policy" / "backups").glob("*.hujson"))) == 2, "the restore backed up what it replaced"
+    rc, _, out = written(api, tmp_path)
+    assert rc != 0 and "The tailnet's policy carries no marker of this project's" in out, "as the restore said"
+    # This setup's own policy, backed up by the restore, written back: the next run takes it as its own.
+    second = sorted((tmp_path / "policy" / "backups").glob("*.hujson"))[-1].name
+    result = written(api, tmp_path, tailscale_policy_restore=second)
+    expect(result, HOST, True, "the second restore")
+    assert "The next run writes this setup's policy again, unless local.yml changes to match the backup." in result[2]
+    expect(written(api, tmp_path), HOST, 0, "the run after it")
     rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson")
     assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
 

@@ -129,8 +129,10 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
 8. **The policy, read back**, and compared with what was written.
 
 **`-e tailscale_policy_restore=<file>`** (a backup's file name, or `latest`) writes a backup back, marker and all, through
-the same steps bar the refusal, the policy it replaces backed up first too. The next run then writes this setup's
-policy again, unless `local.yml` has changed to match the backup.
+the same steps bar the refusal, the policy it replaces backed up first too. What the next run does follows from the
+backup's marker, and the report says which: a policy this setup wrote is its own again, so the next run writes this
+setup's policy again, unless `local.yml` has changed to match the backup; any other (the hand-written policy the first
+write replaced, say) is refused as a policy saved elsewhere, until `-e tailscale_policy_overwrite=true`.
 
 **Check mode** runs steps 1 to 5 (the check saves nothing) with a read-only token and says what the write would
 change; nothing is backed up or written, and NEXT STEPS records the write to make (`just deploy tailnet`).

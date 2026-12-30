@@ -76,9 +76,11 @@
       {%-   set out = ["The tailnet's policy differs from " ~ source ~ ', and Tailscale accepts the new one: the write '
                        ~ 'would make the changes above.'] -%}
       {%- elif restored -%}
+      {%-   set next = ("The next run writes this setup's policy again, unless local.yml changes to match the backup."
+                        if plan.ours else 'This setup did not write the backup, so the next run refuses it, as any '
+                        ~ 'policy saved elsewhere, until just deploy tailnet -e tailscale_policy_overwrite=true.') -%}
       {%-   set out = ['Wrote the backup ' ~ restored ~ ' back to the tailnet; the policy it replaced is backed up as '
-                       ~ backup ~ ". The next run writes this setup's policy again, unless local.yml changes to "
-                       ~ 'match the backup.'] -%}
+                       ~ backup ~ '. ' ~ next] -%}
       {%- else -%}
       {%-   set out = ["Wrote the tailnet's policy; the one it replaced is backed up as " ~ backup ~ '.'] -%}
       {%- endif -%}
