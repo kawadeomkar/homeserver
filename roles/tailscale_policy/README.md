@@ -195,7 +195,7 @@ fails and keeps neither the policy, its logins nor the token.
 | `tailscale_policy_api_ca` | `""` | A CA file for the API's certificate (the tests' fake); empty, the system's |
 | `tailscale_policy_lock` | `false` | Turn on the console's lock once the policy is written |
 | `tailscale_policy_lock_link` | `""` | The page the lock's notice links to |
-| `tailscale_policy_write_command` | `""` | The command NEXT STEPS names for a write a dry run found |
+| `tailscale_policy_write_command` | `""` | The command NEXT STEPS names for a write a dry run found, with the dry run's switch; none when empty |
 
 Each input the role refuses gets a sentence naming the variable (`tasks/main.yml`'s first task, through
 `filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`). The routes are refused exactly as

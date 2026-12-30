@@ -407,6 +407,12 @@ def test_a_dry_run_records_the_command_it_stood_for(api, tmp_path):
     assert api.state()["policy"] == HAND_WRITTEN
 
 
+def test_a_dry_run_given_no_command_records_none(api, tmp_path):
+    """tailscale_policy_write_command empty names no command, the switch or not."""
+    result = written(api, tmp_path, check=True, tailscale_policy_overwrite=True, tailscale_policy_write_command="")
+    assert next_steps(result[2])["tailscale"]["policy"]["command"] == "", result[2][-3000:]
+
+
 def test_the_lock_is_left_alone_when_this_setup_has_no_link_to_give(api, tmp_path):
     """The lock is compared on what its PATCH sets: with no link to give (flux_sync_url over SSH), the link the lock
     carries stays, and a run neither PATCHes it nor reports a change."""
