@@ -66,7 +66,8 @@
       register: _tailscale_policy_status_settings
       when: _tailscale_policy_token_error | length == 0 and tailscale_policy_lock | bool
 
-    # The backups' names say when this setup last wrote the policy: each is the time of the write it came before.
+    # The backups' names say when this setup last wrote the policy: each is the time of the write it came before. A
+    # failed write's ends .pending, which the glob leaves out.
     - name: status | Work out what the policy says
       ansible.builtin.set_fact:
         tailscale_policy_status_state: >-

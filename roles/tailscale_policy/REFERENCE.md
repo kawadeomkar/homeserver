@@ -155,7 +155,7 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
     - **Type**: str
     - **Default**: 
   
-    - **Description**: For one run, given with -e, write a backup back, latest or one of the backups' file names.
+    - **Description**: For one run, given with -e, write a backup back, latest (the newest of a write that happened) or one of the backups' file names.
   
   
   
@@ -391,12 +391,12 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | [tailscale_policy_client_id](defaults/main.yml#L30)   | str |  |    
 | [tailscale_policy_client_secret](defaults/main.yml#L31)   | str |  |    
 | [tailscale_policy_overwrite](defaults/main.yml#L33)   | bool | `False` |    
-| [tailscale_policy_restore](defaults/main.yml#L35)   | str |  |    
-| [tailscale_policy_api](defaults/main.yml#L37)   | str | `https://api.tailscale.com/api/v2` |    
-| [tailscale_policy_api_ca](defaults/main.yml#L38)   | str |  |    
-| [tailscale_policy_lock](defaults/main.yml#L40)   | bool | `False` |    
-| [tailscale_policy_lock_link](defaults/main.yml#L41)   | str |  |    
-| [tailscale_policy_write_command](defaults/main.yml#L43)   | str |  |    
+| [tailscale_policy_restore](defaults/main.yml#L36)   | str |  |    
+| [tailscale_policy_api](defaults/main.yml#L38)   | str | `https://api.tailscale.com/api/v2` |    
+| [tailscale_policy_api_ca](defaults/main.yml#L39)   | str |  |    
+| [tailscale_policy_lock](defaults/main.yml#L41)   | bool | `False` |    
+| [tailscale_policy_lock_link](defaults/main.yml#L42)   | str |  |    
+| [tailscale_policy_write_command](defaults/main.yml#L44)   | str |  |    
 
 
 ### Vars

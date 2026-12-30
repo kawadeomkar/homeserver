@@ -3,8 +3,8 @@
 # a token; the live policy read, as HuJSON and as JSON; what to do worked out (filter_plugins/tailscale_policy.py's
 # tailscale_policy_plan): nothing when the tailnet holds the render already, a refusal when its policy was saved
 # elsewhere since the role last wrote it, else a write; the new policy checked by Tailscale; the old one backed up;
-# the write, on condition that the policy is still the one read; the policy read back. Then the console's lock, when
-# tailscale_policy_lock asks for it.
+# the write, on condition that the policy is still the one read; the policy read back, and only then the backup
+# counted as the write's. Then the console's lock, when tailscale_policy_lock asks for it.
 #
 # Every task that carries the secret, a token or a policy is no_log, since uri does not mask headers, and never fails
 # by itself: the task after it checks the answer and prints only what Tailscale said (tailscale_policy_api_error). A

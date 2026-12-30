@@ -71,7 +71,9 @@ argument_specs:
       tailscale_policy_restore:
         type: str
         default: ""
-        description: For one run, given with -e, write a backup back, latest or one of the backups' file names.
+        description: >-
+          For one run, given with -e, write a backup back, latest (the newest of a write that happened) or one of the
+          backups' file names.
       tailscale_policy_api: &tailscale_policy_api
         type: str
         default: https://api.tailscale.com/api/v2

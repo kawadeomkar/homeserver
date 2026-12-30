@@ -249,7 +249,8 @@ read a source not read. It comes under `policy` in `status_tailscale_state`, fro
 after its Tailscale, delegated to this machine: a `policy_file:read` token, which can neither write the policy nor turn
 the lock, the policy as HuJSON and the tailnet's settings, three calls under `no_log`, and the filter
 `tailscale_policy_status`, which keeps neither the policy, its logins nor the token. The time of the last write is the
-newest backup's name in `tailscale_policy_dir`, since the role backs the policy up before each write.
+newest backup's name in `tailscale_policy_dir`, since the role backs the policy up before each write, and names the
+backup so only once the write has read back: a failed write's ends `.pending`, and is left out.
 
 **A VM's backup** is ok, failed (a run since its newest backup failed it, with the reason its log gives, or the run's
 own error when it failed before any VM, as a storage that cannot be activated does), missed (its newest backup is
