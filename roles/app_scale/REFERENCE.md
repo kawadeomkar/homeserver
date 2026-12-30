@@ -23,6 +23,7 @@ Description: Scale a Flux-managed cluster's apps to zero and back
 - Down sets Flux's kustomize.toolkit.fluxcd.io/reconcile annotation to disabled on each app, which Flux then neither applies nor prunes, records its replicas and scales it to zero, in one patch; up restores the replicas and removes both annotations, and Flux takes the app back.
 - Apps carrying app_scale_late_label stop after the others and start before them.
 - Refuses a kubeconfig that names another API server, and a name that is no app or group.
+- Asks the API one question first, with a timeout; when it does not answer, refuses, or leaves the apps as they are with app_scale_skip_unanswered.
 - The defaults do nothing.
 
 
@@ -128,6 +129,38 @@ Description: Scale a Flux-managed cluster's apps to zero and back
   
   
 
+  - **app_scale_request_timeout**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 10
+  
+    - **Description**: How long, in seconds, kubectl waits for the cluster's API to answer the role's first question.
+  
+  
+  
+
+  - **app_scale_skip_unanswered**
+    - **Required**: false
+    - **Type**: bool
+    - **Default**: False
+    - **Description**: 
+   - When the cluster's API does not answer, false fails the run; true leaves the apps as they are and says so.
+   - For a run that stops the cluster another way, such as by shutting its VMs down.
+  
+  
+  
+  
+
+  - **app_scale_unanswered_note**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: What the refusal or the report adds when the cluster's API does not answer.
+  
+  
+  
+
 
 
 </details>
@@ -152,6 +185,9 @@ Description: Scale a Flux-managed cluster's apps to zero and back
 | [app_scale_late_label](defaults/main.yml#L17)   | str |  |    
 | [app_scale_annotation](defaults/main.yml#L19)   | str |  |    
 | [app_scale_timeout](defaults/main.yml#L21)   | str | `10m` |    
+| [app_scale_request_timeout](defaults/main.yml#L23)   | int | `10` |    
+| [app_scale_skip_unanswered](defaults/main.yml#L26)   | bool | `False` |    
+| [app_scale_unanswered_note](defaults/main.yml#L28)   | str |  |    
 
 
 
@@ -170,11 +206,14 @@ Description: Scale a Flux-managed cluster's apps to zero and back
 | Refuse to run without a kubeconfig | ansible.builtin.assert | False |  |
 | Read the server the kubeconfig names | ansible.builtin.set_fact | False |  |
 | Refuse another cluster's kubeconfig | ansible.builtin.assert | False |  |
-| Read the Flux Kustomizations and the Deployments | ansible.builtin.command | False |  |
-| Work out what to do | ansible.builtin.set_fact | False |  |
-| Refuse a name that is no app or group | ansible.builtin.assert | False |  |
+| Ask the cluster's API whether it answers | ansible.builtin.command | False |  |
+| Refuse a cluster whose API does not answer | ansible.builtin.assert | False |  |
+| Read the Flux Kustomizations and the Deployments | ansible.builtin.command | True |  |
+| Work out what to do | ansible.builtin.set_fact | True |  |
+| Refuse a name that is no app or group | ansible.builtin.assert | True |  |
 | Stop or start the apps, a wave at a time | ansible.builtin.include_tasks | True |  |
 | Say what was done | ansible.builtin.debug | False |  |
+| Record the cluster's API as left to look at | ansible.builtin.set_stats | False |  |
 
 #### File: tasks/wave.yml
 
@@ -209,13 +248,16 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Look_for_the_kubeconfig0-->|Task| Refuse_to_run_without_a_kubeconfig1[refuse to run without a kubeconfig]:::task
   Refuse_to_run_without_a_kubeconfig1-->|Task| Read_the_server_the_kubeconfig_names2[read the server the kubeconfig names]:::task
   Read_the_server_the_kubeconfig_names2-->|Task| Refuse_another_cluster_s_kubeconfig3[refuse another cluster s kubeconfig]:::task
-  Refuse_another_cluster_s_kubeconfig3-->|Task| Read_the_Flux_Kustomizations_and_the_Deployments4[read the flux kustomizations and the deployments]:::task
-  Read_the_Flux_Kustomizations_and_the_Deployments4-->|Task| Work_out_what_to_do5[work out what to do]:::task
-  Work_out_what_to_do5-->|Task| Refuse_a_name_that_is_no_app_or_group6[refuse a name that is no app or group]:::task
-  Refuse_a_name_that_is_no_app_or_group6-->|Include task| Stop_or_start_the_apps__a_wave_at_a_time_wave_yml_7[stop or start the apps  a wave at a time<br>When: **not ansible check mode**<br>include_task: wave yml]:::includeTasks
-  Stop_or_start_the_apps__a_wave_at_a_time_wave_yml_7-->|Task| Say_what_was_done8[say what was done]:::task
-  Say_what_was_done8-.->|End of Block| Scale_the_apps1_block_start_0
-  Say_what_was_done8-->End
+  Refuse_another_cluster_s_kubeconfig3-->|Task| Ask_the_cluster_s_API_whether_it_answers4[ask the cluster s api whether it answers]:::task
+  Ask_the_cluster_s_API_whether_it_answers4-->|Task| Refuse_a_cluster_whose_API_does_not_answer5[refuse a cluster whose api does not answer]:::task
+  Refuse_a_cluster_whose_API_does_not_answer5-->|Task| Read_the_Flux_Kustomizations_and_the_Deployments6[read the flux kustomizations and the deployments<br>When: **app scale probe rc    0**]:::task
+  Read_the_Flux_Kustomizations_and_the_Deployments6-->|Task| Work_out_what_to_do7[work out what to do<br>When: **app scale probe rc    0**]:::task
+  Work_out_what_to_do7-->|Task| Refuse_a_name_that_is_no_app_or_group8[refuse a name that is no app or group<br>When: **app scale probe rc    0**]:::task
+  Refuse_a_name_that_is_no_app_or_group8-->|Include task| Stop_or_start_the_apps__a_wave_at_a_time_wave_yml_9[stop or start the apps  a wave at a time<br>When: **app scale probe rc    0 and not ansible check mode**<br>include_task: wave yml]:::includeTasks
+  Stop_or_start_the_apps__a_wave_at_a_time_wave_yml_9-->|Task| Say_what_was_done10[say what was done]:::task
+  Say_what_was_done10-->|Task| Record_the_cluster_s_API_as_left_to_look_at11[record the cluster s api as left to look at]:::task
+  Record_the_cluster_s_API_as_left_to_look_at11-.->|End of Block| Scale_the_apps1_block_start_0
+  Record_the_cluster_s_API_as_left_to_look_at11-->End
 ```
 
 

@@ -24,9 +24,6 @@ GUEST_CONTENT = ("images", "rootdir")
 EFI_DISK_BYTES = 4 * MIB
 # Head-room the node keeps for itself when the VMs' memory is added up.
 NODE_MEMORY_RESERVE = 2 * GIB
-# Settings Proxmox applies to a running VM only at its next start: they show in the configuration at once, and
-# as pending until then.
-COLD_KEYS = ("cores", "cpu", "memory", "balloon", "watchdog", "agent", "boot", "hostpci")
 SIZE_UNITS = {"": 1, "K": 2**10, "M": 2**20, "G": 2**30, "T": 2**40}
 VM_NAME = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$", re.IGNORECASE)
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", re.IGNORECASE)

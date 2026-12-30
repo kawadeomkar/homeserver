@@ -59,7 +59,7 @@ Run tools from the project's virtualenv, never from `PATH`: on this machine the 
 overrides it, and the top of the justfile says how just finds one. `just install`'s `poetry sync` empties whatever it is
 pointed at, so never pyenv's global version, and just never creates an environment. Poetry (pipx) and just (Homebrew,
 1.55 or later) come from `PATH`, as do kubeconform, kube-linter, kustomize, helm, talosctl, gitleaks and `openssl`.
-Outside the checkout `python3` is a broken pyenv build (3.13.1, `libintl` dyld error), and
+Outside the checkout `python3` is pyenv's global 3.14.6, which the virtualenv is built on, so never uninstall it;
 `~/.local/bin/ansible-playbook` and `~/.local/bin/yamllint` have a dead shebang. ansible-core 2.21 treats a non-boolean
 conditional as a fatal error. When the shell's standard handles are non-blocking, ansible commands exit with "Ansible
 requires blocking IO"; redirect stdin from `/dev/null` and stdout/stderr to a file.

@@ -194,8 +194,9 @@
     fail_msg: >-
       The FluxInstance syncs {{ _live }}, and this run would make it sync {{ flux_bootstrap_instance.path }}. Flux
       prunes what the new path lacks, so everything the old one applied would be deleted, the apps' volumes and
-      their data with them. Nothing was changed. If that is what you want, run once with
-      -e flux_bootstrap_allow_path_change=true.
+      their data with them. The age key, the settings and the FluxInstance were left as they are{{ '' if
+      ansible_check_mode else ' (the operator is at its pinned release by now, which prunes nothing)' }}. If that is
+      what you want, run once with -e flux_bootstrap_allow_path_change=true.
     quiet: true
   vars:
     _live: >-

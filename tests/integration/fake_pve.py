@@ -43,7 +43,8 @@ and records each move in the state's `moves`. A download that fails (the state's
 and still exits 0, as pvesh may; only the task's status says it failed.
 `start_fails` makes the next `qm start` fail once and `shutdown_hangs` every `qm shutdown` time out (the guest
 never powers off); both refuse a VM already as asked, as qm does, and `qm start` also refuses a VM one of whose
-drives, the CD-ROM included, names a volume that is not there, as Proxmox does when it activates them. A backup
+drives, the CD-ROM included, names a volume that is not there, as Proxmox does when it activates them. Each VM shut
+down is appended to the state's `shutdowns`, so a test sees their order. A backup
 job's VMIDs start at 100. The state's `content` holds each storage's volumes, which tests seed with other guests'
 disks and old backups; `node_memory` the node's memory; `pci_mappings` and `usb_mappings` the resource
 mappings that exist.
@@ -800,6 +801,7 @@ def qm(state, args):
         if state.get("shutdown_hangs"):
             fail(f"VM quit/powerdown failed - got timeout (VM {args[1]})")
         vm["status"] = "stopped"
+        state.setdefault("shutdowns", []).append(args[1])
     elif verb == "disk" and args[1:2] == ["resize"]:
         vmid, slot, size = args[2], args[3], args[4]
         vm = vm_of(state, vmid)

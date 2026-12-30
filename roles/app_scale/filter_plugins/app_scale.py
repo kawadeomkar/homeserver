@@ -1,8 +1,9 @@
 """What roles/app_scale does, worked out from what kubectl read from the cluster.
 
-The role's tasks read the Flux Kustomizations and the Deployments with kubectl, pass them to app_scale_apps and
-app_scale_plan, and run the patches the plan returns. Everything here is pure: it runs on the controller, never
-connects anywhere, and is unit-tested in tests/unit/test_app_scale.py.
+The role's tasks ask the cluster's API one question first, kubectl version with a timeout, and say what
+app_scale_unanswered words when it does not answer; then they read the Flux Kustomizations and the Deployments with
+kubectl, pass them to app_scale_apps and app_scale_plan, and run the patches the plan returns. Everything here is
+pure: it runs on the controller, never connects anywhere, and is unit-tested in tests/unit/test_app_scale.py.
 
 An app is a Deployment that a Flux Kustomization whose path lies under the role's path applies, as Flux's own labels
 on the Deployment say; its group is its namespace. A stopped app carries two annotations: Flux's own
@@ -152,10 +153,29 @@ def report(found, state, check=False):
     return lines
 
 
+def unanswered(probe, server, timeout, skip=False, check=False, note=""):
+    """What the role says when the cluster's API did not answer its first question, `probe` (the registered result of
+    kubectl version, its stderr and rc): the gist, naming the server and how long kubectl waited, then the last line
+    kubectl wrote, which says why, then `note`, the playbook's own words on what happens next or what to do. With
+    `skip`, the report of a run that leaves the apps as they are (or would, under check); without, the refusal."""
+    probe = probe or {}
+    if skip:
+        verb = "Would leave" if check else "Left"
+        lines = [f"{verb} the apps as they are: the cluster's API at {server} did not answer within {timeout} s."]
+    else:
+        lines = [f"The cluster's API at {server} did not answer within {timeout} s, so no app was scaled."]
+    said = [line.strip() for line in str(probe.get("stderr") or "").splitlines() if line.strip()]
+    lines.append(f"kubectl: {said[-1]}" if said else f"kubectl exited {probe.get('rc')}, saying nothing.")
+    if str(note or "").strip():
+        lines.append(str(note).strip())
+    return lines
+
+
 class FilterModule:
     def filters(self):
         return {
             "app_scale_apps": apps,
             "app_scale_plan": plan,
             "app_scale_report": report,
+            "app_scale_unanswered": unanswered,
         }
