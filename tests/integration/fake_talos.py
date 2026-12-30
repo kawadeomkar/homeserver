@@ -18,8 +18,9 @@ State is a JSON file named by $FAKE_TALOS_STATE:
 - `registry`: {digest: [schematic id, version]}, the installer images an upgrade can name by digest alone. An
   upgrade's image named by tag and digest fails as a Talos 1.14 node fails it; `upgrades` lists the nodes upgraded.
 - `bootstrapped` (etcd running), `k8s_version`, `snapshots`, `pre_pulls`, `mutations`, and the failure switches
-  `bootstrap_precondition_count` (bootstrap answers FailedPrecondition that many times first) and
-  `operator_never_available` (for kubectl wait).
+  `bootstrap_precondition_count` (bootstrap answers FailedPrecondition that many times first),
+  `operator_never_available` (for kubectl wait) and `api_unreachable` (every kubectl call that needs the cluster fails
+  as kubectl does when no route leads to the server its kubeconfig names, as when another device holds that address).
 - `objects`: {"<kind>/<namespace>/<name>": manifest} for kubectl, with `pods_linger`, `never_available` and
   `events` (fake_kubectl.py's docstring), and what just status's reads list (`node_stats`, `alerts`, `pod_states`,
   `pods_node`).
@@ -592,6 +593,10 @@ COMMANDS = {
 def kube_reach(state, kubeconfig):
     if not kubeconfig or not Path(kubeconfig).exists():
         fail(f"error: stat {kubeconfig}: no such file or directory")
+    if state.get("api_unreachable"):
+        clusters = (yaml.safe_load(Path(kubeconfig).read_text()) or {}).get("clusters") or [{}]
+        server = clusters[0].get("cluster", {}).get("server", "").removeprefix("https://")
+        fail(f"Unable to connect to the server: dial tcp {server}: connect: network is unreachable")
     if not state.get("bootstrapped"):
         fail("The connection to the server 127.0.0.30:6443 was refused - did you specify the right host or port?")
 

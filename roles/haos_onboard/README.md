@@ -72,7 +72,9 @@ steps open, the home VM's 8123 answered `307` to port 80 from Core's own server 
 `GET /api/onboarding` itself.
 
 Home Assistant's HTTP server settings (Settings, System, Network) can move it to another port, where neither this role
-nor `just status` would find it: keep it on 80, or change `haos_port` with it.
+nor `just status` would find it: keep it on 80, or set `haos_port` to its port in `group_vars/all/local.yml`, which
+`just init` never asks. It can also go back to 8123 by itself, after a restore or in recovery mode
+(`scripts/runbooks/haos.md`, "Its port").
 
 ## This repository's Home Assistant
 

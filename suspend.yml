@@ -6,7 +6,8 @@
 #   just suspend --only jellyfin,nextcloud
 # The data stays, and so do the platform (Flux, Traefik, monitoring) and the cluster's VMs, unless --all shuts those
 # VMs down too, after everything else: the worker, then the control plane, so the whole cluster with them. Without a
-# cluster, or without Home Assistant, its play ends by itself.
+# cluster, or without Home Assistant, its play ends by itself. A cluster whose API does not answer is refused, unless
+# --all shuts its VMs down even so, the apps left as they are.
 # An inventory made before the cluster has no kubernetes group, and the apps' play would match no host and end
 # without a word: refused here instead, as kubernetes.yml refuses it.
 - name: Refuse a cluster without the kubernetes inventory group
@@ -74,9 +75,19 @@
         # Accepted in --only besides the apps and groups: Home Assistant, which the next play takes.
         app_scale_other_names: "{{ ['homeassistant'] if haos_present else [] }}"
         app_scale_only: "{{ only_names }}"
+        # With --all, a cluster whose API does not answer (the control plane's address leased to another device) still
+        # has its VMs shut down, and Home Assistant's: the apps are left as they are, and stop with the VMs. Without
+        # it, the run is refused here, before any VM is touched.
+        app_scale_skip_unanswered: "{{ cluster_vms | default(false) | bool }}"
+        app_scale_unanswered_note: >-
+          {{ "The cluster's VMs are shut down next, each by its own orderly shutdown, which stops the apps with it."
+             if cluster_vms | default(false) | bool else
+             "just status says whether the cluster's VMs run, and at which addresses; just suspend --all shuts them"
+             ~ " down even so, leaving the apps as they are." }}
 
 # A play of its own on the Proxmox host. The apps' play, whose failure ends the run before this one, has refused any
-# name it does not know; without a cluster, this play does. The shutdown is the guest's own, never a forced stop.
+# name it does not know, and a cluster whose API does not answer unless --all was given; without a cluster, this play
+# does. The shutdown is the guest's own, never a forced stop.
 - name: Shut Home Assistant's VM down
   hosts: proxmox
   gather_facts: false
@@ -134,10 +145,10 @@
         proxmox_vm_power: stopped
         proxmox_vm_power_vmids: ["{{ haos_vm_vmid | int }}"]
 
-# --all alone: the cluster's VMs, once the apps are down and Home Assistant's VM with them. Each shutdown is the
-# guest's own, which Talos takes as an orderly one, never a forced stop; the worker goes first and the control plane
-# last, each in turn (kubernetes_power_order). A VM is started again only by just resume --all, just deploy
-# kubernetes, or the host's own boot, for one marked onboot.
+# --all alone: the cluster's VMs, once the apps are down (or left as they are, the cluster's API not answering) and
+# Home Assistant's VM with them. Each shutdown is the guest's own, which Talos takes as an orderly one, never a forced
+# stop; the worker goes first and the control plane last, each in turn (kubernetes_power_order). A VM is started again
+# only by just resume --all, just deploy kubernetes, or the host's own boot, for one marked onboot.
 - name: Shut the cluster's VMs down
   hosts: proxmox
   gather_facts: false

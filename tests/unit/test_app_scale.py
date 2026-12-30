@@ -235,3 +235,31 @@ def test_the_report_of_up_says_the_replicas_each_app_starts_with():
         "then media/homepage (2), media/sonarr (1), nextcloud/nextcloud (1)",
     ]
     assert fs.report(fs.plan(APPS, "up", [], [], ANNOTATION), "up", check=True) == ["No app is down."]
+
+
+UNREACHABLE = "Unable to connect to the server: dial tcp 192.0.2.30:6443: connect: network is unreachable"
+SERVER = "https://192.0.2.30:6443"
+
+
+def test_an_api_that_does_not_answer_is_refused_naming_the_server_and_kubectls_reason():
+    klog = "E1229 12:00:00 memcache.go:265] couldn't get current server API group list"
+    probe = {"rc": 1, "stderr": f"{klog}\n{UNREACHABLE}\n"}
+    assert fs.unanswered(probe, SERVER, 10, note="Try just status.") == [
+        f"The cluster's API at {SERVER} did not answer within 10 s, so no app was scaled.",
+        f"kubectl: {UNREACHABLE}",
+        "Try just status.",
+    ]
+
+
+@pytest.mark.parametrize(("check", "verb"), [(False, "Left"), (True, "Would leave")])
+def test_an_api_that_does_not_answer_skipped_leaves_the_apps_as_they_are(check, verb):
+    probe = {"rc": 1, "stderr": "Unable to connect to the server: context deadline exceeded"}
+    assert fs.unanswered(probe, SERVER, 5, skip=True, check=check, note="  The VMs are shut down next.\n") == [
+        f"{verb} the apps as they are: the cluster's API at {SERVER} did not answer within 5 s.",
+        "kubectl: Unable to connect to the server: context deadline exceeded",
+        "The VMs are shut down next.",
+    ]
+
+
+def test_kubectl_saying_nothing_is_said_too():
+    assert fs.unanswered({"rc": 124, "stderr": "  \n"}, SERVER, 10)[1:] == ["kubectl exited 124, saying nothing."]

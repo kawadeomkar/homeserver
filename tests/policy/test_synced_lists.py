@@ -59,7 +59,11 @@ def group_vars(groups):
     found = {}
     for directory in ["all", *groups]:
         for path in sorted((ROOT / "group_vars" / directory).glob("*.yml")):
-            for name, value in load(path).items():
+            data = load(path)
+            # The encrypted vault, local.vault.yml, reads as a string: its names are local.vault.yml.example's.
+            if not isinstance(data, dict):
+                continue
+            for name, value in data.items():
                 found[name] = (str(path.relative_to(ROOT)), value)
     return found
 
