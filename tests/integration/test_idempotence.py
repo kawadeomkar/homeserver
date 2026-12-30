@@ -2839,6 +2839,8 @@ def test_flux_bootstrap(tmp_path, operator_releases, nas):
         assert rc != 0 and f"The FluxInstance syncs {instance['sync']['path']}, and this run would make it" in out, out[
             -3000:
         ]
+        left = "The age key, the settings and the FluxInstance were left as they are"
+        assert (left + ("." if check else " (the operator is at its pinned release by now")) in out, out[-3000:]
     assert read(state)["mutations"] == mutations
     for allowed in (other, extra):
         result = run("flux.yml", allowed | {"flux_bootstrap_allow_path_change": True}, env=env)

@@ -24,13 +24,20 @@
     fail_msg: /etc/os-release on the node gives no VERSION_CODENAME; set proxmox_tailscale_suite to the Debian release.
     quiet: true
 
-# Only when the file is missing: from the first install on, the keyring package keeps it.
+- name: install | Look for Tailscale's signing key
+  ansible.builtin.stat:
+    path: "{{ proxmox_tailscale_keyring }}"
+  register: proxmox_tailscale_keyring_file
+
+# Only when the file is missing: from the first install on, the keyring package keeps it. get_url's force: false
+# alone still asks the repository on every run, and a dry run reported that as a change (seen 2026-10-27).
 - name: install | Download Tailscale's signing key, once
   ansible.builtin.get_url:
     url: "{{ proxmox_tailscale_repository }}/{{ proxmox_tailscale_release }}.noarmor.gpg"
     dest: "{{ proxmox_tailscale_keyring }}"
     mode: "0644"
     force: false
+  when: not proxmox_tailscale_keyring_file.stat.exists
 
 - name: install | Write Tailscale's repository file
   ansible.builtin.copy:

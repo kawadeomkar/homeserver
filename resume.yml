@@ -106,7 +106,7 @@
     - name: Refuse to go on without the cluster
       ansible.builtin.assert:
         that: up_nodes.rc == 0
-        fail_msg: "The cluster's nodes were not all Ready within ten minutes: {{ up_nodes.stderr | default('') | trim }}"
+        fail_msg: "The cluster's nodes were not all Ready after 45 tries, 10 s apart: {{ up_nodes.stderr | default('') | trim }}"
         quiet: true
       when: (cluster_vms | default(false) | bool) and not ansible_check_mode
     - name: Say the apps come back once the cluster is up

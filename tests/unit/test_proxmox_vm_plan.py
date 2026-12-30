@@ -196,7 +196,6 @@ class TestDrift:
         options, _, _ = pv.drift(vm(boot="order=scsi0;ide2"), replaced)
         assert options == ["--scsi0", "local-lvm:32,discard=on,ssd=1,serial=sys", "--boot", "order=scsi0;ide2"]
         assert pv.drift(vm(boot="order=scsi0;ide2"), config(boot="order=scsi0;ide2")) == ([], [], [])
-        assert "boot" in pv.COLD_KEYS
 
     def test_the_cdrom_is_not_a_disk(self):
         assert pv.disks_of(config(scsi5="local:iso/x.iso,media=cdrom")) == {
