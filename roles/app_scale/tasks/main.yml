@@ -61,6 +61,33 @@
           its own (kubernetes_talos_config_dir in its local.yml, scripts/runbooks/talos.md).
         quiet: true
 
+    # One cheap question first, with a timeout, once the kubeconfig is known to be this cluster's: an API that cannot
+    # be reached (the control plane's address leased to another device, its VM stopped) fails it in seconds, where the
+    # reads below would retry for over a minute. A refused or timed-out question exits non-zero, as any other does.
+    - name: Ask the cluster's API whether it answers
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - --kubeconfig
+          - "{{ app_scale_kubeconfig }}"
+          - --request-timeout={{ app_scale_request_timeout }}s
+          - version
+          - -o
+          - json
+      register: app_scale_probe
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Refuse a cluster whose API does not answer
+      ansible.builtin.assert:
+        that: app_scale_probe.rc == 0 or app_scale_skip_unanswered | bool
+        fail_msg: >-
+          {{ app_scale_probe | app_scale_unanswered(app_scale_server, app_scale_request_timeout,
+                                                    note=app_scale_unanswered_note) | join(' ') }}
+        quiet: true
+
+    # Told to skip an API that does not answer, the role reads nothing and changes nothing, and says so below.
     - name: Read the Flux Kustomizations and the Deployments
       ansible.builtin.command:
         argv: [kubectl, --kubeconfig, "{{ app_scale_kubeconfig }}", get, "{{ item }}", -A, -o, json]
@@ -68,6 +95,7 @@
       changed_when: false
       check_mode: false
       loop: [kustomizations, deployments]
+      when: app_scale_probe.rc == 0
 
     - name: Work out what to do
       ansible.builtin.set_fact:
@@ -76,6 +104,7 @@
              | app_scale_apps(app_scale_read.results[0].stdout, app_scale_path, app_scale_late_label,
                               app_scale_annotation)
              | app_scale_plan(app_scale_state, app_scale_only, app_scale_other_names, app_scale_annotation) }}
+      when: app_scale_probe.rc == 0
 
     - name: Refuse a name that is no app or group
       ansible.builtin.assert:
@@ -85,6 +114,7 @@
           {{ app_scale_plan.apps | join(', ') or 'none' }}; the groups: {{ app_scale_plan.groups | join(', ') or 'none' }}{{
           ('; besides them, ' ~ app_scale_other_names | join(', ')) if app_scale_other_names else '' }}.
         quiet: true
+      when: app_scale_probe.rc == 0
 
     - name: Stop or start the apps, a wave at a time
       ansible.builtin.include_tasks: wave.yml
@@ -93,10 +123,24 @@
         loop_var: app_scale_wave
         # Each wave by what it holds, as a live run draws it: the apps, or the late apps (here their databases).
         label: "{{ 'late apps' if app_scale_wave[0].late else 'apps' }}"
-      when: not ansible_check_mode
+      when: app_scale_probe.rc == 0 and not ansible_check_mode
 
-    # A dry run reports here what a real run changes above: each app in its wave, with its replicas.
+    # A dry run reports here what a real run changes above: each app in its wave, with its replicas. An API that did
+    # not answer, skipped, is said instead: the apps left as they are, and why.
     - name: Say what was done
       ansible.builtin.debug:
-        msg: "{{ app_scale_plan | app_scale_report(app_scale_state, ansible_check_mode) }}"
-      changed_when: ansible_check_mode and app_scale_plan.order | length > 0
+        msg: >-
+          {{ app_scale_plan | app_scale_report(app_scale_state, ansible_check_mode) if app_scale_probe.rc == 0
+             else app_scale_probe | app_scale_unanswered(app_scale_server, app_scale_request_timeout, true,
+                                                         ansible_check_mode, app_scale_unanswered_note) }}
+      changed_when: ansible_check_mode and app_scale_probe.rc == 0 and app_scale_plan.order | length > 0
+
+    # Left to do (NEXT STEPS): why the cluster's API did not answer, when the apps were left as they are for it.
+    - name: Record the cluster's API as left to look at
+      ansible.builtin.set_stats:
+        data:
+          homeserver_next:
+            cluster:
+              api: >-
+                {{ {'text': "find out why the cluster's API at " ~ app_scale_server ~ " did not answer: the apps were "
+                    ~ 'left as they are'} if app_scale_probe.rc != 0 else '' }}

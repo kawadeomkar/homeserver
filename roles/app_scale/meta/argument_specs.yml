@@ -10,6 +10,8 @@ argument_specs:
         replicas and removes both annotations, and Flux takes the app back.
       - Apps carrying app_scale_late_label stop after the others and start before them.
       - Refuses a kubeconfig that names another API server, and a name that is no app or group.
+      - Asks the API one question first, with a timeout; when it does not answer, refuses, or leaves the apps as they
+        are with app_scale_skip_unanswered.
       - The defaults do nothing.
     options:
       app_scale_state:
@@ -51,3 +53,17 @@ argument_specs:
         type: str
         default: 10m
         description: How long a real run waits for an app's pods to stop, or for it to be available again.
+      app_scale_request_timeout:
+        type: int
+        default: 10
+        description: How long, in seconds, kubectl waits for the cluster's API to answer the role's first question.
+      app_scale_skip_unanswered:
+        type: bool
+        default: false
+        description:
+          - When the cluster's API does not answer, false fails the run; true leaves the apps as they are and says so.
+          - For a run that stops the cluster another way, such as by shutting its VMs down.
+      app_scale_unanswered_note:
+        type: str
+        default: ""
+        description: What the refusal or the report adds when the cluster's API does not answer.
