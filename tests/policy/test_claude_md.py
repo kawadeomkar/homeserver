@@ -104,3 +104,55 @@ def test_no_rule_imports_a_file():
         if found:
             imports[path] = found
     assert imports == {}, "Claude Code loads what a rule imports in every session, whatever its paths: say it in words"
+
+
+# The group_vars files every play reads and no role owns: local.yml's and the vault's examples, and the switch guard
+# every playbook asserts first.
+SHARED = {
+    "group_vars/all/local.yml.example",
+    "group_vars/all/local.vault.yml.example",
+    "group_vars/all/switches.yml",
+}
+ROLE_TASKS = ("ansible.builtin.import_role", "ansible.builtin.include_role", "import_role", "include_role")
+
+
+def roles_of(playbook: str) -> set[str]:
+    """The roles a playbook's plays run, through their roles lists and their import_role and include_role tasks."""
+
+    def walk(item):
+        if isinstance(item, list):
+            for inner in item:
+                yield from walk(inner)
+        elif isinstance(item, dict):
+            for key in ROLE_TASKS:
+                if isinstance(item.get(key), dict):
+                    yield item[key]["name"]
+            for entry in item.get("roles") or []:
+                yield entry["role"] if isinstance(entry, dict) else entry
+            for key in ("pre_tasks", "tasks", "post_tasks", "block", "rescue", "always"):
+                yield from walk(item.get(key))
+
+    return set(walk(yaml.safe_load((ROOT / playbook).read_text()) or []))
+
+
+def test_every_file_of_a_role_is_in_its_rule():
+    """A rule loads only on its paths. Each group_vars file is in some role's rule, and a playbook at the root or under
+    tests/integration that runs one role alone is in that role's, so whoever changes it reads the role's README
+    first. A playbook of several roles, and a file every play reads (SHARED), belong to no one rule."""
+    matched = {
+        path: {str(found.relative_to(ROOT)) for pattern in front.get("paths", []) for found in ROOT.glob(pattern)}
+        for path, (front, _) in rules().items()
+    }
+    claimed = set().union(*matched.values())
+    unclaimed = [path for path in tracked("group_vars/*/*.yml") if path not in SHARED and path not in claimed]
+    # git's pathspec matches * across directories: the playbooks at the root, and the stand-ins directly in theirs.
+    for playbook in tracked("*.yml"):
+        if not re.fullmatch(r"(tests/integration/)?[^/]+\.yml", playbook):
+            continue
+        roles = roles_of(playbook)
+        if len(roles) == 1 and playbook not in matched.get(f".claude/rules/{next(iter(roles))}.md", set()):
+            unclaimed.append(f"{playbook} (runs {next(iter(roles))} alone)")
+    assert unclaimed == [], (
+        "in no role's rule, so changing it never loads the README of the role it feeds: add each to the paths of "
+        ".claude/rules/<role>.md for the role it belongs to: " + ", ".join(unclaimed)
+    )
