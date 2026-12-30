@@ -389,6 +389,20 @@ def test_a_backup_named_by_its_file_is_found_however_the_directory_is_spelt(api,
     assert api.state()["policy"] == HAND_WRITTEN
 
 
+def test_the_lock_is_left_alone_when_this_setup_has_no_link_to_give(api, tmp_path):
+    """The lock is compared on what its PATCH sets: with no link to give (flux_sync_url over SSH), the link the lock
+    carries stays, and a run neither PATCHes it nor reports a change."""
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover, with a link")
+    assert api.state()["settings"] == {"aclsExternallyManagedOn": True, "aclsExternalLink": LINK}
+    api.calls()
+    for attempt in ("first", "second"):
+        result = written(api, tmp_path, flux_sync_url="ssh://git@github.com/example/homeserver.git")
+        expect(result, HOST, 0, f"the {attempt} run without a link")
+        assert ("PATCH", "/tailnet/-/settings", "policy_file") not in calls(api), attempt
+        assert shown("The admin console's lock on the policy is on.", result[2]), attempt
+    assert api.state()["settings"]["aclsExternalLink"] == LINK
+
+
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
     assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]

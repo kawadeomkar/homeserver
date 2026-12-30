@@ -146,10 +146,12 @@ write replaced, say) is refused as a policy saved elsewhere, until `-e tailscale
 **Check mode** runs steps 1 to 5 (the check saves nothing) with a read-only token and says what the write would
 change; nothing is backed up or written, and NEXT STEPS records the write to make (`just deploy tailnet`).
 
-**The console's lock** (`tailscale_policy_lock`), once the policy is written: `GET /settings`, and when
-`aclsExternallyManagedOn` is off or its link is not `tailscale_policy_lock_link`, `PATCH` them on. An admin who opens
-Access controls then sees that the file is managed elsewhere, and where. It is advisory: the refusal in step 4 is the
-guard. A lock Tailscale refuses is reported and recorded in NEXT STEPS (matter `policy_lock`), never a failure.
+**The console's lock** (`tailscale_policy_lock`), once the policy is written: `GET /settings`, and when what the
+`PATCH` sets differs, `aclsExternallyManagedOn` off or, when there is a `tailscale_policy_lock_link`, the link another,
+`PATCH` them on. Without a link (a `flux_sync_url` over SSH) the link the lock carries is left as it is, so a second run
+changes nothing. An admin who opens Access controls then sees that the file is managed elsewhere, and where. It is
+advisory: the refusal in step 4 is the guard. A lock Tailscale refuses is reported and recorded in NEXT STEPS (matter
+`policy_lock`), never a failure.
 
 Every task that holds the secret, a token or the policy is `no_log`, since `uri` does not mask headers, and fails
 nothing by itself: the task after it checks the answer and prints only what Tailscale said
@@ -270,8 +272,8 @@ written from the answers above): a hand-written policy refused, then taken over 
 and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the console, another
 setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with its message
 and nothing written, a failed write's backup left `.pending` and passed over by `latest`; a backup written back, by its
-name however the directory is spelt, and one cut short refused with the role's own message; and no call at all without
-the client. The secret and the tokens never
+name however the directory is spelt, and one cut short refused with the role's own message; a lock with no link to give
+left alone, a second run changing nothing; and no call at all without the client. The secret and the tokens never
 reach the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same
 fake, refused, taken over, matching and saved since, with three reads each and nothing written, and says when the
 policy was last written after a write that failed.

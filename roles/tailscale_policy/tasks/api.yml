@@ -59,16 +59,20 @@
       {{ {'aclsExternallyManagedOn': true}
          | combine({'aclsExternalLink': tailscale_policy_lock_link} if tailscale_policy_lock_link else {}) }}
     # none (not asked for), unread (the settings did not read), on (as wanted), off (to turn on), or refused
-    # (Tailscale refused to turn it on).
+    # (Tailscale refused to turn it on). As wanted is judged on what the PATCH sets alone: without a link of this
+    # setup's, the one the lock carries is left as it is.
     _tailscale_policy_lock_state: >-
       {%- set read = _tailscale_policy_settings | default({}) -%}
       {%- set locked = _tailscale_policy_locked | default({}) -%}
       {%- set live = read.json if read.json is defined and read.json is mapping else {} -%}
+      {%- set unmet = [] -%}
+      {%- for key, value in _tailscale_policy_lock_wanted.items() if live[key] | default(none) != value -%}
+      {%-   set _ = unmet.append(key) -%}
+      {%- endfor -%}
       {%- if not tailscale_policy_lock | bool -%}none
       {%- elif read | tailscale_policy_api_error('settings') -%}unread
       {%- elif locked.status is defined -%}{{ 'on' if locked.status == 200 else 'refused' }}
-      {%- elif live.aclsExternallyManagedOn | default(false) is true
-               and live.aclsExternalLink | default('') == tailscale_policy_lock_link -%}on
+      {%- elif not unmet -%}on
       {%- else -%}off
       {%- endif -%}
     # What the run did, a line for the policy and one for the lock, the first the gist.
