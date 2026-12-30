@@ -358,6 +358,16 @@ def test_a_backup_that_does_not_parse_is_refused_with_the_role_s_own_sentence(ap
     assert api.state()["policy"] == ours, "nothing is written"
 
 
+@pytest.mark.parametrize("spelt", ["{tmp}//policy", "{tmp}/./policy", "{tmp}/a/../policy", "{tmp}/policy/"])
+def test_a_backup_named_by_its_file_is_found_however_the_directory_is_spelt(api, tmp_path, spelt):
+    (tmp_path / "a").mkdir()
+    given = {"tailscale_policy_dir": spelt.format(tmp=tmp_path)}
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True, **given), HOST, True, "the takeover")
+    (name,) = [p.name for p in (tmp_path / "policy" / "backups").glob("*.hujson")]
+    expect(written(api, tmp_path, tailscale_policy_restore=name, **given), HOST, True, "the restore by name")
+    assert api.state()["policy"] == HAND_WRITTEN
+
+
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
     assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]

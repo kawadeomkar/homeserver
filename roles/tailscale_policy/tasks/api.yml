@@ -41,12 +41,15 @@
     _tailscale_policy_acl: "{{ tailscale_policy_api }}/tailnet/-/acl"
     _tailscale_policy_settings_url: "{{ tailscale_policy_api }}/tailnet/-/settings"
     _tailscale_policy_restore: "{{ tailscale_policy_restore | string | trim }}"
-    # The backup to restore: the newest, or the one named, of the backups found; "" when there is none.
+    # The backup to restore: the newest, or the one named, of the backups found; "" when there is none. A name is
+    # looked up by file name, since find spells the paths otherwise than tailscale_policy_dir may (// or /./).
     _tailscale_policy_restore_file: >-
       {%- set paths = _tailscale_policy_found.files | default([]) | map(attribute='path') | sort | list -%}
-      {%- set named = tailscale_policy_backups ~ '/' ~ _tailscale_policy_restore -%}
-      {{ (paths | last if paths else '') if _tailscale_policy_restore == 'latest'
-         else (named if named in paths else '') }}
+      {%- set named = [] -%}
+      {%- for path in paths if path | basename == _tailscale_policy_restore -%}
+      {%-   set _ = named.append(path) -%}
+      {%- endfor -%}
+      {{ (paths | last if paths else '') if _tailscale_policy_restore == 'latest' else (named | first | default('')) }}
     # The console's lock as tailscale_policy_lock wants it, its notice linking to tailscale_policy_lock_link.
     _tailscale_policy_lock_wanted: >-
       {{ {'aclsExternallyManagedOn': true}

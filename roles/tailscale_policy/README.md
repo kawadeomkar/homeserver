@@ -132,8 +132,9 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
 8. **The policy, read back**, and compared with what was written.
 
 **`-e tailscale_policy_restore=<file>`** (a backup's file name, or `latest`) writes a backup back, marker and all, through
-the same steps bar the refusal, the policy it replaces backed up first too. A backup that does not parse (cut short,
-say) is refused with what is wrong, and nothing written. What the next run does follows from the
+the same steps bar the refusal, the policy it replaces backed up first too. A file name is looked up among the backups
+by name, however `tailscale_policy_dir` is spelt, and a backup that does not parse (cut short, say) is refused with
+what is wrong, and nothing written. What the next run does follows from the
 backup's marker, and the report says which: a policy this setup wrote is its own again, so the next run writes this
 setup's policy again, unless `local.yml` has changed to match the backup; any other (the hand-written policy the first
 write replaced, say) is refused as a policy saved elsewhere, until `-e tailscale_policy_overwrite=true`.
@@ -264,8 +265,8 @@ client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on lo
 written from the answers above): a hand-written policy refused, then taken over with the switch, backed up and locked,
 and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the console, another
 setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with its message
-and nothing written; a backup written back, and one cut short refused with the role's own message; and no call at all
-without the client. The secret and the tokens never
+and nothing written; a backup written back, by its name however the directory is spelt, and one cut short refused with
+the role's own message; and no call at all without the client. The secret and the tokens never
 reach the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same
 fake, refused, taken over, matching and saved since, with three reads each and nothing written.
 `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that
