@@ -64,13 +64,14 @@ and what each entry is for.
    ```
 
    From then on `just deploy tailnet`, and `just deploy proxmox` in its first play, writes each change, after backing
-   the old policy up to `~/.tailscale/homeserver/backups/` (never deleted), and turns on the console's lock on Access
+   the old policy up to `~/.tailscale/homeserver/backups/` (never deleted; a write that failed leaves its backup
+   ending `.pending`), and turns on the console's lock on Access
    controls, linking here. A policy saved in the console since is refused, with what the write would undo: move what
    you mean to keep into `tailscale_policy_extra`, then replace it with the same switch. To go back,
-   `just deploy tailnet -e tailscale_policy_restore=latest` writes the newest backup back (or name one of its files);
-   the next run writes this setup's policy again, or, for a backup this setup did not write, such as the policy the
-   first write replaced, refuses it until the overwrite. `just status` says on its Tailscale section whether the tailnet holds
-   this setup's policy.
+   `just deploy tailnet -e tailscale_policy_restore=latest` writes back the newest backup of a write that happened (or
+   name one of its files); the next run writes this setup's policy again, or, for a backup this setup did not write,
+   such as the policy the first write replaced, refuses it until the overwrite. `just status` says on its Tailscale
+   section whether the tailnet holds this setup's policy.
 4. **Or paste it.** Without the client, the run only writes the file. In the admin console, open Access controls,
    replace the whole text with the file's, and save; paste it again whenever `local.yml` changes what it renders (the
    routes, the NAS, a Mac's `tailnet_address`, your own entries), which each run says.

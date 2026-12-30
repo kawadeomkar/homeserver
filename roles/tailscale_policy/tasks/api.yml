@@ -41,15 +41,19 @@
     _tailscale_policy_acl: "{{ tailscale_policy_api }}/tailnet/-/acl"
     _tailscale_policy_settings_url: "{{ tailscale_policy_api }}/tailnet/-/settings"
     _tailscale_policy_restore: "{{ tailscale_policy_restore | string | trim }}"
-    # The backup to restore: the newest, or the one named, of the backups found; "" when there is none. A name is
-    # looked up by file name, since find spells the paths otherwise than tailscale_policy_dir may (// or /./).
+    # The backup to restore, "" when there is none: latest, the newest backup of a write that happened; or the one
+    # named, a failed write's .pending among them, looked up by file name, since find spells the paths otherwise than
+    # tailscale_policy_dir may (// or /./).
     _tailscale_policy_restore_file: >-
       {%- set paths = _tailscale_policy_found.files | default([]) | map(attribute='path') | sort | list -%}
+      {%- set writes = paths | reject('search', '[.]pending$') | list -%}
       {%- set named = [] -%}
       {%- for path in paths if path | basename == _tailscale_policy_restore -%}
       {%-   set _ = named.append(path) -%}
       {%- endfor -%}
-      {{ (paths | last if paths else '') if _tailscale_policy_restore == 'latest' else (named | first | default('')) }}
+      {{ (writes | last if writes else '') if _tailscale_policy_restore == 'latest' else (named | first | default('')) }}
+    # Where the backup goes once the write has read back: its name without .pending.
+    _tailscale_policy_kept: "{{ _tailscale_policy_backed_up.dest | default('') | regex_replace('[.]pending$', '') }}"
     # The console's lock as tailscale_policy_lock wants it, its notice linking to tailscale_policy_lock_link.
     _tailscale_policy_lock_wanted: >-
       {{ {'aclsExternallyManagedOn': true}
@@ -71,7 +75,7 @@
     _tailscale_policy_report: >-
       {%- set plan = _tailscale_policy_plan -%}
       {%- set restored = _tailscale_policy_restore_file | basename if _tailscale_policy_restore else '' -%}
-      {%- set backup = _tailscale_policy_backed_up.dest | default('') -%}
+      {%- set backup = _tailscale_policy_kept -%}
       {%- set source = ('the backup ' ~ restored) if restored else "this setup's" -%}
       {%- if plan.action == 'none' -%}
       {%-   set out = ["The tailnet's policy holds " ~ source ~ ' already.'] -%}
@@ -143,10 +147,12 @@
           {%- endif -%}
           {{ out }}
 
+    # A backup's name is the time of the write it came before; a write that failed left its backup .pending.
     - name: api | Find the backups
       ansible.builtin.find:
         paths: "{{ tailscale_policy_backups }}"
-        patterns: "*.hujson"
+        patterns: "^[0-9]{8}T[0-9]{6}Z[.]hujson([.]pending)?$"
+        use_regex: true
       register: _tailscale_policy_found
       when: _tailscale_policy_restore | length > 0
 
@@ -155,7 +161,7 @@
         that: _tailscale_policy_restore_file | length > 0
         fail_msg: >-
           There is no backup {{ _tailscale_policy_restore }} in {{ tailscale_policy_backups }}: name one of its
-          <time>.hujson files, or latest. Nothing was written.
+          <time>.hujson files (a failed write's ends .pending), or latest. Nothing was written.
         quiet: true
       when: _tailscale_policy_restore | length > 0
 
@@ -226,11 +232,12 @@
             state: directory
             mode: "0700"
 
-        # Its name is the time, so the newest sorts last; Tailscale's ETag is the SHA-256 of this very text.
+        # Its name is the time, so the newest sorts last; Tailscale's ETag is the SHA-256 of this very text. It stays
+        # .pending, which neither latest nor just status reads, until the write has read back.
         - name: api | Back the live policy up
           ansible.builtin.copy:
             content: "{{ _tailscale_policy_live_text.content }}"
-            dest: "{{ tailscale_policy_backups }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}.hujson"
+            dest: "{{ tailscale_policy_backups }}/{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}.hujson.pending"
             mode: "0600"
             force: false
           no_log: true
@@ -287,6 +294,12 @@
                                ~ _tailscale_policy_backed_up.dest ~ '.'] -%}
               {%- endif -%}
               {{ out }}
+
+        # Renamed, never copied and deleted: no backup is ever deleted.
+        - name: api | Count the backup as the write's, now that it read back
+          ansible.builtin.command:
+            argv: [mv, "{{ _tailscale_policy_backed_up.dest }}", "{{ _tailscale_policy_kept }}"]
+            creates: "{{ _tailscale_policy_kept }}"
 
     - name: api | Read the console's lock
       ansible.builtin.uri:

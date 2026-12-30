@@ -347,6 +347,27 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
     assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
 
 
+def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
+    """The backup taken before a write is the write's only once the write succeeded and read back: one Tailscale
+    answered 412 keeps the suffix .pending, never deleted, and latest goes past it, to the policy the last write that
+    happened replaced."""
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    backups = tmp_path / "policy" / "backups"
+    first = sorted(p.name for p in backups.glob("*.hujson"))
+    assert len(first) == 1 and not list(backups.glob("*.pending")), first
+    taken_over = api.state()["policy"]
+    api.change(answers={"POST /api/v2/tailnet/-/acl": [412, {"message": "precondition failed, invalid old hash"}]})
+    rc, _, out = written(api, tmp_path, tailscale_policy_extra={"tagOwners": {"tag:vms": ["autogroup:admin"]}})
+    assert rc != 0 and "(412)" in out, out[-3000:]
+    api.change(answers={})
+    assert api.state()["policy"] == taken_over, "the 412 wrote nothing"
+    assert sorted(p.name for p in backups.glob("*.hujson")) == first, "the failed write's backup is no write's"
+    (pending,) = backups.glob("*.hujson.pending")
+    assert pending.read_text() == taken_over, "but it is kept"
+    expect(written(api, tmp_path, tailscale_policy_restore="latest"), HOST, True, "latest")
+    assert api.state()["policy"] == HAND_WRITTEN, "latest is the policy the takeover replaced"
+
+
 def test_a_backup_that_does_not_parse_is_refused_with_the_role_s_own_sentence(api, tmp_path):
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
     ours = api.state()["policy"]

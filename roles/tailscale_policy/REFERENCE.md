@@ -449,6 +449,7 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | api ¦ Check the write | ansible.builtin.assert | False |
 | api ¦ Read the policy back | ansible.builtin.uri | False |
 | api ¦ Check that it reads back as written | ansible.builtin.assert | False |
+| api ¦ Count the backup as the write's, now that it read back | ansible.builtin.command | False |
 | api ¦ Read the console's lock | ansible.builtin.uri | True |
 | api ¦ Turn the console's lock on | ansible.builtin.uri | True |
 | api ¦ Report the policy and the lock | ansible.builtin.debug | False |
@@ -517,8 +518,9 @@ classDef rescue stroke:#665352,stroke-width:2px;
   api___Write_the_policy__if_it_is_still_the_one_read2-->|Task| api___Check_the_write3[api   check the write]:::task
   api___Check_the_write3-->|Task| api___Read_the_policy_back4[api   read the policy back]:::task
   api___Read_the_policy_back4-->|Task| api___Check_that_it_reads_back_as_written5[api   check that it reads back as written]:::task
-  api___Check_that_it_reads_back_as_written5-.->|End of Block| api___Write_the_new_policy__the_old_one_backed_up_first11_block_start_1
-  api___Check_that_it_reads_back_as_written5-->|Task| api___Read_the_console_s_lock12[api   read the console s lock<br>When: **tailscale policy lock   bool**]:::task
+  api___Check_that_it_reads_back_as_written5-->|Task| api___Count_the_backup_as_the_write_s__now_that_it_read_back6[api   count the backup as the write s  now that it<br>read back]:::task
+  api___Count_the_backup_as_the_write_s__now_that_it_read_back6-.->|End of Block| api___Write_the_new_policy__the_old_one_backed_up_first11_block_start_1
+  api___Count_the_backup_as_the_write_s__now_that_it_read_back6-->|Task| api___Read_the_console_s_lock12[api   read the console s lock<br>When: **tailscale policy lock   bool**]:::task
   api___Read_the_console_s_lock12-->|Task| api___Turn_the_console_s_lock_on13[api   turn the console s lock on<br>When: **tailscale policy lock state     off  and not<br>ansible check mode**]:::task
   api___Turn_the_console_s_lock_on13-->|Task| api___Report_the_policy_and_the_lock14[api   report the policy and the lock]:::task
   api___Report_the_policy_and_the_lock14-->|Task| api___Record_what_is_left15[api   record what is left]:::task
