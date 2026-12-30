@@ -1,0 +1,25 @@
+---
+# Neutral defaults: with nothing else set, the role refuses to run, since it needs the host's tag and the owner's login
+# to render anything. See README.md.
+
+# The tag the Proxmox host joins the tailnet with, tag:<name>: the policy owns it, approves its routes and grants
+# members access to it.
+tailscale_policy_tag: ""
+# The LAN's prefixes the host advertises as the LAN's subnet router, IPv4 in CIDR form, and how many bits wider it
+# advertises each; the policy's auto-approver names the wider prefix. None: the host is a tailnet device of its own.
+tailscale_policy_routes: []
+tailscale_policy_routes_wider: 0
+# The NAS's addresses, which the policy keeps tailnet clients to the web UI of. None: no NAS.
+tailscale_policy_nas: []
+# The Proxmox host's LAN address, where the policy's tests reach the Proxmox UI when there are routes.
+tailscale_policy_proxmox_address: ""
+# The Macs that back up to the NAS over the tailnet, each {name, address}, address its tailnet address.
+tailscale_policy_macs: []
+# The owner's Tailscale login, as the admin console's Users page shows it: the src of the policy's tests.
+tailscale_policy_login: ""
+# The user's own entries, by the policy's section names, merged after the project's (README.md, "Your own entries").
+# Set in group_vars/all/local.yml by this name.
+tailscale_policy_extra: {}
+# Where the rendered policy is written, as policy.hujson, outside any repository: made 0700, the file 0600. Set in
+# group_vars/all/local.yml by this name to move it.
+tailscale_policy_dir: ~/.tailscale/homeserver

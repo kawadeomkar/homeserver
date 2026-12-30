@@ -132,7 +132,8 @@ report no change, and `pvesm status` on the host should show every NFS storage a
    identity was on the old boot drive. In Tailscale's admin console, delete the old machine, or the new one is named
    `<hostname>-1`. Then make a new one-off, pre-approved auth key tagged `tag:homeserver` and put it in the vault as
    `vault_tailscale_auth_key` (`just vault`). The tailnet's policy, and with routes its auto-approver and split
-   DNS, live in the console and survive. Until this run is done, remote access is down, so do it from home.
+   DNS, live in the console and survive; `local.yml` still needs `tailscale_login`, which `roles/tailscale_policy`
+   renders the policy's tests with. Until this run is done, remote access is down, so do it from home.
    [tailscale.md](tailscale.md) has the details.
 6. **Without a NAS, with `vm_backup_storage`**: re-add that storage by hand, under the same id, before
    `just check proxmox`, which refuses a backup storage that does not exist. A USB disk goes back as a checked
@@ -141,7 +142,9 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 
 ### Running it
 
-`just deploy proxmox` runs, in this order, `roles/proxmox_apt` (the repositories and the upgrade),
+`just deploy proxmox` runs, in this order, with remote access `roles/tailscale_policy` (on this machine, the tailnet's
+policy rendered to `~/.tailscale/homeserver/policy.hujson`, for the console; nothing to paste after a rebuild unless
+`local.yml` changed), `roles/proxmox_apt` (the repositories and the upgrade),
 `roles/proxmox_tailscale` (Tailscale and its guard), `roles/proxmox_storage` (the storages, the start-on-boot delay
 and the wait for the NAS), `roles/proxmox_backup` (the backup job) and `roles/proxmox_node_exporter` (the host's node
 exporter, which only the cluster's nodes may scrape, from the package lists `roles/proxmox_apt` refreshed). Each

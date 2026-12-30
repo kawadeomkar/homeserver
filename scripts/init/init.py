@@ -1273,9 +1273,9 @@ class Init:
         if on["remote"]:
             routes = has_value(v.get("tailscale_advertise_routes"))
             manual.append(
-                "The tailnet's policy"
-                + (" and DNS" if routes else "")
-                + " in Tailscale's admin console, before the first run (scripts/runbooks/tailscale.md, "
+                "The tailnet's policy, which just check tailnet writes, pasted into Tailscale's admin console"
+                + (", and its DNS set there" if routes else "")
+                + ", before the first run (scripts/runbooks/tailscale.md, "
                 + ("sections 1 and 2)" if routes else "section 1)")
             )
         if on["timemachine"] and self.active("timemachine_backups"):

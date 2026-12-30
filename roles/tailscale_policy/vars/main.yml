@@ -1,0 +1,13 @@
+---
+# Worked out, never set: the role's inputs as one mapping, for filter_plugins/tailscale_policy.py.
+tailscale_policy_inputs:
+  tag: "{{ tailscale_policy_tag }}"
+  routes: "{{ tailscale_policy_routes }}"
+  wider: "{{ tailscale_policy_routes_wider }}"
+  nas: "{{ tailscale_policy_nas }}"
+  proxmox_address: "{{ tailscale_policy_proxmox_address }}"
+  macs: "{{ tailscale_policy_macs }}"
+  login: "{{ tailscale_policy_login }}"
+  extra: "{{ tailscale_policy_extra }}"
+# Where the policy is written: the directory as given, ~ expanded on this machine.
+tailscale_policy_path: "{{ tailscale_policy_dir | string | trim | expanduser | regex_replace('/+$', '') }}/policy.hujson"

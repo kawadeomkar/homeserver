@@ -208,6 +208,15 @@ def _email(text: str) -> str:
     return text
 
 
+def _login(text: str) -> str:
+    """A Tailscale login, as the admin console's Users page shows it: an e-mail address, or a name at the provider
+    that signs it in (you@github)."""
+    text = text.strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+", text):
+        raise ValueError(f"{text!r} is not a Tailscale login, such as you@example.com or you@github")
+    return text
+
+
 def _port(text: str) -> int:
     value = _int(text)
     if not 1 <= value <= 65535:
@@ -390,6 +399,7 @@ PARSERS = {
     "domain": _domain,
     "names": _list_of(_name_or_address),
     "email": _email,
+    "login": _login,
     "port": _port,
     "mail_security": _choice("TLS", "SSL", "PLAIN"),
     "vmid": _vmid,
@@ -759,8 +769,18 @@ SETTINGS: tuple[Setting, ...] = (
         popular=True,
         help="Unset, the host joins the tailnet alone and forwards nothing. The host advertises it one bit wider "
         "(a /23 for a /24), so a Mac at home keeps its own, more specific route to the LAN. Write the tailnet's "
-        "policy in Tailscale's admin console first, its auto-approver naming that wider prefix: a new tailnet allows "
-        "everything (scripts/runbooks/tailscale.md, section 1).",
+        "policy in Tailscale's admin console first, which just check tailnet writes, its auto-approver naming that "
+        "wider prefix: a new tailnet allows everything (scripts/runbooks/tailscale.md, section 1).",
+    ),
+    S(
+        "tailscale_login",
+        "remote",
+        "login",
+        "Your Tailscale login, as the admin console's Users page shows it",
+        # tailnet.yml, which proxmox.yml runs first, refuses Tailscale on without it.
+        need="required",
+        help="The tailnet's policy, which just check tailnet writes, holds tests that Tailscale runs on every save: "
+        "this login reaches the Proxmox host, and never the NAS's NFS. An e-mail address, or you@github.",
     ),
     S(
         "vault_tailscale_auth_key",

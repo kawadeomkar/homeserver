@@ -1,0 +1,69 @@
+---
+# Renders the tailnet's whole policy, the Proxmox host's entries and then the user's own (filter_plugins/
+# tailscale_policy.py), and writes it to tailscale_policy_dir as policy.hujson, for the owner to paste into
+# Tailscale's admin console. It changes no machine, so it writes in check mode too. The file holds the LAN's addresses
+# and the owner's login, so it is never printed: no diff, and no_log on the task that writes it.
+
+# Each problem gets its own sentence, naming the variable to change. Tagged always, as every role's checks are, so any
+# run, whatever its tags, refuses bad settings first. The directory is compared with the repository's once ~ and links
+# are resolved, as roles/opnsense compares its backups'.
+- name: Check the role's inputs
+  tags: [always]
+  ansible.builtin.assert:
+    that: _errors | length == 0
+    fail_msg: "{{ _errors | join(' ') }}"
+    quiet: true
+  vars:
+    _repo: "{{ playbook_dir | realpath }}"
+    _given: "{{ tailscale_policy_dir | string | trim | expanduser }}"
+    _dir: "{{ _given | realpath if _given.startswith('/') else '' }}"
+    _errors: >-
+      {%- set out = tailscale_policy_inputs | tailscale_policy_errors -%}
+      {%- if not _given.startswith('/') -%}
+      {%-   set out = out + ['tailscale_policy_dir must be an absolute path, or begin with ~/, not '
+                             ~ tailscale_policy_dir | to_json ~ ': the policy is written outside any repository.'] -%}
+      {%- elif _dir == _repo or _dir.startswith(_repo ~ '/') -%}
+      {%-   set out = out + ['tailscale_policy_dir must be outside the repository: the policy holds the LAN\'s '
+                             ~ "addresses and your login, and a commit would publish them."] -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: Make the policy's directory
+  ansible.builtin.file:
+    path: "{{ tailscale_policy_path | dirname }}"
+    state: directory
+    mode: "0700"
+  check_mode: false
+
+- name: Write the tailnet's policy
+  ansible.builtin.copy:
+    content: "{{ tailscale_policy_inputs | tailscale_policy_text }}"
+    dest: "{{ tailscale_policy_path }}"
+    mode: "0600"
+  check_mode: false
+  diff: false
+  no_log: true
+  register: tailscale_policy_written
+
+# Until the policy is written through Tailscale's API, the owner pastes it, and the role cannot tell whether the
+# console holds it already: every run says where it is, and whether it changed.
+- name: Say where the policy is, and record it
+  vars:
+    _changed: "{{ tailscale_policy_written is changed }}"
+    _text: >-
+      {{ ("The tailnet's policy changed: paste " if _changed else
+          "The tailnet's policy is unchanged: if Tailscale's admin console does not hold it yet, paste ")
+         ~ tailscale_policy_path ~ " into the admin console's Access controls, in place of what is there"
+         ~ " (scripts/runbooks/tailscale.md, section 1)." }}
+  block:
+    - name: Report where the policy is
+      ansible.builtin.debug:
+        msg: "{{ _text }}"
+
+    - name: Record where the policy is
+      ansible.builtin.set_stats:
+        data:
+          homeserver_next:
+            tailscale:
+              policy:
+                text: "{{ _text }}"

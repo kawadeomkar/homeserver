@@ -443,7 +443,7 @@ def test_remote_access_is_switched_on_by_its_question_and_the_routes_are_an_opti
     assert "tailscale_enabled" not in console.topics and "tailscale_advertise_routes" in console.topics
     summary = console.out[-1]
     assert "tailscale_advertise_routes" not in summary, "neither required nor recommended"
-    assert "The tailnet's policy in Tailscale's admin console, before the first run" in summary
+    assert "The tailnet's policy, which just check tailnet writes, pasted into Tailscale's admin console" in summary
     assert "(scripts/runbooks/tailscale.md, section 1)" in summary
 
 

@@ -121,15 +121,16 @@ name Time Machine first found (`truenas._smb._tcp.local`) answers on the LAN alo
    bit wider (`scripts/runbooks/tailscale.md`, section 5). A host that advertised the LAN's own prefix before needs
    the policy's auto-approver changed to the wider one first, and saved, or its next run takes the LAN off the tailnet
    (`scripts/runbooks/tailscale.md`, A host that advertised the LAN's own prefix).
-3. **The policy**: the Mac's `hosts` entry, its grant to the NAS's SMB and its test (`scripts/runbooks/tailscale.md`,
-   section 1). Without the grant the tailnet drops the Mac's SMB before the guard sees it.
-4. **The Mac's entry in `local.yml`**:
+3. **The Mac's entry in `local.yml`**:
 
    ```yaml
    timemachine_backups:
      - {name: laptop, quota_gib: 2048, uid: 3101, tailnet_address: <its tailnet address>}
    ```
 
+4. **The policy**: `just check tailnet` renders the Mac's `hosts` entry, its grant to the NAS's SMB and its test from
+   that entry; paste the file it writes into the admin console and save (`scripts/runbooks/tailscale.md`, section 1).
+   Without the grant the tailnet drops the Mac's SMB before the guard sees it.
 5. **`just check proxmox`, then `just deploy proxmox`**: the guard's new set, `guarded_allow_from`, in the diff, and
    "load the guard (its table changed)"; with an older host, the routes changing too (step 2). The file is checked
    with `nft -c` before it is installed, and a reload keeps the old table if the new one fails, so a bad file never

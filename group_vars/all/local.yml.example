@@ -121,8 +121,9 @@ proxmox_address: 192.0.2.20
 # Home Assistant's: with haos_mac below, the backup covers it by itself.
 # vm_backup_extra_vmids: [320]
 
-# Remote access through Tailscale (scripts/runbooks/tailscale.md). Write the
-# tailnet's policy first, and put a one-off auth key in the vault as
+# Remote access through Tailscale (scripts/runbooks/tailscale.md). Paste the
+# tailnet's policy, which just check tailnet writes, into Tailscale's admin
+# console first, and put a one-off auth key in the vault as
 # vault_tailscale_auth_key. tailscale_enabled joins the Proxmox host to your
 # tailnet, reachable at its tailnet address. Listing the LAN's IPv4 prefix in
 # CIDR form as well makes it the LAN's subnet router, so every VM, the NAS and
@@ -130,9 +131,12 @@ proxmox_address: 192.0.2.20
 # Tailscale on too). With neither, Tailscale is not installed. The host
 # advertises the prefix one bit wider (a /23 for a /24), which the tailnet
 # policy's auto-approver names: a Mac at home then keeps its own, more
-# specific route to the LAN, off the tunnel.
+# specific route to the LAN, off the tunnel. With either, your Tailscale login,
+# as the admin console's Users page shows it, which the policy's tests check
+# access for.
 # tailscale_enabled: true
 # tailscale_advertise_routes: [192.0.2.0/24]
+# tailscale_login: you@example.com
 
 # ------------------------------------------------------------------- Router ---
 # The LAN's router, when it is OPNsense, configured through its API by

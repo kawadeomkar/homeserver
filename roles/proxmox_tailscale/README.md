@@ -194,16 +194,20 @@ subnet routes included. In this repo, `scripts/runbooks/tailscale.md` says how.
 `proxmox.yml` runs the role second, on the Proxmox host over the same root SSH as the other Proxmox roles. It comes
 after `roles/proxmox_apt`, since a fresh host installs nothing until the enterprise repositories are off (its refresh
 of the package lists fails with 401 until then), and before `roles/proxmox_storage`, whose refusals must not hold
-remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/all/local.yml` and the vault:
+remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/all/local.yml` and the vault, through
+`group_vars/all/tailscale.yml`, which works out what `roles/tailscale_policy` reads too (the switch, the routes, the
+wider bits, the tag and the NAS's addresses): that role renders the tailnet's policy on the controller, in
+`tailnet.yml`, `proxmox.yml`'s first play, and sees no file of the host's groups.
 
 - **The switch.** `proxmox_tailscale_enabled` is `local.yml`'s `tailscale_enabled` or, without it, whether
   `tailscale_advertise_routes` lists a route, so routes alone turn Tailscale on. `tailscale_enabled: false` with
   routes is refused, as a contradiction. With neither, the role runs no command and nothing is installed.
 - **The routes** are `tailscale_advertise_routes`, the LAN's prefix: every VM on the host's bridge, the NAS and the
   router then answer from the tailnet without Tailscale of their own. With `tailscale_enabled` alone, the host joins
-  the tailnet as a device of its own. The host advertises each one bit wider (`proxmox_tailscale_advertise_wider: 1`),
-  which the tailnet policy's auto-approver names: a Mac at home with Tailscale on, backing up to the NAS among other
-  things, then reaches the LAN by its own, more specific route, rather than through the host. With the LAN's own
+  the tailnet as a device of its own. The host advertises each one bit wider (`tailscale_routes_wider: 1`), which the
+  tailnet policy's auto-approver names (`roles/tailscale_policy` renders it from the same value): a Mac at home with
+  Tailscale on, backing up to the NAS among other things, then reaches the LAN by its own, more specific route,
+  rather than through the host. With the LAN's own
   prefix the two routes would tie, and Tailscale's documentation does not say which one a device takes. Linux is not
   steered at all: tailscaled's policy routing reads the tailnet's routes before the main table, whatever their length
   (its rule seen from a real tailscaled 1.106 in a network namespace on a testing VM, the route put in its table by
@@ -250,8 +254,8 @@ remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/
 **Why the NAS needs the guard.** The subnet router masquerades every tailnet client to the Proxmox host's address,
 which is exactly the address the NAS exports the VM disks and backups to, with root kept as root. Two controls keep
 tailnet clients to the NAS's web UI, and a Mac given a tailnet address to its SMB besides, each enough alone: the
-tailnet policy's grants, kept by hand in the admin console (`scripts/runbooks/tailscale.md`), and this role's
-fail-closed guard. Both are allow-lists, because the NAS's mountd,
+tailnet policy's grants, which `roles/tailscale_policy` renders for the owner to paste into the admin console
+(`scripts/runbooks/tailscale.md`, section 1), and this role's fail-closed guard. Both are allow-lists, because the NAS's mountd,
 statd and lock manager use random ports, so a list of NFS ports to block would miss them. A proxy on the host itself
 connects from the trusted address, unseen by the guard (What it cannot see, under The guard): Tailscale Serve with a
 non-local target, `ssh -L`, SDN Simple-zone SNAT, or `tailscaled` with `TS_DEBUG_NETSTACK_SUBNETS=1`.

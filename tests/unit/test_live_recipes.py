@@ -93,11 +93,24 @@ def test_every_role_a_declared_play_runs_has_a_step():
 DEPLOY_ALONE = ["router.yml"]
 
 
+def playbooks_run(playbook):
+    """The playbooks a run of playbook goes through, in order, each once: an imported one where it is imported, so
+    proxmox.yml's is tailnet.yml, then proxmox.yml itself."""
+    out = []
+    for entry in yaml.safe_load((ROOT / playbook).read_text()):
+        target = entry.get("ansible.builtin.import_playbook")
+        for name in playbooks_run(target) if target else [playbook]:
+            if name not in out:
+                out.append(name)
+    return out
+
+
 def test_every_stage_of_deploy_is_a_playbook_site_imports_in_its_order():
     deploy = recipes.recipe_for("site.yml")
-    imported = [entry["ansible.builtin.import_playbook"] for entry in yaml.safe_load((ROOT / "site.yml").read_text())]
+    imported = [name for name in playbooks_run("site.yml") if name != "site.yml"]
     assert not set(DEPLOY_ALONE) & set(imported), "site.yml imports it now: take it out of DEPLOY_ALONE"
     assert [stage.plays[0] for stage in deploy.stages] == imported + DEPLOY_ALONE
+    assert set(deploy.playbooks) == {"site.yml", *imported, *DEPLOY_ALONE}, "just deploy <playbook> draws each"
 
 
 def imported_task_files(role):

@@ -2,6 +2,7 @@
 paths:
   - "roles/proxmox_tailscale/**"
   - "group_vars/proxmox/tailscale.yml"
+  - "group_vars/all/tailscale.yml"
   - "tests/unit/test_proxmox_tailscale_filters.py"
   - "tests/integration/proxmox_tailscale.yml"
   - "tests/integration/test_tailscale.py"

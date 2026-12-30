@@ -1,0 +1,55 @@
+---
+# tailnet.yml's play on this machine: this repo's group_vars for the policy, the play's pre-tasks and its role. The
+# settings local.yml would give, and a scratch tailscale_policy_dir, come from the test as extra vars.
+# test_roles.py checks the pre-tasks and roles are tailnet.yml's.
+- name: Render the tailnet's policy for the test
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - ../../group_vars/all/storage.yml
+    - ../../group_vars/all/switches.yml
+    - ../../group_vars/all/tailscale.yml
+    - ../../group_vars/all/timemachine.yml
+  pre_tasks:
+    - name: Refuse a switch given on the command line
+      ansible.builtin.assert:
+        that: switches_error | length == 0
+        fail_msg: "{{ switches_error | join(' ') }}"
+        quiet: true
+      tags: [always]
+    # A misspelt NAS address would read as no NAS, and the policy would grant every port on the whole LAN, the NAS's
+    # NFS included.
+    - name: Refuse NAS settings that come without a NAS address
+      ansible.builtin.assert:
+        that: nas_section_error | length == 0
+        fail_msg: "{{ nas_section_error }}"
+        quiet: true
+      tags: [always]
+    # Before the skip below, which reads tailscale_on as a boolean.
+    - name: Refuse Tailscale settings that make no sense
+      ansible.builtin.assert:
+        that: tailscale_settings_error | length == 0
+        fail_msg: "{{ tailscale_settings_error }}"
+        quiet: true
+      tags: [always]
+    # The policy grants a Mac that backs up over the tailnet its SMB on the NAS, so its section is read here too.
+    - name: Refuse an incomplete Time Machine section
+      ansible.builtin.assert:
+        that: timemachine_settings_error | length == 0
+        fail_msg: "{{ timemachine_settings_error | join(' ') }}"
+        quiet: true
+      tags: [always]
+    - name: Say why the tailnet's policy is skipped
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'tailscale_enabled is false' if tailscale_enabled is defined
+             else 'Neither tailscale_enabled nor tailscale_advertise_routes is set' }} in group_vars/all/local.yml, so
+          this setup has no remote access through Tailscale, and no tailnet policy to render.
+      when: not tailscale_on
+      tags: [always]
+    - name: Skip the tailnet's policy without Tailscale
+      ansible.builtin.meta: end_host
+      when: not tailscale_on
+      tags: [always]
+  roles:
+    - role: tailscale_policy
