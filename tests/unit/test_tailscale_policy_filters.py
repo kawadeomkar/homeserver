@@ -39,6 +39,17 @@ SSH = {"action": "check", "src": [MEMBER], "dst": ["autogroup:self"], "users": [
 HOST_GRANT = {"src": [MEMBER], "dst": [TAG], "ip": ["*"]}
 SELF_GRANT = {"src": [MEMBER], "dst": ["autogroup:self"], "ip": ["*"]}
 NAS_DENIED = [f"{NAS}:2049", f"{NAS}:111", f"{NAS}:22", f"{NAS}:445"]
+# Routes in no form roles/proxmox_tailscale takes: a bare address, a netmask (built, since gitleaks takes one written
+# out for an address), a blank, a trailing newline, a leading zero in the prefix length, host bits set, and IPv6.
+NOT_CIDR = [
+    "192.0.2.20",
+    "192.0.2.0/" + ".".join(["255"] * 3 + ["0"]),
+    " 192.0.2.0/24",
+    "192.0.2.0/24\n",
+    "192.0.2.0/024",
+    "192.0.2.5/24",
+    "2001:db8::/32",
+]
 
 
 def inputs(**given):
@@ -304,6 +315,59 @@ def test_the_extras_never_replace_the_base_or_change_a_section_s_kind(extra, exp
         assert error.startswith(text), error
 
 
+def test_a_route_is_taken_only_in_the_form_the_host_s_role_takes():
+    """The policy's play runs first in proxmox.yml: a route it took and the host's play refused would have the
+    policy written for it before the host's play stopped. Both roles refuse the same routes, each quoted."""
+    (error,) = tp.errors(inputs(routes=[LAN, *NOT_CIDR]))
+    assert error.startswith("tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form"), error
+    assert [route for route in [LAN, *NOT_CIDR] if json.dumps(route) in error] == NOT_CIDR, error
+    ipv4 = [route for route in NOT_CIDR if ":" not in route]
+    assert pt.malformed_routes([LAN, *NOT_CIDR]) == ipv4, "roles/proxmox_tailscale refuses the same, IPv6 apart"
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        pytest.param(
+            {"TagOwners": {TAG: ["you@example.com"]}},
+            ["tailscale_policy_extra names TagOwners, which Tailscale may read as tagOwners"],
+            id="tag-owners",
+        ),
+        pytest.param(
+            {"Tests": [], "GRANTS": []},
+            [
+                "tailscale_policy_extra names Tests, which Tailscale may read as tests",
+                "tailscale_policy_extra names GRANTS, which Tailscale may read as grants",
+            ],
+            id="tests-and-grants",
+        ),
+        pytest.param(
+            {"autoApprovers": {"Routes": {LAN: ["tag:other"]}}},
+            ["tailscale_policy_extra's autoApprovers names Routes, which Tailscale may read as routes"],
+            id="approver-routes",
+        ),
+        pytest.param(
+            {"nodeAttrs": [], "NodeAttrs": []},
+            ["tailscale_policy_extra names NodeAttrs, which Tailscale may read as nodeAttrs"],
+            id="a-known-section-twice",
+        ),
+        pytest.param(
+            {"randomizeClientPort": True, "RandomizeClientPort": False},
+            ["tailscale_policy_extra names both randomizeClientPort and RandomizeClientPort"],
+            id="two-spellings-of-a-setting",
+        ),
+    ],
+)
+def test_a_section_spelt_in_another_case_is_refused(extra, expected):
+    """Tailscale may match the policy's keys without regard to case, as Go's encoding/json does: an extra section
+    spelt TagOwners could then be read as tagOwners and replace the project's entries there, so it is refused, and so
+    are two spellings of one section."""
+    errors = tp.errors(inputs(extra=extra))
+    assert len(errors) == len(expected), errors
+    for error, text in zip(errors, expected, strict=True):
+        assert error.startswith(text), error
+
+
 def test_a_section_the_base_has_in_another_setup_still_merges():
     """Without a NAS the base has no ipsets: the extras' then is the section, after the base's."""
     data = rendered(inputs(nas=[], extra={"ipsets": {"ipset:other": ["add 198.51.100.0/24"]}}))
@@ -319,7 +383,7 @@ def test_a_section_the_base_has_in_another_setup_still_merges():
             {"routes": ["192.0.2.5/24", "2001:db8::/64"]},
             [
                 "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form, with no host bits set "
-                "(192.0.2.0/24); these are not: 192.0.2.5/24, 2001:db8::/64."
+                '(192.0.2.0/24); these are not: "192.0.2.5/24", "2001:db8::/64".'
             ],
             id="routes",
         ),

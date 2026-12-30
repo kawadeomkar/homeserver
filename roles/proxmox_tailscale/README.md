@@ -136,7 +136,7 @@ chain drops by default, and the tailnet's traffic to the node and Tailscale's ow
 | Variable | Default | Meaning |
 |---|---|---|
 | `proxmox_tailscale_enabled` | `false` | Run Tailscale on the node; false, the role does nothing; true without routes, the node joins the tailnet alone |
-| `proxmox_tailscale_advertise_routes` | `[]` | The LAN prefixes to advertise, IPv4, in CIDR form, which need `proxmox_tailscale_enabled`; empty, the node forwards nothing from the tailnet |
+| `proxmox_tailscale_advertise_routes` | `[]` | The LAN prefixes to advertise, IPv4, in CIDR form with no host bits set (`tailscale set` refuses those), which need `proxmox_tailscale_enabled`; empty, the node forwards nothing from the tailnet. `roles/tailscale_policy`, which runs first in `proxmox.yml`, refuses the same routes |
 | `proxmox_tailscale_advertise_wider` | `0` | How many bits wider than given each route is advertised (`192.0.2.0/24`, one bit wider, is `192.0.2.0/23`), at most its prefix length; the guard still forwards to the routes as given alone |
 | `proxmox_tailscale_tags` | `[]` | The tags the node joins with, each `tag:<name>`; at least one once enabled, since an untagged node's key expires |
 | `proxmox_tailscale_auth_key` | `""` | A one-off auth key, read only while the node is logged out (`no_log`) |
@@ -275,7 +275,9 @@ URL serving a fake signing key, and the addresses RFC 5737's, so nothing reaches
 
 From a fresh host, a dry run changes nothing and says what it would do; the first run installs Tailscale, loads the
 guard, turns on forwarding and logs the node in, in that order; a second run and a dry run after it change nothing;
-drift is corrected by one run and left alone by the next. The tests also cover a node stopped by hand, brought back up
+drift is corrected by one run and left alone by the next. `tests/unit/test_proxmox_tailscale_filters.py` holds the
+routes `proxmox_tailscale_malformed_routes` refuses (a bare address, a netmask, a blank, a leading zero, host bits),
+and `tests/unit/test_tailscale_policy_filters.py` that the policy's role refuses the same. The tests also cover a node stopped by hand, brought back up
 without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused; the key
 never reaching an argument list or Ansible's output; the signing key never fetched again once it is on the node, by a
 run or a dry run (asked for on every run, it made each dry run on the real host report a change); an upgrade installed

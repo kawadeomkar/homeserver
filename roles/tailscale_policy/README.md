@@ -67,6 +67,9 @@ in YAML. Merged into the base by these rules:
 - **Any other key** (a setting such as `randomizeClientPort`, or a section Tailscale adds later) passes through as
   given, unless the base sets it too, which is refused as above.
 - **A section of the wrong kind** (a list where the policy has a mapping) is refused, naming it.
+- **A section spelt in another case** (`TagOwners`, `Tests`, `autoApprovers.Routes`) is refused, and so are two
+  spellings of one key (`nodeAttrs` and `NodeAttrs`): Tailscale may match the policy's keys without regard to case, as
+  Go's `encoding/json` does, and would then read `TagOwners` as `tagOwners`, replacing the project's entries there.
 
 A section the base lacks in this setup comes after the base's sections, in the order given, and each place the extras
 begin carries a comment saying where they come from. Grants only add access, so an extra cannot narrow what the base
@@ -166,7 +169,7 @@ logins nor the token.
 | Variable | Default | Meaning |
 |---|---|---|
 | `tailscale_policy_tag` | `""` | The tag the host joins with, `tag:<name>` |
-| `tailscale_policy_routes` | `[]` | The LAN's prefixes the host advertises, IPv4 in CIDR form, no host bits |
+| `tailscale_policy_routes` | `[]` | The LAN's prefixes the host advertises, IPv4 in CIDR form, as `roles/proxmox_tailscale` takes them |
 | `tailscale_policy_routes_wider` | `0` | How many bits wider than given the host advertises each |
 | `tailscale_policy_nas` | `[]` | The NAS's IPv4 addresses |
 | `tailscale_policy_proxmox_address` | `""` | The host's LAN address, which the marker names the setup by; with routes, the tests reach its UI there |
@@ -185,7 +188,10 @@ logins nor the token.
 | `tailscale_policy_write_command` | `""` | The command NEXT STEPS names for a write a dry run found |
 
 Each input the role refuses gets a sentence naming the variable (`tasks/main.yml`'s first task, through
-`filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`).
+`filter_plugins/tailscale_policy.py`'s `tailscale_policy_errors`). The routes are refused exactly as
+`roles/proxmox_tailscale` refuses its own: anything but an IPv4 network written as Python's `ipaddress` writes it
+back, so a bare address, a netmask, a blank, a leading zero or host bits. This play runs first in `proxmox.yml`, and
+a route it took that the host's play refused would have the policy written for it before the host's play stopped.
 
 ## This repository's tailnet
 
@@ -246,20 +252,22 @@ and the `ETag` after a write.
 
 `tests/unit/test_tailscale_policy_filters.py` renders each of the runbook's variants (routes and a NAS, routes without
 one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the
-same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider`, the NAS named once, a
-comment above every entry, the extras merged by each rule and marked where they begin, and every refusal's message.
+same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused
+against its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by
+each rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, and a
-directory inside the repository is refused. With the client, against `tests/integration/fake_tailscale_api.py` (an HTTPS
-server on loopback with a CA of the test's own, written from the answers above): a hand-written policy refused, then
-taken over with the switch, backed up and locked, and a second run that only reads; a dry run with a read-only token
-that writes nothing; a save in the console, another setup's marker, a policy whose tests fail, a 412, a wrong client,
-a rate limit and a refused lock, each with its message and nothing written; a backup written back; and no call at all
-without the client. The secret and the tokens never reach the output. `tests/integration/test_status.py` reads the
-policy through `just status`'s play against the same fake, refused, taken over, matching and saved since, with three
-reads each and nothing written. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals and the
-shared values both roles read.
+directory inside the repository and a route the host's play refuses are refused before anything is written. With the
+client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on loopback with a CA of the test's own,
+written from the answers above): a hand-written policy refused, then taken over with the switch, backed up and locked,
+and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the console, another
+setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with its message
+and nothing written; a backup written back; and no call at all without the client. The secret and the tokens never
+reach the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same
+fake, refused, taken over, matching and saved since, with three reads each and nothing written.
+`tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that
+`proxmox.yml` stops at this play's refusal of such a route, before the host's play starts.
 
 ## Reference
 
