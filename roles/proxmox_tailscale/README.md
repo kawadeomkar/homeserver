@@ -3,7 +3,9 @@
 Joins a Proxmox VE node to a tailnet, and with routes makes it the LAN's Tailscale subnet router. With
 `proxmox_tailscale_enabled` alone, the node is a tailnet device of its own, reachable at its tailnet address, and
 forwards nothing from the tailnet. With routes, it also advertises the LAN's prefixes, so every VM on its bridge, and
-every other host on those prefixes, answers from the tailnet at its LAN address without Tailscale of its own.
+every other host on those prefixes, answers from the tailnet at its LAN address without Tailscale of its own. It may
+advertise each wider than given (`proxmox_tailscale_advertise_wider`), so that a device at home that picks the most
+specific route, as macOS does, stays off the tunnel; the guard still forwards to the prefixes as given alone.
 Tailscale masquerades that traffic to the node's own address, so nothing on the LAN needs a route back. Either way
 the node runs Tailscale behind a forwarding guard of its own. With only its defaults the role changes nothing; with
 `proxmox_tailscale_enabled` false it does nothing at all.
@@ -81,15 +83,19 @@ It is an nftables table of its own, `inet tailnet_guard`, in `proxmox_tailscale_
 at priority `filter - 10`. A drop in any nftables base chain is final, so the guard holds whatever Tailscale's own
 rules (iptables or nftables) and Proxmox's firewalls accept. It:
 
-- drops everything from `tailscale0` to `proxmox_tailscale_guard_hosts`, except `proxmox_tailscale_guard_allow`. It
-  is an allow-list because an NFS server's mountd, statd and lock manager listen on random ports. A host is guarded
-  at the addresses listed, so list every address it answers on;
-- drops everything from `tailscale0` outside the advertised prefixes, and IPv6, as Tailscale advises a subnet
-  router's firewall to deny forwarding by default;
+- drops everything from `tailscale0` to `proxmox_tailscale_guard_hosts`, except `proxmox_tailscale_guard_allow`, which
+  every tailnet client may reach, and `proxmox_tailscale_guard_allow_from`, which one client alone may, matched by its
+  tailnet address. The guard sees that address because it filters forwarded packets, before Tailscale masquerades
+  them. It is an allow-list because an NFS server's mountd, statd and lock manager listen on random ports. A host is
+  guarded at the addresses listed, so list every address it answers on;
+- drops everything from `tailscale0` outside `proxmox_tailscale_advertise_routes`, as given, and IPv6, as Tailscale
+  advises a subnet router's firewall to deny forwarding by default. Advertised wider, the rest of the wider prefix,
+  which Tailscale does deliver to the node, is dropped here: the wider route only steers devices, and reaches nothing
+  new;
 - drops new connections from the LAN into the tailnet, the host-side equivalent of `--stateful-filtering`.
 
-The rules run in that order, so a guarded host's allowed ports pass the guard even outside the advertised
-prefixes, and on a node without routes, which has none. Tailscale delivers neither: tailscaled drops a packet for
+The rules run in that order, so a guarded host's allowed ports pass the guard even outside the prefixes, and on a
+node without routes, which has none. Tailscale delivers neither unless it is advertised: tailscaled drops a packet for
 an address the node neither holds nor advertises, before it reaches the kernel.
 
 **How it is loaded.** Its unit, `tailnet-guard.service`, loads it before `network-pre.target` and before
@@ -130,12 +136,14 @@ chain drops by default, and the tailnet's traffic to the node and Tailscale's ow
 |---|---|---|
 | `proxmox_tailscale_enabled` | `false` | Run Tailscale on the node; false, the role does nothing; true without routes, the node joins the tailnet alone |
 | `proxmox_tailscale_advertise_routes` | `[]` | The LAN prefixes to advertise, IPv4, in CIDR form, which need `proxmox_tailscale_enabled`; empty, the node forwards nothing from the tailnet |
+| `proxmox_tailscale_advertise_wider` | `0` | How many bits wider than given each route is advertised (`192.0.2.0/24`, one bit wider, is `192.0.2.0/23`), at most its prefix length; the guard still forwards to the routes as given alone |
 | `proxmox_tailscale_tags` | `[]` | The tags the node joins with, each `tag:<name>`; at least one once enabled, since an untagged node's key expires |
 | `proxmox_tailscale_auth_key` | `""` | A one-off auth key, read only while the node is logged out (`no_log`) |
 | `proxmox_tailscale_settings` | `{}` | Preferences kept with `tailscale set`, by its flag names, each a boolean or a string; not `advertise-routes` or `advertise-tags` |
 | `proxmox_tailscale_upgrade` | `false` | Upgrade Tailscale on every run; false leaves an installed release alone, though an upgrade of the whole node, such as `roles/proxmox_apt`'s, still upgrades it |
 | `proxmox_tailscale_guard_hosts` | `[]` | IPv4 addresses that tailnet clients may reach only on `proxmox_tailscale_guard_allow` |
 | `proxmox_tailscale_guard_allow` | `[]` | The ports still reachable on them, each `tcp/<port>` or `udp/<port>` |
+| `proxmox_tailscale_guard_allow_from` | `[]` | What one tailnet client alone may also reach on them, each `{source, host, port}`: the client's tailnet IPv4 address, one of `proxmox_tailscale_guard_hosts`, and `tcp/<port>` or `udp/<port>` |
 | `proxmox_tailscale_suite` | `""` | The Debian release for Tailscale's repository; empty reads it from the node's `/etc/os-release` |
 | `proxmox_tailscale_repository` | `https://pkgs.tailscale.com/stable/debian` | Tailscale's Debian repository, which also serves its signing key |
 | `proxmox_tailscale_keyring` | `/usr/share/keyrings/tailscale-archive-keyring.gpg` | Where the signing key goes |
@@ -156,12 +164,16 @@ The node of a LAN whose NFS server exports to it, kept current, with Tailscale's
 # group_vars/proxmox.yml
 proxmox_tailscale_enabled: true
 proxmox_tailscale_advertise_routes: [192.0.2.0/24]
+# Advertised as 192.0.2.0/23, so a Mac at home keeps its own route to the /24.
+proxmox_tailscale_advertise_wider: 1
 proxmox_tailscale_tags: [tag:homeserver]
 proxmox_tailscale_auth_key: "{{ vault_tailscale_auth_key }}"
 proxmox_tailscale_settings: {accept-routes: false, accept-dns: false, ssh: false, auto-update: false}
 proxmox_tailscale_upgrade: true
 proxmox_tailscale_guard_hosts: [192.0.2.10]
 proxmox_tailscale_guard_allow: [tcp/443]
+# One tailnet device, at its tailnet address, may also reach the NAS's SMB.
+proxmox_tailscale_guard_allow_from: [{source: "<the device's tailnet address>", host: 192.0.2.10, port: tcp/445}]
 ```
 
 Without `proxmox_tailscale_advertise_routes`, the same node joins the tailnet alone: it is reachable at its tailnet
@@ -188,7 +200,14 @@ remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/
   routes is refused, as a contradiction. With neither, the role runs no command and nothing is installed.
 - **The routes** are `tailscale_advertise_routes`, the LAN's prefix: every VM on the host's bridge, the NAS and the
   router then answer from the tailnet without Tailscale of their own. With `tailscale_enabled` alone, the host joins
-  the tailnet as a device of its own.
+  the tailnet as a device of its own. The host advertises each one bit wider (`proxmox_tailscale_advertise_wider: 1`),
+  which the tailnet policy's auto-approver names: a Mac at home with Tailscale on, backing up to the NAS among other
+  things, then reaches the LAN by its own, more specific route, rather than through the host. With the LAN's own
+  prefix the two routes would tie, and Tailscale's documentation does not say which one a device takes. Linux is not
+  steered at all: tailscaled's policy routing reads the tailnet's routes before the main table, whatever their length
+  (its rule seen from a real tailscaled 1.106 in a network namespace on a testing VM, the route put in its table by
+  hand; `scripts/runbooks/tailscale.md`, section 8). A host that
+  advertised the LAN's own prefix before needs the approver changed first (`scripts/runbooks/tailscale.md`).
 - **The tag** is `tag:homeserver`: Tailscale turns key expiry off for a tagged node by default (the role reports a
   key that expires all the same), and the tailnet's policy grants by tag.
 - **The auth key** is the vault's `vault_tailscale_auth_key`, a one-off, pre-approved key tagged `tag:homeserver`,
@@ -206,11 +225,32 @@ remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/
   `tcp/443`, the NAS's web UI and API, allowed. Every address, not only the one the storages mount: NFS answers on all
   of them, and with only the bootstrap address the shares are exported while `roles/proxmox_storage`, later in the
   run, refuses to mount them. Without a NAS the guard guards no host and keeps its other rules.
+- **What one client alone may reach** is the NAS's SMB, `tcp/445`, at each of those addresses, for each Mac that backs
+  up to the NAS over the tailnet: an active Mac in `timemachine_backups` with a `tailnet_address`
+  (`group_vars/all/timemachine.yml`), its own Tailscale address. That Mac's share stops refusing the Proxmox host's
+  address, which its connections carry once masqueraded (`group_vars/nas/timemachine.yml`), so the guard is what keeps
+  every other tailnet client from SMB, and the Mac's login and password what keep the rest out, as on the LAN.
+  `proxmox.yml` asserts the Time Machine section's check for it. No Mac, or a retired one, lets nothing through.
+- **When Tailscale moves to the router.** Tailscale is to leave this host for the OPNsense router, and this role to be
+  deleted after that cutover (the owner's decision of 2026-11-08). Two things built here for a Mac's backups over the
+  tailnet go with it, so the change that moves Tailscale builds them again on the router, or they are lost:
+  - **The wider route.** The router advertises the LAN one bit wider too, the prefix the policy's auto-approver
+    already names; with the LAN's own prefix, a Mac at home would tie its own route with the router's and could back
+    up through the tunnel. The guard's fence to the LAN's own prefix has no counterpart there: `os-tailscale` carries
+    subnet routes in userspace (netstack), which pf never sees, and dials what a client asks for in the whole wider
+    prefix itself, so the tailnet policy's grants, which name the LAN's own prefix and its addresses, become the only
+    fence.
+  - **The Mac's SMB opening.** `proxmox_tailscale_guard_allow_from` goes with the role, and through netstack every
+    tailnet client reaches the NAS from the router's LAN address instead of this host's. The SMB shares
+    (`group_vars/nas/timemachine.yml` and `group_vars/nas/windowsbackup.yml`) then refuse the router's address in
+    place of this host's (`TODO.md` says how), the Mac's share accepts it, and the tailnet policy's grant from the
+    Mac's address alone keeps every other tailnet client off SMB.
 
 **Why the NAS needs the guard.** The subnet router masquerades every tailnet client to the Proxmox host's address,
 which is exactly the address the NAS exports the VM disks and backups to, with root kept as root. Two controls keep
-tailnet clients to the NAS's web UI, each enough alone: the tailnet policy's grants, kept by hand in the admin console
-(`scripts/runbooks/tailscale.md`), and this role's fail-closed guard. Both are allow-lists, because the NAS's mountd,
+tailnet clients to the NAS's web UI, and a Mac given a tailnet address to its SMB besides, each enough alone: the
+tailnet policy's grants, kept by hand in the admin console (`scripts/runbooks/tailscale.md`), and this role's
+fail-closed guard. Both are allow-lists, because the NAS's mountd,
 statd and lock manager use random ports, so a list of NFS ports to block would miss them. A proxy on the host itself
 connects from the trusted address, unseen by the guard (What it cannot see, under The guard): Tailscale Serve with a
 non-local target, `ssh -L`, SDN Simple-zone SNAT, or `tailscaled` with `TS_DEBUG_NETSTACK_SUBNETS=1`.
@@ -233,7 +273,8 @@ guard, turns on forwarding and logs the node in, in that order; a second run and
 drift is corrected by one run and left alone by the next. The tests also cover a node stopped by hand, brought back
 up without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused;
 the key never reaching an argument list or Ansible's output; an upgrade installed only when asked for; the guard's
-hosts following the setup (none without a NAS, the bootstrap address alone, both addresses); the guard reloaded and
+hosts following the setup (none without a NAS, the bootstrap address alone, both addresses); a Mac that backs up over
+the tailnet let through to the NAS's SMB alone, at both addresses, until it is retired; the guard reloaded and
 never restarted, since the fake's `systemctl` refuses a plain restart of the guard, which would restart `tailscaled`
 through its drop-in; Debian's `nftables.service` refused enabled or running; a `tailscaled` without `tailscale0`
 refused before it logs in, in a dry run too; the node alone without routes, forwarding left as it is; routes taken out,
@@ -245,8 +286,11 @@ comma-separated string; and `dns status --json` as the workstation's own 1.102 p
 rest, `up` and `set` among it, is written from Tailscale 1.104's flags, not captured from the host.
 `tests/unit/test_proxmox_tailscale_filters.py` covers the filter plugin with Tailscale 1.104.2's shapes and nft
 1.1.3's listing of the guard's table, captured on a real host, every address and name replaced (the tailnet's built at
-run time, since the leak checks refuse a tailnet name or a CGNAT address in the repository).
-`tests/policy/test_roles.py` resolves the inventory in each setup: the guard's hosts, the switch from
+run time, since the leak checks refuse a tailnet name or a CGNAT address in the repository). The set one client alone
+may reach was written from nft's syntax, not captured from the host: its file was checked, loaded and listed with a real
+nft 1.0.9 on a testing VM, whose listing the test copies.
+`tests/policy/test_roles.py` resolves the inventory in each setup: the guard's hosts and what a Mac over the tailnet
+adds to the guard and its share, the switch from
 `tailscale_enabled` or routes, and each input refusal's message. `tests/integration/test_status.py` reads a seeded
 host's Tailscale through the same fake.
 

@@ -18,9 +18,10 @@
       {{ _reads.status | default(proxmox_tailscale_status_reads)
          | proxmox_tailscale_status(_reads.prefs | default(none), _reads.serve | default(none),
                                     _reads.table | default(none), _reads.forwarding | default(none),
-                                    proxmox_tailscale_advertise_routes, proxmox_tailscale_tags,
+                                    proxmox_tailscale_advertised, proxmox_tailscale_tags,
                                     proxmox_tailscale_settings, proxmox_tailscale_guard_hosts,
-                                    proxmox_tailscale_guard_allow) }}
+                                    proxmox_tailscale_guard_allow, proxmox_tailscale_guard_allow_from,
+                                    proxmox_tailscale_advertise_routes) }}
   vars:
     # A host that did not answer has no results: its registered result says why.
     _reads: "{{ proxmox_tailscale_status_reads.results | default({}) }}"

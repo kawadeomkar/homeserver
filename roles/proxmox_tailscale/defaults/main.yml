@@ -8,6 +8,9 @@ proxmox_tailscale_enabled: false
 # The LAN prefixes the node advertises to the tailnet, IPv4, in CIDR form, which need proxmox_tailscale_enabled. Empty,
 # the node advertises none and forwards nothing from the tailnet.
 proxmox_tailscale_advertise_routes: []
+# How many bits wider than given the node advertises each route: 0 advertises them as given. The guard still lets
+# tailnet clients reach the routes as given, and nothing else (templates/tailnet-guard.nft.j2).
+proxmox_tailscale_advertise_wider: 0
 # The tags the node joins with, each tag:<name>. A tagged node's key never expires.
 proxmox_tailscale_tags: []
 # A one-off auth key, read only while the node is logged out. Comes from the vault.
@@ -22,6 +25,9 @@ proxmox_tailscale_upgrade: false
 proxmox_tailscale_guard_hosts: []
 # The ports still reachable on those hosts from the tailnet, each tcp/<port> or udp/<port>.
 proxmox_tailscale_guard_allow: []
+# What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet
+# address, the guarded host and tcp/<port> or udp/<port>.
+proxmox_tailscale_guard_allow_from: []
 
 # The Debian release for Tailscale's repository. Empty reads VERSION_CODENAME from the node's /etc/os-release.
 proxmox_tailscale_suite: ""

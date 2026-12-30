@@ -23,6 +23,10 @@ argument_specs:
         elements: str
         default: []
         description: The LAN prefixes to advertise, IPv4, in CIDR form, which need proxmox_tailscale_enabled. Empty, the node advertises none.
+      proxmox_tailscale_advertise_wider: &proxmox_tailscale_advertise_wider
+        type: int
+        default: 0
+        description: How many bits wider than given each route is advertised; the guard still forwards to the routes as given alone. 0 advertises them as given.
       proxmox_tailscale_tags: &proxmox_tailscale_tags
         type: list
         elements: str
@@ -51,6 +55,13 @@ argument_specs:
         elements: str
         default: []
         description: The ports still reachable on the guarded hosts, each tcp/<port> or udp/<port>.
+      proxmox_tailscale_guard_allow_from: &proxmox_tailscale_guard_allow_from
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet
+          IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
       proxmox_tailscale_suite:
         type: str
         default: ""
@@ -89,7 +100,9 @@ argument_specs:
         entry is kept. Never fails, and a node that does not answer is recorded as such.
     options:
       proxmox_tailscale_advertise_routes: *proxmox_tailscale_advertise_routes
+      proxmox_tailscale_advertise_wider: *proxmox_tailscale_advertise_wider
       proxmox_tailscale_tags: *proxmox_tailscale_tags
       proxmox_tailscale_settings: *proxmox_tailscale_settings
       proxmox_tailscale_guard_hosts: *proxmox_tailscale_guard_hosts
       proxmox_tailscale_guard_allow: *proxmox_tailscale_guard_allow
+      proxmox_tailscale_guard_allow_from: *proxmox_tailscale_guard_allow_from

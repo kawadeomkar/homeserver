@@ -1,0 +1,5 @@
+---
+# Worked out, never set. The routes the node advertises: proxmox_tailscale_advertise_routes, each
+# proxmox_tailscale_advertise_wider bits wider (filter_plugins/proxmox_tailscale.py). The guard's own set of routes is
+# proxmox_tailscale_advertise_routes, as given.
+proxmox_tailscale_advertised: "{{ proxmox_tailscale_advertise_routes | proxmox_tailscale_wider(proxmox_tailscale_advertise_wider) }}"
