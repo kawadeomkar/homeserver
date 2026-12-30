@@ -75,6 +75,12 @@
       {%- elif not unmet -%}on
       {%- else -%}off
       {%- endif -%}
+    # The command that makes the write a dry run found: this run's, with its switch; a restore names the very backup
+    # the dry run found, which latest may no longer be.
+    _tailscale_policy_command: >-
+      {{ tailscale_policy_write_command
+         ~ (' -e tailscale_policy_restore=' ~ _tailscale_policy_restore_file | basename if _tailscale_policy_restore
+            else ' -e tailscale_policy_overwrite=true' if tailscale_policy_overwrite | bool else '') }}
     # What the run did, a line for the policy and one for the lock, the first the gist.
     _tailscale_policy_report: >-
       {%- set plan = _tailscale_policy_plan -%}
@@ -345,7 +351,7 @@
           homeserver_next:
             tailscale:
               policy: >-
-                {{ {'text': _tailscale_policy_report[0], 'command': tailscale_policy_write_command}
+                {{ {'text': _tailscale_policy_report[0], 'command': _tailscale_policy_command}
                    if _tailscale_policy_plan.action == 'write' and ansible_check_mode else {} }}
               policy_lock: >-
                 {{ {'text': _tailscale_policy_report[-1]}

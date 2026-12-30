@@ -144,7 +144,9 @@ setup's policy again, unless `local.yml` has changed to match the backup; any ot
 write replaced, say) is refused as a policy saved elsewhere, until `-e tailscale_policy_overwrite=true`.
 
 **Check mode** runs steps 1 to 5 (the check saves nothing) with a read-only token and says what the write would
-change; nothing is backed up or written, and NEXT STEPS records the write to make (`just deploy tailnet`).
+change; nothing is backed up or written, and NEXT STEPS records the write to make: `just deploy tailnet`, with the dry
+run's switch, `-e tailscale_policy_overwrite=true` or `-e tailscale_policy_restore=<file>`, the latter naming the very
+backup the dry run found, which `latest` may no longer be when it runs.
 
 **The console's lock** (`tailscale_policy_lock`), once the policy is written: `GET /settings`, and when what the
 `PATCH` sets differs, `aclsExternallyManagedOn` off or, when there is a `tailscale_policy_lock_link`, the link another,
@@ -272,8 +274,9 @@ written from the answers above): a hand-written policy refused, then taken over 
 and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the console, another
 setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with its message
 and nothing written, a failed write's backup left `.pending` and passed over by `latest`; a backup written back, by its
-name however the directory is spelt, and one cut short refused with the role's own message; a lock with no link to give
-left alone, a second run changing nothing; and no call at all without the client. The secret and the tokens never
+name however the directory is spelt, and one cut short refused with the role's own message; NEXT STEPS after a dry run
+naming its switch, or the backup it found; a lock with no link to give left alone, a second run changing nothing; and no
+call at all without the client. The secret and the tokens never
 reach the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same
 fake, refused, taken over, matching and saved since, with three reads each and nothing written, and says when the
 policy was last written after a write that failed.

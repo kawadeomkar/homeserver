@@ -389,6 +389,24 @@ def test_a_backup_named_by_its_file_is_found_however_the_directory_is_spelt(api,
     assert api.state()["policy"] == HAND_WRITTEN
 
 
+def test_a_dry_run_records_the_command_it_stood_for(api, tmp_path):
+    """NEXT STEPS names the command a dry run stood for, with its switches: the overwrite, or the restore of the very
+    backup the dry run found; each, run as recorded, does what the dry run showed."""
+    result = written(api, tmp_path, check=True, tailscale_policy_overwrite=True)
+    said = next_steps(result[2])["tailscale"]["policy"]
+    assert said["command"] == "just deploy tailnet -e tailscale_policy_overwrite=true", said
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the overwrite, as recorded")
+    more = {"tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}}}
+    result = written(api, tmp_path, check=True, **more)
+    assert next_steps(result[2])["tailscale"]["policy"]["command"] == "just deploy tailnet", "no switch, none named"
+    result = written(api, tmp_path, check=True, tailscale_policy_restore="latest")
+    said = next_steps(result[2])["tailscale"]["policy"]
+    (backup,) = [p.name for p in (tmp_path / "policy" / "backups").glob("*.hujson")]
+    assert said["command"] == f"just deploy tailnet -e tailscale_policy_restore={backup}", said
+    expect(written(api, tmp_path, tailscale_policy_restore=backup), HOST, True, "the restore, as recorded")
+    assert api.state()["policy"] == HAND_WRITTEN
+
+
 def test_the_lock_is_left_alone_when_this_setup_has_no_link_to_give(api, tmp_path):
     """The lock is compared on what its PATCH sets: with no link to give (flux_sync_url over SSH), the link the lock
     carries stays, and a run neither PATCHes it nor reports a change."""
