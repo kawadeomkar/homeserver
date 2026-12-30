@@ -385,13 +385,42 @@ def _merge_section(section, name, kind, given, where, out):
         section.entries.extend(_value(None, entry, extra=True) for entry in given)
 
 
+def _spelt(names, known, where, out):
+    """The names refused for their case, each with a sentence in out. Tailscale may match the policy's keys without
+    regard to case, as Go's encoding/json does: an extra spelt TagOwners would then be read as tagOwners and replace
+    the project's entries there, and two spellings of one key would replace each other (README.md, "Your own
+    entries")."""
+    canonical = {name.lower(): name for name in known}
+    seen = {}
+    refused = set()
+    for name in names:
+        folded = str(name).lower()
+        if folded in canonical and name != canonical[folded]:
+            out.append(
+                f"tailscale_policy_extra{where} names {name}, which Tailscale may read as {canonical[folded]}, as it "
+                f"matches the policy's keys without regard to case: write it {canonical[folded]}."
+            )
+            refused.add(name)
+        elif folded in seen:
+            out.append(
+                f"tailscale_policy_extra{where} names both {seen[folded]} and {name}, which Tailscale may read as one "
+                "section, as it matches the policy's keys without regard to case: keep one."
+            )
+            refused.update((seen[folded], name))
+        seen.setdefault(folded, name)
+    return refused
+
+
 def merge(policy, extra):
     """The extras merged into the base, in place, and the list of what was refused (README.md, "Your own entries")."""
     out = []
     if not isinstance(extra, dict):
         return [f"tailscale_policy_extra must be a mapping of the policy's sections, not a {_kind(extra)}."]
     have = {section.key: section for section in policy.entries}
+    refused = _spelt(extra, (*MAPPINGS, *LISTS, "autoApprovers"), "", out)
     for name, given in extra.items():
+        if name in refused:
+            continue
         kind = "map" if name in MAPPINGS else "list" if name in LISTS else None
         if name == "autoApprovers":
             if not isinstance(given, dict):
@@ -403,7 +432,10 @@ def merge(policy, extra):
                 policy.entries.append(approvers)
                 have[name] = approvers
             inner = {entry.key: entry for entry in approvers.entries}
+            wrong_case = _spelt(given, APPROVERS, "'s autoApprovers", out)
             for key, value in given.items():
+                if key in wrong_case:
+                    continue
                 where = f"autoApprovers.{key}"
                 if key not in inner:
                     if key in APPROVERS and _kind(value) != ("mapping" if APPROVERS[key] == "map" else "list"):

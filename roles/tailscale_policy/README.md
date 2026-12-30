@@ -65,6 +65,9 @@ in YAML. Merged into the base by these rules:
 - **Any other key** (a setting such as `randomizeClientPort`, or a section Tailscale adds later) passes through as
   given, unless the base sets it too, which is refused as above.
 - **A section of the wrong kind** (a list where the policy has a mapping) is refused, naming it.
+- **A section spelt in another case** (`TagOwners`, `Tests`, `autoApprovers.Routes`) is refused, and so are two
+  spellings of one key (`nodeAttrs` and `NodeAttrs`): Tailscale may match the policy's keys without regard to case, as
+  Go's `encoding/json` does, and would then read `TagOwners` as `tagOwners`, replacing the project's entries there.
 
 A section the base lacks in this setup comes after the base's sections, in the order given, and each place the extras
 begin carries a comment saying where they come from. Grants only add access, so an extra cannot narrow what the base
@@ -153,7 +156,7 @@ kb/1193), and the home tailnet's held exactly that rule.
 one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the
 same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused
 against its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by
-each rule and marked where they begin, and every refusal's message.
+each rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, and a

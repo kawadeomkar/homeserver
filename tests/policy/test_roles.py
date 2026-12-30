@@ -2728,6 +2728,12 @@ def test_local_yml_s_routes_are_refused_first_by_the_policy_s_play(tmp_path):
         ),
         pytest.param(
             True,
+            {"tailscale_policy_extra": {"TagOwners": {"tag:homeserver": []}}},
+            "tailscale_policy_extra names TagOwners, which Tailscale may read as tagOwners",
+            id="extra-in-another-case",
+        ),
+        pytest.param(
+            True,
             {"tailscale_policy_extra": {"tagOwners": {"tag:homeserver": []}}},
             "tailscale_policy_extra sets tagOwners tag:homeserver, which the project's entries set to",
             id="extra-replaces-the-base",

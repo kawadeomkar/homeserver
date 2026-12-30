@@ -324,6 +324,49 @@ def test_a_route_is_taken_only_in_the_form_the_host_s_role_takes():
     assert pt.malformed_routes([LAN, *NOT_CIDR]) == ipv4, "roles/proxmox_tailscale refuses the same, IPv6 apart"
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        pytest.param(
+            {"TagOwners": {TAG: ["you@example.com"]}},
+            ["tailscale_policy_extra names TagOwners, which Tailscale may read as tagOwners"],
+            id="tag-owners",
+        ),
+        pytest.param(
+            {"Tests": [], "GRANTS": []},
+            [
+                "tailscale_policy_extra names Tests, which Tailscale may read as tests",
+                "tailscale_policy_extra names GRANTS, which Tailscale may read as grants",
+            ],
+            id="tests-and-grants",
+        ),
+        pytest.param(
+            {"autoApprovers": {"Routes": {LAN: ["tag:other"]}}},
+            ["tailscale_policy_extra's autoApprovers names Routes, which Tailscale may read as routes"],
+            id="approver-routes",
+        ),
+        pytest.param(
+            {"nodeAttrs": [], "NodeAttrs": []},
+            ["tailscale_policy_extra names NodeAttrs, which Tailscale may read as nodeAttrs"],
+            id="a-known-section-twice",
+        ),
+        pytest.param(
+            {"randomizeClientPort": True, "RandomizeClientPort": False},
+            ["tailscale_policy_extra names both randomizeClientPort and RandomizeClientPort"],
+            id="two-spellings-of-a-setting",
+        ),
+    ],
+)
+def test_a_section_spelt_in_another_case_is_refused(extra, expected):
+    """Tailscale may match the policy's keys without regard to case, as Go's encoding/json does: an extra section
+    spelt TagOwners could then be read as tagOwners and replace the project's entries there, so it is refused, and so
+    are two spellings of one section."""
+    errors = tp.errors(inputs(extra=extra))
+    assert len(errors) == len(expected), errors
+    for error, text in zip(errors, expected, strict=True):
+        assert error.startswith(text), error
+
+
 def test_a_section_the_base_has_in_another_setup_still_merges():
     """Without a NAS the base has no ipsets: the extras' then is the section, after the base's."""
     data = rendered(inputs(nas=[], extra={"ipsets": {"ipset:other": ["add 198.51.100.0/24"]}}))
