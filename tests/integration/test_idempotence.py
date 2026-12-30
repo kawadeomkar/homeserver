@@ -3047,13 +3047,16 @@ def home_assistant():
 
 
 def haos_vars(tmp_path, ha, nas=True, **more):
-    """The homeassistant test playbook's variables: the VM's MAC, the owner's password, the fake's port, short waits."""
+    """The homeassistant test playbook's variables: the VM's MAC, the owner's password, the fake's port, short waits.
+
+    The port goes in as haos_port, as local.yml gives it, never as haos_onboard_port: an extra var outranks the play's
+    vars, so that would skip the play's own haos_onboard_port line, and a play that lost it would still pass."""
     extra = {
         "fake_pve_state": str(tmp_path / "pve.json"),
         "truenas_static_address": "127.0.0.10/24" if nas else "",
         "haos_mac": mac(9),
         "vault_haos_owner_password": HAOS_PASSWORD,
-        "haos_onboard_port": ha["port"],
+        "haos_port": ha["port"],
         "haos_onboard_delay": 0,
         "haos_onboard_retries": 5,
         "haos_onboard_agent_retries": 5,
@@ -3425,6 +3428,49 @@ def test_app_scale_refusals_and_timeouts(tmp_path):
     rc, _, out = run("apps.yml", up, env=env)
     assert rc != 0 and "timed out waiting for the condition" in out, out[-3000:]
     assert deployments_of(state)["nextcloud/nextcloud"] == held(1), "nextcloud waits for its database"
+
+
+@pytest.mark.cluster
+def test_app_scale_when_the_api_does_not_answer(tmp_path):
+    """The cluster's API is asked one question, with a timeout, before anything is read. Unanswered, just suspend and
+    just resume are refused, naming the server tried, kubectl's reason and what to do; just suspend --all leaves the
+    apps as they are, says so and records why as left to look at, its dry run and a second run alike, changing
+    nothing. Once the API answers again, the same run stops the apps as ever."""
+    extra, env = apps_vars(tmp_path), talos_env(tmp_path)
+    state = Path(extra["fake_talos_state"])
+    apps_state(state, api_unreachable=True)
+    down, up = extra | {"apps_state": "down"}, extra | {"apps_state": "up"}
+    server = "https://127.0.0.30:6443"
+    reason = "kubectl: Unable to connect to the server: dial tcp 127.0.0.30:6443: connect: network is unreachable"
+
+    for check in (True, False):
+        rc, _, out = run("apps.yml", down, check=check, env=env)
+        assert rc != 0, out[-3000:]
+        assert f"The cluster's API at {server} did not answer within 10 s, so no app was scaled. {reason}" in out, out
+        assert "just status says whether the cluster's VMs run, and at which addresses; just suspend --all" in out, out
+    rc, _, out = run("apps.yml", up, env=env)
+    assert rc != 0 and f"The cluster's API at {server} did not answer within 10 s" in out, out[-3000:]
+
+    all_vms = down | {"cluster_vms": True}
+    for check in (True, False, False):
+        result = run("apps.yml", all_vms, check=check, env=env)
+        expect(result, "homeserver-k8s", changed=0, note=f"{'dry run of' if check else ''} down, the API unanswered")
+        verb = "Would leave" if check else "Left"
+        for line in (
+            f'"{verb} the apps as they are: the cluster\'s API at {server} did not answer within 10 s."',
+            f'"{reason}"',
+            '"The cluster\'s VMs are shut down next, each by its own orderly shutdown, which stops the apps with it."',
+        ):
+            assert line in result[2], result[2][-3000:]
+        text = f"find out why the cluster's API at {server} did not answer: the apps were left as they are"
+        assert next_steps(result[2]) == {"cluster": {"api": {"text": text}}}, result[2][-3000:]
+    assert read(state)["mutations"] == 0 and deployments_of(state) == UP
+
+    write(state, read(state) | {"api_unreachable": False})
+    result = run("apps.yml", all_vms, env=env)
+    expect(result, "homeserver-k8s", changed=True, note="down, the API answering again")
+    assert next_steps(result[2]) == {"cluster": {"api": ""}}, result[2][-3000:]
+    assert deployments_of(state)["homepage/homepage"] == held(2)
 
 
 @pytest.mark.cluster

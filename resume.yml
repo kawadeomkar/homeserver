@@ -4,6 +4,7 @@
 #   just resume --check
 #   just resume --only jellyfin,homeassistant
 # --all starts the cluster's VMs first, the control plane before the worker, and the apps wait for every node.
+# Without it, a cluster whose API does not answer (its VMs left stopped by just suspend --all) is refused, naming --all.
 # Without a cluster, or without Home Assistant, its play ends by itself.
 # An inventory made before the cluster has no kubernetes group, and the apps' play would match no host and end
 # without a word: refused here instead, as kubernetes.yml refuses it.
@@ -127,6 +128,11 @@
         # Accepted in --only besides the apps and groups: Home Assistant, which the next play takes.
         app_scale_other_names: "{{ ['homeassistant'] if haos_present else [] }}"
         app_scale_only: "{{ only_names }}"
+        # Bringing the apps back needs the API, so one that does not answer is refused. Its usual cause is the
+        # cluster's VMs stopped by just suspend --all, which this run starts only with --all: the refusal says so.
+        app_scale_unanswered_note: >-
+          just status says whether the cluster's VMs run, and at which addresses; just resume --all starts them first,
+          then waits for every node.
 
 # A play of its own on the Proxmox host. The apps' play, whose failure ends the run before this one, has refused any
 # name it does not know; without a cluster, this play does. The shutdown is the guest's own, never a forced stop.
