@@ -6,7 +6,7 @@
   comment saying what it is for.
 
 The inputs are one mapping, as tasks/main.yml builds it from the role's variables: tag, routes, wider, nas,
-proxmox_address, macs, login and extra (README.md, "Inputs"). The base is scripts/runbooks/tailscale.md's section 1,
+proxmox_address, macs, login and extra (README.md, "Variables"). The base is scripts/runbooks/tailscale.md's section 1,
 every variant of it, as code; the extras merge into it by the rules of the README's "Your own entries".
 """
 
