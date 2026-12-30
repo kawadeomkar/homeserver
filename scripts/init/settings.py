@@ -621,7 +621,8 @@ SETTINGS: tuple[Setting, ...] = (
         help="Each gets a dataset named <name>, and an SMB share and a login named tm-<name> "
         "(scripts/runbooks/timemachine.md). "
         "The quota counts the snapshots: give the Mac itself a limit of about half of it. The uid is the login's, "
-        "which a rebuilt NAS gives it again. A Mac retired by hand (retired: true) keeps its entry.",
+        "which a rebuilt NAS gives it again. What an entry holds besides, set by hand (retired: true, or the Mac's "
+        "tailnet_address, to back up over the tailnet), is kept.",
     ),
     S(
         "vault_timemachine_passwords",
@@ -756,8 +757,10 @@ SETTINGS: tuple[Setting, ...] = (
         "cidr_list",
         "The LAN's IPv4 prefix, for the host to advertise as the LAN's subnet router",
         popular=True,
-        help="Unset, the host joins the tailnet alone and forwards nothing. Write the tailnet's policy in Tailscale's "
-        "admin console first: a new tailnet allows everything (scripts/runbooks/tailscale.md, section 1).",
+        help="Unset, the host joins the tailnet alone and forwards nothing. The host advertises it one bit wider "
+        "(a /23 for a /24), so a Mac at home keeps its own, more specific route to the LAN. Write the tailnet's "
+        "policy in Tailscale's admin console first, its auto-approver naming that wider prefix: a new tailnet allows "
+        "everything (scripts/runbooks/tailscale.md, section 1).",
     ),
     S(
         "vault_tailscale_auth_key",

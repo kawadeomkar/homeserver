@@ -11,6 +11,13 @@
 proxmox_tailscale_enabled: "{{ tailscale_enabled | default(tailscale_advertise_routes | default([], true) | length > 0) }}"
 # The LAN's prefixes, IPv4 in CIDR form. None, the host joins the tailnet alone and forwards nothing from it.
 proxmox_tailscale_advertise_routes: "{{ tailscale_advertise_routes | default([], true) }}"
+# Each advertised one bit wider than the LAN's own (192.0.2.0/24 as 192.0.2.0/23): a Mac at home, whose own route to
+# the LAN is then the more specific, sends LAN traffic straight there rather than through the tunnel, its Time Machine
+# backup included. An equal route would tie, which Tailscale's documentation leaves to each system. Linux routes the
+# tailnet's routes first, whatever their length (scripts/runbooks/tailscale.md, section 8). The guard
+# still lets tailnet clients reach the LAN's prefix alone, never the rest of the wider one. The tailnet policy's
+# auto-approver names the wider prefix (scripts/runbooks/tailscale.md).
+proxmox_tailscale_advertise_wider: 1
 # The tag the host joins with. A tagged node's key never expires, and the tailnet's policy grants by tag.
 proxmox_tailscale_tags: [tag:homeserver]
 # A one-off auth key, spent at the first login and read only while the host is logged out.
@@ -31,12 +38,27 @@ proxmox_tailscale_upgrade: false
 # The guard: hosts that trust this host by its address, which tailnet clients may reach only on the listed ports,
 # whatever the tailnet's policy says. With a NAS, the NAS, whose VM disk and backup shares are exported to this
 # host's address alone with root kept as root. The subnet router masquerades every tailnet client to that address,
-# so only its web UI and API stay reachable from the tailnet. Every address local.yml gives the NAS is guarded, not
-# only the one the storages mount: NFS answers on all of them, and with only the bootstrap address the shares are
-# exported while proxmox_storage, later in the run, refuses to mount them. Any other NFS server the storages mount is
-# guarded too. Without a NAS, none.
+# so only its web UI and API stay reachable from the tailnet, and its SMB from one Mac alone (below). Every address
+# local.yml gives the NAS is guarded, not only the one the storages mount: NFS answers on all of them, and with only
+# the bootstrap address the shares are exported while proxmox_storage, later in the run, refuses to mount them. Any
+# other NFS server the storages mount is guarded too. Without a NAS, none.
 proxmox_tailscale_guard_hosts: >-
   {{ (proxmox_storage_nfs | map(attribute='server', default=proxmox_storage_nfs_server) | list
       + [truenas_static_address | default('', true), truenas_bootstrap_address | default('', true)])
      | map('string') | map('trim') | map('split', '/') | map('first') | select | unique | list }}
 proxmox_tailscale_guard_allow: [tcp/443]
+# What one tailnet client alone may also reach on a guarded host: each Mac that backs up to the NAS over the tailnet
+# (timemachine_backups' tailnet_address, group_vars/all/timemachine.yml) reaches its SMB, tcp/445, at every address
+# local.yml gives the NAS, and no other client does. Its share then stops refusing this host's address, which the
+# Mac's connections carry once masqueraded (group_vars/nas/timemachine.yml), so the guard is what keeps every other
+# tailnet client from SMB. A retired Mac, or none, lets nothing through.
+proxmox_tailscale_guard_allow_from: >-
+  {%- set out = [] -%}
+  {%- set nas = [truenas_static_address | default('', true), truenas_bootstrap_address | default('', true)]
+                | map('string') | map('trim') | map('split', '/') | map('first') | select | unique | list -%}
+  {%- for mac in timemachine_tailnet -%}
+  {%-   for host in nas -%}
+  {%-     set _ = out.append({'source': mac.address, 'host': host, 'port': 'tcp/445'}) -%}
+  {%-   endfor -%}
+  {%- endfor -%}
+  {{ out }}

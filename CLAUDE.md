@@ -141,8 +141,8 @@ What is easy to break wherever the change is; `docs/` (gitignored) holds the aud
   encryption.
 - **The Tailscale subnet router masquerades every tailnet client to the Proxmox host's address**, the very address the
   NAS exports VM disks and backups to. The tailnet policy's grants and the role's fail-closed nftables guard each keep
-  tailnet clients to the NAS's web UI, but any proxy on the host itself connects unseen by the guard. Reload
-  `tailnet-guard.service`; never restart it, which restarts Tailscale.
+  tailnet clients to the NAS's web UI (a Mac with a `tailnet_address` to its SMB too), but any proxy on the host itself
+  connects unseen by the guard. Reload `tailnet-guard.service`; never restart it, which restarts Tailscale.
 - **The nodes' firewall drops what no rule lets in** (`group_vars/kubernetes/talos.yml`), and **NetworkPolicies are
   enforced** (`k8s/CLAUDE.md`): a new port on a node, or a new path between pods or to the NAS, times out until a rule
   names it. Try a changed node rule first with `talosctl apply-config --mode try`: one that closes 50000 locks the role

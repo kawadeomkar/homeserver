@@ -942,7 +942,7 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
         pytest.param(
             [{**MAC, "retierd": True}],
             {"laptop": SMB_PASSWORD},
-            ["timemachine_backups: laptop: unknown key(s) retierd; an entry has name, quota_gib, uid and"],
+            ["timemachine_backups: laptop: unknown key(s) retierd; an entry has name, quota_gib, uid and, if it is"],
             id="misspelt-key",
         ),
         # The password typed inside the template's braces without its name: YAML reads it as a key with no value.
@@ -1021,6 +1021,122 @@ def test_timemachine_present_given_with_e_is_refused(tmp_path):
         tree, "truenas", "timemachine_settings_error", "-e", json.dumps({"timemachine_present": "false"})
     )
     assert any("timemachine_present is worked out from timemachine_backups" in error for error in errors), errors
+
+
+# A Mac's Tailscale address, built: the leak checks refuse a CGNAT address written out.
+MAC_TAILNET = ".".join(["100", "64", "0", "30"])
+NOT_TAILNET = "Mac's own Tailscale address, an IPv4 address in Tailscale's 100.64/10 range"
+
+
+@pytest.mark.parametrize(
+    ("macs", "routes", "expected"),
+    [
+        pytest.param([{**MAC, "tailnet_address": MAC_TAILNET}], ["192.0.2.0/24"], [], id="over-the-tailnet"),
+        pytest.param([{**MAC, "tailnet_address": MAC_TAILNET, "retired": True}], ["192.0.2.0/24"], [], id="retired"),
+        pytest.param(
+            [{**MAC, "tailnet_address": "192.0.2.30"}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="lan-address",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET + "\n"}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="ends-in-a-newline",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": [MAC_TAILNET]}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="a-list",
+        ),
+        pytest.param(
+            [
+                {**MAC, "tailnet_address": MAC_TAILNET},
+                {**MAC, "name": "studio", "uid": 3102, "tailnet_address": MAC_TAILNET},
+            ],
+            ["192.0.2.0/24"],
+            ["timemachine_backups: studio: its tailnet_address is another Mac's too."],
+            id="twice",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET}],
+            [],
+            ["timemachine_backups: laptop: tailnet_address needs the Proxmox host to be the LAN's Tailscale subnet"],
+            id="no-subnet-router",
+        ),
+        # A retired Mac's address is used by nothing: kept after Tailscale is gone, or by the Mac now taking it over.
+        pytest.param(
+            [
+                {**MAC, "tailnet_address": MAC_TAILNET, "retired": True},
+                {**MAC, "name": "studio", "uid": 3102, "tailnet_address": MAC_TAILNET},
+            ],
+            ["192.0.2.0/24"],
+            [],
+            id="retired-one-passes-its-address-on",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET, "retired": True}],
+            [],
+            [],
+            id="retired-without-a-subnet-router",
+        ),
+    ],
+)
+def test_a_macs_tailnet_address_is_checked(tmp_path, macs, routes, expected):
+    """What truenas.yml and proxmox.yml refuse in a Mac's tailnet_address: an address Tailscale would not give, matched
+    to its very end, and, for a Mac still backing up, one another such Mac has, and one without the subnet router that
+    would carry it."""
+    given = {
+        "timemachine_backups": macs,
+        "vault_timemachine_passwords": {mac["name"]: SMB_PASSWORD for mac in macs if not mac.get("retired")},
+        "tailscale_advertise_routes": routes,
+    }
+    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
+    assert len(errors) == len(expected), errors
+    for text in expected:
+        assert any(text in error for error in errors), f"{text!r} not in {errors}"
+
+
+def test_a_mac_over_the_tailnet_needs_tailscale_on(tmp_path):
+    """Routes listed with tailscale_enabled: false, which proxmox.yml refuses as a contradiction: truenas.yml refuses
+    the Mac's tailnet_address as well, rather than open its share to the Proxmox host's address with no guard
+    deployed for it."""
+    given = {
+        "timemachine_backups": [{**MAC, "tailnet_address": MAC_TAILNET}],
+        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
+        "tailscale_advertise_routes": ["192.0.2.0/24"],
+        "tailscale_enabled": False,
+    }
+    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
+    assert len(errors) == 1 and "tailnet_address needs the Proxmox host to be the LAN's Tailscale subnet" in errors[0]
+    assert "with tailscale_enabled true or unset" in errors[0], errors
+
+
+def test_a_mac_backs_up_over_the_tailnet(tmp_path):
+    """A Mac with a tailnet_address: the Proxmox host's guard lets that address alone through to the NAS's SMB, at
+    every address the NAS is given, and the Mac's share stops refusing the Proxmox host's address, which its
+    connections carry once masqueraded. Another Mac's share still refuses it, and a retired Mac gets nothing."""
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML)
+    other = {**MAC, "name": "studio", "uid": 3102}
+    old = {**MAC, "name": "old", "uid": 3103, "retired": True, "tailnet_address": ".".join(["100", "64", "0", "31"])}
+    given = {
+        "timemachine_backups": [{**MAC, "tailnet_address": MAC_TAILNET}, other, old],
+        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD, "studio": SMB_PASSWORD},
+    }
+    pve = resolve_on(tree, "truenas", "proxmox_address")
+    denied = "truenas_smb_shares_timemachine | map(attribute='options') | map(attribute='hostsdeny') | list"
+    assert resolve_on(tree, "truenas", denied, "-e", json.dumps(given)) == [[], [pve], [pve]]
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow_from", "-e", json.dumps(given)) == [
+        {"source": MAC_TAILNET, "host": "192.0.2.10", "port": "tcp/445"},
+        {"source": MAC_TAILNET, "host": "192.0.2.50", "port": "tcp/445"},
+    ]
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow", "-e", json.dumps(given)) == ["tcp/443"]
+    # Without a Mac over the tailnet, nothing.
+    without = {**given, "timemachine_backups": [MAC]}
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow_from", "-e", json.dumps(without)) == []
+    assert resolve_on(tree, "truenas", denied, "-e", json.dumps(without)) == [[pve]]
 
 
 # What the NAS is handed for Time Machine, from group_vars/nas/timemachine.yml: the passwords by name alone, since a
@@ -2436,6 +2552,53 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
             {"proxmox_tailscale_guard_allow": ["https", "tcp/70000"]},
             "Each of proxmox_tailscale_guard_allow is tcp/<port> or udp/<port>",
             id="guard-port",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_guard_allow_from": [{"source": "192.0.2.30", "host": "192.0.2.99", "port": "tcp/445"}]},
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-unguarded-host",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_guard_allow_from": [{"source": "192.0.2.30", "host": "192.0.2.10", "port": "smb"}]},
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-port",
+        ),
+        pytest.param(
+            {
+                "proxmox_tailscale_guard_allow_from": [
+                    {"source": "192.0.2.30\n", "host": "192.0.2.10", "port": "tcp/445"}
+                ]
+            },
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-source-ends-in-a-newline",
+        ),
+        pytest.param(
+            {
+                "proxmox_tailscale_guard_allow_from": [
+                    {"source": "192.0.2.30", "host": "192.0.2.10", "port": "tcp/445", "until": "tomorrow"}
+                ]
+            },
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-extra-key",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_wider": -1},
+            "proxmox_tailscale_advertise_wider must be a whole number of bits, 0 or more, not -1.",
+            id="wider-negative",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_wider": 25},
+            "proxmox_tailscale_advertise_wider is 25 bits, more than the prefix length of 192.0.2.0/24",
+            id="wider-than-the-route",
+        ),
+        # proxmox.yml reads the Time Machine section too, since the guard lets a Mac's tailnet address through.
+        pytest.param(
+            {
+                "timemachine_backups": [{**MAC, "tailnet_address": "192.0.2.30"}],
+                "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
+            },
+            "timemachine_backups: laptop: tailnet_address must be the Mac's own Tailscale address",
+            id="mac-tailnet-address",
         ),
     ],
 )

@@ -1,8 +1,10 @@
 ---
 # Time Machine backups of the Macs on the NAS (scripts/runbooks/timemachine.md): local.yml's timemachine_backups, each
-# Mac's SMB password from the vault's vault_timemachine_passwords, and the check truenas.yml asserts first. What the NAS
-# is handed is derived in group_vars/nas/timemachine.yml. Both settings are read here and never set: group_vars/all/ is
-# read alphabetically and the last file wins, so a value set in this file would override local.yml's.
+# Mac's SMB password from the vault's vault_timemachine_passwords, and the check truenas.yml and proxmox.yml assert
+# first. What the NAS is handed is derived in group_vars/nas/timemachine.yml, and what the Proxmox host's tailnet guard
+# lets through for a Mac that backs up over the tailnet in group_vars/proxmox/tailscale.yml. Both settings are read
+# here and never set: group_vars/all/ is read alphabetically and the last file wins, so a value set in this file would
+# override local.yml's.
 
 # The Macs local.yml lists, retired ones included; none without the setting.
 timemachine_macs: >-
@@ -17,6 +19,17 @@ timemachine_active: >-
   {%- set out = [] -%}
   {%- for mac in timemachine_macs if mac is mapping and not (mac.retired | default(false)) -%}
   {%-   set _ = out.append(mac) -%}
+  {%- endfor -%}
+  {{ out }}
+# The Macs that still back up and may do so over the tailnet too, away from home, each with its Tailscale address
+# (tailnet_address): the Proxmox host's tailnet guard lets that address alone through to the NAS's SMB
+# (group_vars/proxmox/tailscale.yml), and the Mac's share stops refusing the Proxmox host's address, which the subnet
+# router masquerades it to (group_vars/nas/timemachine.yml). At home the Mac's own LAN route, more specific than the
+# advertised prefix, keeps its backups off the tunnel (scripts/runbooks/tailscale.md).
+timemachine_tailnet: >-
+  {%- set out = [] -%}
+  {%- for mac in timemachine_active if mac.tailnet_address | default(none) is string and mac.tailnet_address -%}
+  {%-   set _ = out.append({'name': mac.name, 'address': mac.tailnet_address}) -%}
   {%- endfor -%}
   {{ out }}
 
@@ -38,6 +51,10 @@ timemachine_settings_error: >-
   {%- else -%}
   {%-   set names = [] -%}
   {%-   set uids = [] -%}
+  {%-   set tailnets = [] -%}
+  {#-   Tailscale gives its devices addresses in 100.64/10 alone; matched to the end, as a name is. -#}
+  {%-   set octet = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' -%}
+  {%-   set cgnat = '^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]' ~ octet ~ '[.]' ~ octet ~ '\\Z' -%}
   {%-   for mac in macs -%}
   {%-     if mac is not mapping -%}
   {%-       set _ = errors.append('group_vars/all/local.yml: each entry of timemachine_backups is a Mac with name,'
@@ -47,7 +64,7 @@ timemachine_settings_error: >-
   {#-       What local.yml gives is shown only when 16 characters or fewer: a password, 20 or more, never is. -#}
   {%-       set label = 'timemachine_backups: ' ~ ((name if name | length <= 16 else 'an entry whose name is too long to'
                                                     ~ ' show') if name else 'an entry without a name') -%}
-  {%-       set unknown = mac | list | reject('in', ['name', 'quota_gib', 'uid', 'retired']) | list -%}
+  {%-       set unknown = mac | list | reject('in', ['name', 'quota_gib', 'uid', 'tailnet_address', 'retired']) | list -%}
   {%-       if unknown -%}
   {%-         set shown = unknown | map('string') | select('match', '^.{1,16}$') | list -%}
   {%-         set _ = errors.append(label ~ ': unknown key(s) ' ~ (shown | join(', ') if shown else '')
@@ -55,7 +72,8 @@ timemachine_settings_error: >-
                                    ~ ((('one' if unknown | length - shown | length == 1
                                         else (unknown | length - shown | length) | string) ~ ' too long to show')
                                       if shown | length < unknown | length else '')
-                                   ~ '; an entry has name, quota_gib, uid and, once the Mac is retired, retired.') -%}
+                                   ~ '; an entry has name, quota_gib, uid and, if it is to back up over the'
+                                   ~ ' tailnet, tailnet_address, and once the Mac is retired, retired.') -%}
   {%-       endif -%}
   {%-       if mac.name | default(none) is not string -%}
   {%-         set _ = errors.append(label ~ ': the name must be text, such as laptop: quoted, if it is all digits.') -%}
@@ -86,6 +104,28 @@ timemachine_settings_error: >-
                                   or (passwords[name] | length) < 20) -%}
   {%-         set _ = errors.append(label ~ ': the vault has no SMB password of 20 characters or more for it under'
                                    ~ ' vault_timemachine_passwords (just vault).') -%}
+  {%-       endif -%}
+  {%-       set tailnet = mac.tailnet_address | default(none) -%}
+  {%-       if tailnet is not none -%}
+  {%-         if tailnet is not string or tailnet is not match(cgnat) -%}
+  {%-           set _ = errors.append(label ~ ": tailnet_address must be the Mac's own Tailscale address, an IPv4"
+                                     ~ " address in Tailscale's 100.64/10 range, which tailscale ip -4 prints on the"
+                                     ~ ' Mac.') -%}
+  {#-         A retired Mac's is used by nothing, so neither another Mac's nor the routes concern it. -#}
+  {%-         elif retired is boolean and retired -%}
+  {%-         elif tailnet in tailnets -%}
+  {%-           set _ = errors.append(label ~ ": its tailnet_address is another Mac's too.") -%}
+  {#-         As proxmox_tailscale_enabled is worked out (group_vars/proxmox/tailscale.yml): routes, and
+                tailscale_enabled true or unset. -#}
+  {%-         elif not (tailscale_advertise_routes | default([], true))
+                     or (tailscale_enabled | default(true)) is not true -%}
+  {%-           set _ = errors.append(label ~ ": tailnet_address needs the Proxmox host to be the LAN's Tailscale"
+                                     ~ " subnet router: list the LAN's prefix in tailscale_advertise_routes in"
+                                     ~ ' group_vars/all/local.yml, with tailscale_enabled true or unset.') -%}
+  {%-         endif -%}
+  {%-         if not (retired is boolean and retired) -%}
+  {%-           set _ = tailnets.append(tailnet) -%}
+  {%-         endif -%}
   {%-       endif -%}
   {%-     endif -%}
   {%-   endfor -%}

@@ -5,15 +5,16 @@ SMB on the LAN. `just deploy truenas` makes, per Mac, a dataset on the redundant
 with the quota given and a refquota of three quarters of it), a weekly snapshot task kept eight weeks, an SMB-only login
 `tm-<name>` with the uid given, its directory owned by that login alone (0700), and a Time Machine share `tm-<name>`
 whose own option snapshots the dataset after completed backups (below), and which refuses SMB from the Proxmox host's
-address. It turns SMB on with the Apple extensions and transport encryption required, announces the NAS over mDNS alone,
-and takes the API key's own user out of SMB first: `roles/truenas/README.md` says why each. The role refuses to start
+address, unless the Mac backs up over the tailnet too (Away from home, below). It turns SMB on with the Apple
+extensions and transport encryption required, announces the NAS over mDNS alone, and takes the API key's own user out
+of SMB first: `roles/truenas/README.md` says why each. The role refuses to start
 SMB while an SMB login it does not list exists (below).
 
 The Mac encrypts its backup itself, with a password that never leaves it and your password manager, so whoever can
 read the NAS cannot read the backup. The SMB login protects the backup's existence, not its contents.
 
-Not from the tailnet or a tunnel: SMB answers on the LAN alone. Away from home a Mac keeps its hourly local snapshots
-and backs up when it is home again.
+SMB answers on the LAN, and from the tailnet to a Mac given a `tailnet_address` alone (Away from home, below). Any other
+Mac away from home keeps its local snapshots and backs up when it is home again.
 
 ## Before the first run
 
@@ -77,9 +78,11 @@ SMB, the login, its directory's owner, the share, and the SMB service enabled an
   not say whether the backup is encrypted: while a backup runs, `diskutil apfs list` shows the disk image's volume,
   "Backups of <the Mac's name>", as FileVault: Yes (the Mac's own volumes say so too, so read that one's line).
 - If the Mac runs Tailscale and accepts the tailnet's subnet routes, check at home that it reaches the NAS directly:
-  `route -n get <the NAS's address>` names an `en…` interface, not `utun…`. Through the tunnel the share refuses it
-  (it comes from the Proxmox host's address then) and the tailnet guard drops SMB besides, so backups fail at home
-  while Tailscale is up; if so, turn Use Tailscale Subnets off on the Mac at home.
+  `route -n get <the NAS's address>` names an `en…` interface, not `utun…`. A `utun…` there means the host still
+  advertises the LAN's own prefix, which ties with the Mac's own route, rather than one a bit wider:
+  `just deploy proxmox` (`scripts/runbooks/tailscale.md`, A host that advertised the LAN's own prefix). Until then,
+  through the tunnel, a Mac without a `tailnet_address` fails at home while Tailscale is up (the share refuses the
+  Proxmox host's address, and the guard drops SMB besides), and one with it takes the long way, through the host.
 - `just status nas` shows each Mac's backup on its `Macs` line: when the newest completed, its use against its quota,
   and what its snapshots hold. A backup ten days old or more is a thing to do, and so is one never completed or a Mac
   with no share yet; an active Mac whose share is disabled or whose dataset is missing is a problem.
@@ -98,6 +101,66 @@ SMB, the login, its directory's owner, the share, and the SMB service enabled an
   TrueNAS raises no quota alert for a Mac's own dataset, since its refquota is smaller, but does for their parent,
   whose quota is every Mac's together, at 80% and 95%: with one Mac that is the Mac's own figure. `just status` warns
   too, per Mac: a thing to do at 80% of its quota and a problem at 90%.
+
+## Away from home, over the tailnet
+
+A Mac whose entry gives its `tailnet_address` backs up over the tailnet too, through the Proxmox host's subnet router,
+wherever Tailscale is connected. The host's tailnet guard lets that address alone through to the NAS's SMB, tcp/445,
+and the Mac's share then accepts the Proxmox host's address, which the router masquerades the Mac to: every other
+tailnet client is still dropped by the guard, and the policy's grant (below) is the second control, as for the rest of
+the NAS. The Mac's login and password keep out everything else, as at home. At home the backups stay on the LAN: the
+host advertises the LAN one bit wider than it is, so the Mac's own route to the LAN is the more specific one.
+
+The Mac keeps one destination, the NAS by its address, which the routes reach at home and away alike: the Bonjour
+name Time Machine first found (`truenas._smb._tcp.local`) answers on the LAN alone.
+
+1. **The Mac's tailnet address**: `tailscale ip -4` on the Mac (in the Tailscale app's own CLI,
+   `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`). Tailscale keeps it for as long as the Mac stays on
+   the tailnet.
+2. **The routes**: `tailscale_advertise_routes` in `local.yml`, the LAN's own prefix, which the host advertises one
+   bit wider (`scripts/runbooks/tailscale.md`, section 5). A host that advertised the LAN's own prefix before needs
+   the policy's auto-approver changed to the wider one first, and saved, or its next run takes the LAN off the tailnet
+   (`scripts/runbooks/tailscale.md`, A host that advertised the LAN's own prefix).
+3. **The policy**: the Mac's `hosts` entry, its grant to the NAS's SMB and its test (`scripts/runbooks/tailscale.md`,
+   section 1). Without the grant the tailnet drops the Mac's SMB before the guard sees it.
+4. **The Mac's entry in `local.yml`**:
+
+   ```yaml
+   timemachine_backups:
+     - {name: laptop, quota_gib: 2048, uid: 3101, tailnet_address: <its tailnet address>}
+   ```
+
+5. **`just check proxmox`, then `just deploy proxmox`**: the guard's new set, `guarded_allow_from`, in the diff, and
+   "load the guard (its table changed)"; with an older host, the routes changing too (step 2). The file is checked
+   with `nft -c` before it is installed, and a reload keeps the old table if the new one fails, so a bad file never
+   cuts remote access; still, read the dry run before deploying from away. `just deploy proxmox` also upgrades the
+   host's packages, Tailscale's among them, which from away drops the connection the run uses
+   (`scripts/runbooks/tailscale.md`, section 5): from away, run it as
+   `just deploy proxmox -e '{"proxmox_apt_upgrade": false}'`, which leaves the upgrade for home.
+6. **`just check truenas`, then `just deploy truenas`**: the Mac's share, its `hostsdeny` emptied.
+7. **On the Mac, the NAS by its address**, in a Terminal with Full Disk Access. `tmutil destinationinfo` gives the
+   present destination's ID. Add the share by address, which asks for the `tm-<name>` login's password, then remove
+   the Bonjour one:
+
+   ```bash
+   sudo tmutil setdestination -ap 'smb://tm-<name>@<the NAS's address>/tm-<name>'
+   sudo tmutil removedestination <the old destination's ID>
+   tmutil destinationinfo
+   ```
+
+   The backup on the share is the same one, its history included. The first backup to the new destination may ask for
+   the backup's own encryption password, and compares the whole Mac with the backup once, so it takes longer than a
+   usual one.
+8. **Check it**: away from home, `route -n get <the NAS's address>` names `utun…`, and a backup (Back Up Now, or
+   `tmutil startbackup --block`) completes; at home it names `en…`. `just status tailscale` shows the guard letting
+   the Mac's address through, and `just status nas` the Mac's newest backup.
+
+A backup over the internet is slower than one at home, and more often cut off. Time Machine picks an interrupted
+backup up again at the next one; should the disk image be damaged, the share's snapshots are the way back (Rolling
+back after a damaged disk image, below).
+
+To stop it, take `tailnet_address` out of the entry, or retire the Mac, then `just deploy proxmox` and
+`just deploy truenas`, and remove the Mac's `hosts` entry, grant and test from the policy.
 
 ## Rotating the SMB password
 
@@ -125,7 +188,9 @@ Its keychain holds the SMB password, so that password must never take effect aga
 its password in the vault at once, or, to go on backing up from a replacement under the same name, put a new password
 in the vault and reset the login (rotating, above). Never lock the login in TrueNAS's web UI instead: an active Mac's
 login is wanted unlocked, so the next `just deploy truenas` would unlock it. Un-retiring a Mac turns its password back
-on and sends the vault's: put a new one there first, whenever the old one may be known.
+on and sends the vault's: put a new one there first, whenever the old one may be known. A Mac that backed up over the
+tailnet: remove it from the tailnet in the admin console too, and `just deploy proxmox` once it is retired, which takes
+its address out of the guard.
 
 ## Rolling back after a damaged disk image
 
@@ -178,7 +243,8 @@ one shows, report it to Apple, set Time Machine to back up daily, and lean on a 
 
 1. Add `retired: true` to its entry in `local.yml` (`{name: laptop, quota_gib: 2048, uid: 3101, retired: true}`) and
    `just deploy truenas`. Its login is taken out of SMB, locked and its password disabled (TrueNAS keeps the hash,
-   unused), its share and weekly task are disabled, and its dataset and snapshots stay as they are. With no Mac left
+   unused), its share and weekly task are disabled, and its dataset and snapshots stay as they are; a Mac that backed
+   up over the tailnet loses that at the next `just deploy proxmox`. With no Mac left
    backing up, the SMB stage stops SMB, and no login check stands in the way of that. Its password can then leave the
    vault, and must when the Mac was lost or stolen: un-retiring it turns its password back on and sends the vault's.
 2. **Keep the entry, retired, for as long as its dataset is on the NAS.** The run counts the Macs `local.yml` lists,
