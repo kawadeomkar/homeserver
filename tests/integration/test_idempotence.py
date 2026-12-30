@@ -3045,13 +3045,16 @@ def home_assistant():
 
 
 def haos_vars(tmp_path, ha, nas=True, **more):
-    """The homeassistant test playbook's variables: the VM's MAC, the owner's password, the fake's port, short waits."""
+    """The homeassistant test playbook's variables: the VM's MAC, the owner's password, the fake's port, short waits.
+
+    The port goes in as haos_port, as local.yml gives it, never as haos_onboard_port: an extra var outranks the play's
+    vars, so that would skip the play's own haos_onboard_port line, and a play that lost it would still pass."""
     extra = {
         "fake_pve_state": str(tmp_path / "pve.json"),
         "truenas_static_address": "127.0.0.10/24" if nas else "",
         "haos_mac": mac(9),
         "vault_haos_owner_password": HAOS_PASSWORD,
-        "haos_onboard_port": ha["port"],
+        "haos_port": ha["port"],
         "haos_onboard_delay": 0,
         "haos_onboard_retries": 5,
         "haos_onboard_agent_retries": 5,
