@@ -16,6 +16,7 @@ import json
 import re
 import secrets
 import ssl
+import time
 from urllib.parse import urlencode
 
 
@@ -156,6 +157,15 @@ class OPNsenseConnection:
             conn.close()
 
 
+def _error_message(raw):
+    """The errorMessage of an API error's JSON answer, or ''."""
+    try:
+        answer = json.loads(raw.decode(errors="replace"))
+    except ValueError:
+        return ""
+    return str(answer.get("errorMessage") or "") if isinstance(answer, dict) else ""
+
+
 class OPNsenseClient(OPNsenseConnection):
     """The API, with a key pair."""
 
@@ -181,7 +191,15 @@ class OPNsenseClient(OPNsenseConnection):
         if status == 404:
             raise OPNsenseError(f"{method} {path}: the router has no such endpoint (404); is its plugin installed?")
         if status >= 400:
-            raise OPNsenseError(f"{method} {path}: the router answered {status}: {raw[:300]!r}")
+            said = _error_message(raw)
+            if "user-config-readonly" in said:
+                # Config::save() refuses for a user with "Deny config write" (26.7 enforces it on the API too).
+                raise OPNsenseAuthError(
+                    f'{method} {path}: the router refused to save: its API user has "Deny config write" '
+                    "(user-config-readonly). Take that privilege off the user in System > Access > Users "
+                    "(scripts/runbooks/opnsense.md, section 1)"
+                )
+            raise OPNsenseError(f"{method} {path}: the router answered {status}: {said or repr(raw[:300])}")
         return raw
 
     def call(self, method, path, body=None):
@@ -317,6 +335,18 @@ def open_client(module):
         cert_sha256=params["api_cert_sha256"],
         timeout=params["api_timeout"],
     )
+
+
+def service_status(api, path, want, timeout=30, poll=2, sleep=time.sleep, clock=time.monotonic):
+    """A service's status (GET api/<module>/service/status: running, stopped, disabled or unknown) once it is want,
+    or as it is when timeout seconds have passed. A reconfigure answers before the service it starts is up, and answers
+    ok when it never comes up: Unbound's start runs in the background, and pluginctl exits 0 either way."""
+    deadline = clock() + timeout
+    while True:
+        status = str(api.get(path).get("status") or "unknown")
+        if status == want or clock() >= deadline:
+            return status
+        sleep(poll)
 
 
 def pick(source, keys):
