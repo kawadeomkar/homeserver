@@ -130,7 +130,8 @@
           Downloading {{ item.item.item.filename }} from {{ item.item.item.url }} failed:
           {{ (item.stdout | from_json).exitstatus | default('unknown') }}. Nothing was stored; the next run tries again.
           A checksum mismatch means the file is not the one pinned: check its sha256 against the release before
-          changing the pin.
+          changing the pin; for a Talos ISO, which the Image Factory sometimes rebuilds, scripts/runbooks/talos.md
+          ("The ISO") says how.
         quiet: true
       loop: "{{ proxmox_vm_download_status.results | default([]) }}"
       loop_control:
