@@ -15,7 +15,7 @@ applies, and the Ansible that builds the machines and the cluster they run on.
 |---|---|
 | homeserver | Proxmox hypervisor; Kubernetes runs in Talos Linux VMs on it, Home Assistant OS in a VM of its own |
 | truenas | TrueNAS Community Edition; the Proxmox VMs' NFS storages and their backups live here. **Optional**: without one, VM disks stay on the Proxmox host (see [Without a NAS](#without-a-nas)) |
-| opnsense | Router and firewall for the LAN. **Optional**: with its address in `local.yml`, `just deploy router` reads it through its API and backs its configuration up, which `-e opnsense_restore=latest` restores, onto a fresh install too (`roles/opnsense`, [scripts/runbooks/opnsense.md](scripts/runbooks/opnsense.md)); otherwise it is configured by hand |
+| opnsense | Router and firewall for the LAN. **Optional**: with its address in `local.yml`, `just deploy router` reaches it through its API, keeps the apps' DNS record and, with `router_dhcp_range`, the LAN's DHCP on its Dnsmasq, a host entry for each machine, and backs its configuration up, which `-e opnsense_restore=latest` restores, onto a fresh install too (`roles/opnsense`, [scripts/runbooks/opnsense.md](scripts/runbooks/opnsense.md)); otherwise it is configured by hand |
 
 Hardware details are in `docs/MACHINES.md`, which is **gitignored** (this repo is public, and it holds
 addresses and serial numbers), so it is absent from a fresh clone.
@@ -27,7 +27,7 @@ k8s/clusters/            what Flux syncs per setup (nas, local): Flux Kustomizat
 k8s/infrastructure/      the platform: controllers (MetalLB, Traefik, cert-manager, local-path, csi-driver-nfs), configs, static volumes, monitoring, the GPU plugin
 k8s/apps/                the apps, one directory and namespace per group: media, nextcloud, photoprism, frigate, homepage
 roles/truenas/           configures the NAS through its API: address, pools, datasets, NFS
-roles/opnsense/          reaches the OPNsense router through its API, backs its configuration up when it changed, and restores it on request, onto a fresh install too
+roles/opnsense/          reaches the OPNsense router through its API: the apps' DNS record, the LAN's DHCP, its backups and, on request, a restore
 roles/proxmox_apt/       sets Proxmox's package repositories (no subscription), upgrades it on every run, and says when it needs a reboot
 roles/proxmox_storage/   adds the NAS's shares to Proxmox as qcow2 VM-disk storage, or checks its own storage
 roles/proxmox_backup/    keeps the nightly vzdump job of the VMs
@@ -109,7 +109,7 @@ just lint                         # every linter; or some of lock yaml ansible p
 just test                         # every test; or some of unit policy gitleaks idempotence
 just fix                          # what lint can fix: the Python's formatting, the roles' REFERENCE.md; or python, docs
 just check truenas && just deploy truenas
-just check router                 # the OPNsense router's release, and whether its configuration changed since its newest backup (scripts/runbooks/opnsense.md)
+just check router                 # the OPNsense router's release, its DNS record and DHCP, and whether it changed since its newest backup (scripts/runbooks/opnsense.md)
 just check proxmox && just deploy proxmox
 just check homeassistant && just deploy homeassistant
 just check && just deploy         # every machine, the NAS first
@@ -322,7 +322,7 @@ checks the section and names any setting it lacks. Fill in, from `local.yml.exam
 - an address per node, reserved in the router's DHCP outside its dynamic range: `homeserver-cp-1`, the control
   plane, and `homeserver-worker-1`, which runs the apps, in both setups;
 - a MAC per node, chosen by you (locally administered: lower case, the second hex digit 2, 6, a or e) and
-  reserved in DHCP for that address before the first run;
+  reserved in DHCP for that address before the first run: `just deploy router` does it, with `router_dhcp_range`;
 - MetalLB's addresses on your network, outside the DHCP range: `kubernetes_lb_range`, and in it
   `kubernetes_lb_traefik_ip` (every app) and `kubernetes_lb_frigate_ip` (the cameras' streams);
 - `flux_sync_url`, the repository the cluster syncs. It has no default: Flux applies whatever is there with
@@ -335,8 +335,8 @@ checks the section and names any setting it lacks. Fill in, from `local.yml.exam
 - on a ZFS install, `proxmox_local_vm_storage: local-zfs`, with a NAS too: the nodes' EFI disks go on the
   installer's storage in both setups, and `just deploy proxmox` checks that storage whenever there is a cluster.
 
-Choose the MACs and reserve the addresses in the router before the first run: the VMs lease their address the
-moment they start. If your `inventory` predates the cluster, add `[kubernetes]` with `homeserver-k8s` to it, as in
+Choose the MACs and reserve the addresses in the router before the first run (`just deploy router`, with the
+router's DHCP in `local.yml`): the VMs lease their address the moment they start. If your `inventory` predates the cluster, add `[kubernetes]` with `homeserver-k8s` to it, as in
 `inventory.example`; the cluster's playbook refuses to run without it. Then `just check kubernetes` and
 `just deploy kubernetes` create the VMs on the Proxmox host, start them, report each one's MAC, install Talos on
 them, bootstrap the cluster and write `~/.talos/homeserver/talosconfig` and `kubeconfig` (back that directory up).
@@ -472,8 +472,8 @@ pinned release's OVA (checked against its sha256) whenever `local.yml` gives its
 with or without a cluster: it must keep working while the cluster is down. Before anyone else on the network can, the
 run gives a new Home Assistant its owner account, with the vault's `vault_haos_owner_password`: until it has one,
 whoever reaches it first could claim it. The nightly backup covers it, and Homepage links to it when `local.yml` sets
-`haos_url`. `scripts/runbooks/haos.md` has the steps before the first run (the DHCP reservation, the password, a
-Zigbee stick) and what comes after.
+`haos_url`. `scripts/runbooks/haos.md` has the steps before the first run (the MAC and its name in DHCP, the
+password, a Zigbee stick) and what comes after.
 
 ### After a hardware failure
 
