@@ -2,6 +2,7 @@
 paths:
   - "roles/opnsense/**"
   - "group_vars/all/router.yml"
+  - "group_vars/all/lan.yml"
   - "group_vars/router/**"
   - "router.yml"
   - "tests/unit/test_opnsense_*.py"

@@ -1,0 +1,128 @@
+---
+# The LAN's DHCP on the router's Dnsmasq (library/opnsense_dhcp.py): its settings, the pool and a host entry for each
+# machine this repo knows, and Unbound's forwards of the LAN's names and addresses to Dnsmasq. While os-isc-dhcp is
+# installed the run refuses, unless -e opnsense_dhcp_takeover=true, which backs the router up first, as the fallback,
+# then stops ISC, starts Dnsmasq and removes os-isc-dhcp, as root (scripts/runbooks/opnsense.md, section 8). Its
+# record, takeover.json beside the backups, says what it found running and how far it got; the next takeover run reads
+# it, to resume only a run that left Dnsmasq serving, a run without the switch stops on an unfinished one and says what
+# it left, and a restore of the backup it names deletes it. A run without the switch that writes keeps restart.json
+# there until its restarts or its put-back are done, so the next run restarts what it was cut off before restarting.
+# Without router_dhcp_range it only refuses a router whose Dnsmasq still holds the role's objects, naming the record's
+# backup. A run that restored a backup leaves the LAN's DHCP as the backup has it: the fallback brings ISC's back,
+# which the stage would otherwise refuse.
+
+- name: dhcp | Leave the LAN's DHCP as the restored backup has it
+  ansible.builtin.debug:
+    msg: >-
+      This run restored the router, so it leaves the LAN's DHCP as the backup has it. The next just deploy router
+      keeps it on Dnsmasq, or refuses while os-isc-dhcp is installed; to keep ISC's, delete router_dhcp_range,
+      truenas_mac and proxmox_mac from group_vars/all/local.yml first.
+  when: opnsense_restored | default(false) | bool and opnsense_dhcp is not none
+
+# The records live beside the backups; with no backup directory there are none, and no takeover (validate.yml).
+- name: dhcp | Keep the LAN's DHCP
+  when: not opnsense_restored | default(false) | bool
+  vars:
+    _opnsense_dhcp_record: "{{ (opnsense_backup_dir | expanduser) ~ '/takeover.json' if opnsense_backup_dir else '' }}"
+  block:
+    - name: dhcp | Refuse a router whose Dnsmasq holds the role's objects without a DHCP range
+      opnsense_dhcp:  # noqa: args
+        dhcp: null
+        owner: "{{ opnsense_owner }}"
+        record: "{{ _opnsense_dhcp_record }}"
+      when: opnsense_dhcp is none
+
+    - name: dhcp | Refuse a release series the role was not tested on
+      ansible.builtin.assert:
+        that: opnsense_state.series in opnsense_tested_series
+        fail_msg: >-
+          The router runs OPNsense {{ opnsense_state.version }}, of the {{ opnsense_state.series }} series, and the
+          role changes the LAN's DHCP only on a series it was tested on ({{ opnsense_tested_series | join(', ') }}):
+          an API that changed between series could break the LAN. Nothing was changed. Once the role's tests pass
+          against the new series, add it to opnsense_tested_series (scripts/runbooks/opnsense.md, section 3); the
+          backups run meanwhile: just deploy router --tags opnsense_backup.
+        quiet: true
+      when: opnsense_dhcp is not none
+
+    - name: dhcp | Read how ISC's DHCP stands, and refuse what the takeover cannot do
+      opnsense_dhcp:  # noqa: args
+        dhcp: "{{ opnsense_dhcp }}"
+        owner: "{{ opnsense_owner }}"
+        takeover: true
+        gui_user: "{{ opnsense_gui_user }}"
+        gui_password: "{{ opnsense_gui_password }}"
+        record: "{{ _opnsense_dhcp_record }}"
+      check_mode: true
+      register: opnsense_dhcp_plan
+      when: opnsense_dhcp is not none and opnsense_dhcp_takeover | bool
+
+    - name: dhcp | Back the router up before the takeover, as the fallback
+      opnsense_backup:  # noqa: args
+        backup_dir: "{{ opnsense_backup_dir }}"
+        password: "{{ opnsense_backup_password }}"
+        version: "OPNsense {{ opnsense_state.version | default('') }}"
+        accept: "{{ opnsense_backup_accept | bool or opnsense_restored | default(false) | bool }}"
+      register: opnsense_dhcp_backup
+      when: opnsense_dhcp_plan.takeover | default(false) and not opnsense_dhcp_plan.resumed
+
+    - name: dhcp | Refuse a takeover without a backup to fall back to
+      ansible.builtin.assert:
+        that: opnsense_dhcp_backup.state != 'diverged'
+        fail_msg: >-
+          The router runs revision {{ opnsense_dhcp_backup.router.id }}, whose history lacks the newest backup,
+          {{ opnsense_dhcp_backup.newest }}, so the takeover has no backup to fall back to and nothing was changed. Back
+          the router up as it is first: just deploy router --tags opnsense_backup -e opnsense_backup_accept=true.
+        quiet: true
+      when: opnsense_dhcp_plan.takeover | default(false) and not opnsense_dhcp_plan.resumed
+
+    - name: dhcp | Keep the LAN's DHCP on the router's Dnsmasq
+      opnsense_dhcp:  # noqa: args
+        dhcp: "{{ opnsense_dhcp }}"
+        owner: "{{ opnsense_owner }}"
+        takeover: "{{ opnsense_dhcp_takeover | bool }}"
+        gui_user: "{{ opnsense_gui_user }}"
+        gui_password: "{{ opnsense_gui_password if opnsense_dhcp_takeover | bool else '' }}"
+        service_wait: "{{ opnsense_service_wait }}"
+        record: "{{ _opnsense_dhcp_record }}"
+        fallback: "{{ opnsense_dhcp_backup.router.id | default('') }}"
+      register: opnsense_dhcp_state
+      when: opnsense_dhcp is not none
+
+    # The gist first: what changed or would, or that nothing needs to; then the takeover's steps and its fallback, then
+    # each host's lease, so a machine Dnsmasq does not know shows on every run.
+    - name: dhcp | Report the LAN's DHCP
+      ansible.builtin.debug:
+        msg: >-
+          {{ [_gist]
+             + (['the takeover: ' ~ opnsense_dhcp_state.steps | join('; then ')] if opnsense_dhcp_state.takeover else [])
+             + (["the fallback, ISC's DHCP as it was" ~ (' before the first takeover run' if _resumed else '')
+                 ~ ': just deploy router -e opnsense_restore=' ~ _fallback] if _fallback else [])
+             + ([('would restart ' if ansible_check_mode else 'restarted ') ~ opnsense_dhcp_state.unapplied
+                 | join(' and ') ~ ' with what is saved: an earlier run saved its changes and was cut off before it '
+                 ~ 'restarted ' ~ ('it' if opnsense_dhcp_state.unapplied | length == 1 else 'them') ~ ' (its record, '
+                 ~ opnsense_backup_dir ~ '/restart.json)'] if opnsense_dhcp_state.unapplied else [])
+             + ([('would start ' if ansible_check_mode else 'started ') ~ opnsense_dhcp_state.started | join(' and ')
+                 ~ ', which did not run'] if opnsense_dhcp_state.started else [])
+             + (['Dnsmasq settings: ' ~ opnsense_dhcp_state.settings | join(', ')] if opnsense_dhcp_state.settings else [])
+             + (['added ' ~ opnsense_dhcp_state.added | join(', ')] if opnsense_dhcp_state.added else [])
+             + (['corrected ' ~ opnsense_dhcp_state.updated | join(', ')] if opnsense_dhcp_state.updated else [])
+             + (['deleted ' ~ opnsense_dhcp_state.deleted | join(', ')] if opnsense_dhcp_state.deleted else [])
+             + (["replaced the router's own " ~ opnsense_dhcp_state.replaced | join(', ')]
+                if opnsense_dhcp_state.replaced else [])
+             + (['leases: ' ~ opnsense_dhcp_state.leases | join(', ')] if opnsense_dhcp_state.leases else []) }}
+      vars:
+        _resumed: "{{ opnsense_dhcp_state.resumed | default(false) }}"
+        # The takeover's fallback, a backup a restore finds: this run's, or for a resumed takeover the one its record
+        # names, which the first run took; a dry run of a first takeover names the backup the run would take.
+        _fallback: >-
+          {{ '' if not opnsense_dhcp_state.takeover else
+             opnsense_dhcp_state.fallback or opnsense_dhcp_backup.router.id | default('') }}
+        _gist: >-
+          {{ ('Would take' if ansible_check_mode else 'Took') ~ " the LAN's DHCP over from ISC's: Dnsmasq serves it, "
+             ~ 'and os-isc-dhcp ' ~ ('would be' if ansible_check_mode else 'is') ~ ' removed.'
+             if opnsense_dhcp_state.takeover else
+             ('Would change' if ansible_check_mode else 'Changed') ~ " the LAN's DHCP on Dnsmasq."
+             if opnsense_dhcp_state.changed else
+             "The LAN's DHCP on Dnsmasq is as configured"
+             ~ ('; ISC is gone already, so there was nothing to take over.' if opnsense_dhcp_takeover | bool else '.') }}
+      when: opnsense_dhcp is not none
