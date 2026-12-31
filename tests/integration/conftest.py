@@ -9,6 +9,25 @@ import pytest
 
 def pytest_addoption(parser):
     parser.addoption("--shard", metavar="K/N", help="run only the K-th of every N selected tests, in collection order")
+    parser.addoption(
+        "--router-lab",
+        action="store_true",
+        help="run the tests marked router_lab, against the lab router in QEMU: on the testing VM only",
+    )
+    parser.addoption(
+        "--talos-iso-sha256",
+        metavar="SHA256",
+        help="the lab only: the Talos ISO's SHA-256 to accept in place of kubernetes_iso_sha256, when the Image "
+        "Factory serves another build of the pinned version and schematic",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """The lab router's tests boot OPNsense in QEMU and update it from the internet, so they run only when asked,
+    on the testing VM (router_lab.py); just test and CI never give --router-lab."""
+    if item.get_closest_marker("router_lab") and not item.config.getoption("router_lab"):
+        pytest.skip("the lab router's tests run only with --router-lab, on the testing VM")
 
 
 @pytest.hookimpl(trylast=True)
