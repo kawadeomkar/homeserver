@@ -109,7 +109,8 @@ rewritten, never printed. A run whose `tailscale_policy_proxmox_address` is anot
 before it renders, backs up or restores anything, in a message that names no address: that is what two setups given the
 same `tailscale_policy_dir` in `local.yml` meet. The `setup` files say which directory is which. The hash is how the
 role names a setup wherever it names one: a refusal of a policy another setup wrote (step 4 of the write) and
-`just status` give both setups' hashes, never their addresses.
+`just status` give both setups' hashes, never their addresses, though a `tailscale_policy_dir` set in `local.yml` is
+elsewhere and carries no such name.
 
 **The marker** is the header's last line, `// homeserver marker: setup=<address> sha256=<hash>`: the setup that wrote
 the policy, named by its Proxmox host's LAN address (`tailscale_policy_proxmox_address`, which every setup has, where a
@@ -131,12 +132,12 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
    same as the render, nothing (the second run's idempotence); else a write, shown by section and entry (`- ` out,
    `+ ` in), never the policy whole.
 4. **A refusal** of a live policy with no marker (written by hand, the first run on a tailnet), another setup's marker
-   (each setup named by the hash its directory is named by), or a marker whose hash it no longer has (saved in the
-   console, or by another tool, since). The run stops, having shown what the write would change, and says to move what
-   is meant to stay into `tailscale_policy_extra` until `just check tailnet` shows only what is meant to change, then to
-   run `just deploy tailnet -e tailscale_policy_overwrite=true` once. A policy another setup wrote is refused before any
-   entry of it is shown, since its entries carry that setup's addresses and its owner's login: the refusal says to see
-   them in the admin console instead.
+   (each setup named by the hash its default directory is named by), or a marker whose hash it no longer has (saved in
+   the console, or by another tool, since). The run stops, having shown what the write would change, and says to move
+   what is meant to stay into `tailscale_policy_extra` until `just check tailnet` shows only what is meant to change,
+   then to run `just deploy tailnet -e tailscale_policy_overwrite=true` once. A policy another setup wrote is refused
+   before any entry of it is shown, since its entries carry that setup's addresses and its owner's login: the refusal
+   says to see them in the admin console instead.
 5. **Tailscale's check**: `POST /acl/validate` with the new policy, which always answers 200: `{}` or nothing is good,
    anything else Tailscale's message (a failing test with its user and error), and the run stops.
 6. **A backup** of the live policy's HuJSON text, before the write, to `<tailscale_policy_dir>/backups/<UTC

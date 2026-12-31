@@ -581,7 +581,7 @@ def test_a_policy_the_role_wrote_is_left_alone_or_rewritten():
             tp.policy_text(inputs(proxmox_address="192.0.2.30")),
             {"acls": []},
             "was written by another setup, a0c2b533f88e, not this one, 2d459f9e8eb3 (each named by a hash of its "
-            "Proxmox host's address, the name of its directory under ~/.tailscale/homeserver)",
+            "Proxmox host's address, the name of its default directory under ~/.tailscale/homeserver)",
             id="another-setup",
         ),
         pytest.param(live()[0], live(randomizeClientPort=True)[1], "was saved elsewhere since", id="saved-elsewhere"),

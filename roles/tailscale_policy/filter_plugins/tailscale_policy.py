@@ -700,8 +700,8 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
             "another",
             (
                 f"was written by another setup, {setup_name(found[0])}, not this one, {setup_name(setup)} (each named "
-                "by a hash of its Proxmox host's address, the name of its directory under ~/.tailscale/homeserver): a "
-                "write would replace that setup's entries"
+                "by a hash of its Proxmox host's address, the name of its default directory under "
+                "~/.tailscale/homeserver): a write would replace that setup's entries"
             ),
         )
     elif found[1] != digest(live):

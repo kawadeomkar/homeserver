@@ -240,13 +240,13 @@ shapes were captured on the home host (Tailscale 1.104.2, nft 1.1.3) and on the 
 
 **The tailnet's policy**, on the Tailscale section's `Policy` line: it matches this configuration, it has changes to
 write (how many), the next run refuses it (saved in the console since this setup wrote it, written by another setup,
-which it names by the hash of its Proxmox host's address that names its directory, never by the address, or written by
-hand), it does not render from `local.yml`, or, without the policy client in the vault, it is rendered only, to paste,
-with the file's path (a directory another setup's `setup` file names, whose policy is that setup's, is a `local.yml`
-that does not render, with the role's refusal of the directory); then when this setup last wrote it and whether the
-admin console's lock is on. Changes to write and a refused policy are things to do (`just deploy tailnet`, and
-`just check tailnet`, which shows the differences), a policy that does not render a problem, and one that could not be
-read a source not read. It comes under `policy` in `status_tailscale_state`, from roles/tailscale_policy's read-only
+which it names by the hash of its Proxmox host's address that names its default directory, never by the address, or
+written by hand), it does not render from `local.yml`, or, without the policy client in the vault, it is rendered only,
+to paste, with the file's path (a directory another setup's `setup` file names, whose policy is that setup's, is a
+`local.yml` that does not render, with the role's refusal of the directory); then when this setup last wrote it and
+whether the admin console's lock is on. Changes to write and a refused policy are things to do (`just deploy tailnet`,
+and `just check tailnet`, which shows the differences), a policy that does not render a problem, and one that could not
+be read a source not read. It comes under `policy` in `status_tailscale_state`, from roles/tailscale_policy's read-only
 `status` entry point (`roles/tailscale_policy/tasks/status.yml`), which `status.yml` imports on the Proxmox host's play
 after its Tailscale, delegated to this machine: a `policy_file:read` token, which can neither write the policy nor turn
 the lock, the policy as HuJSON and the tailnet's settings, three calls under `no_log`, and the filter
