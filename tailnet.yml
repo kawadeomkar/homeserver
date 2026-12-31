@@ -2,8 +2,8 @@
 # Render the tailnet's policy on this machine, when group_vars/all/local.yml sets tailscale_enabled or lists
 # tailscale_advertise_routes: the Proxmox host's entries (its tag, the auto-approver of its routes, the grants that keep
 # tailnet clients to the NAS's web UI, the tests Tailscale runs on every save), then your own, tailscale_policy_extra
-# in local.yml. Written to ~/.tailscale/homeserver/policy.hujson (tailscale_policy_dir), for you to paste into the
-# admin console's Access controls, in check mode too:
+# in local.yml. Written to policy.hujson in this setup's own directory under ~/.tailscale/homeserver
+# (tailscale_policy_dir), for you to paste into the admin console's Access controls, in check mode too:
 #   just check tailnet                (or, in the project's virtualenv: ansible-playbook tailnet.yml --check --diff)
 # proxmox.yml runs this play first, so the policy is rendered before the host advertises a route the policy approves.
 # Without Tailscale the play says so and ends before the role runs.

@@ -34,13 +34,15 @@ would miss them.
 ## 1. The policy, before anything else
 
 A new tailnet lets every device reach every other on every port, subnet routes included, and the host would reach
-every device of yours. **Paste this setup's policy before the host's first run.** `roles/tailscale_policy` renders it
-from `local.yml`; this section says how to put it in the tailnet, and what each entry is for.
+every device of yours. **Put this setup's policy in the tailnet before the host's first run.** `roles/tailscale_policy`
+renders it from `local.yml`, and with an OAuth client of the tailnet's writes it there itself; this section says how,
+and what each entry is for.
 
 1. **Render it.** In `group_vars/all/local.yml`, beside `tailscale_enabled` or `tailscale_advertise_routes`, set
    `tailscale_login` to your login, as the admin console's Users page shows it (`you@example.com`, or `you@github`).
-   Run `just check tailnet`. It changes no machine: it writes the whole policy to `~/.tailscale/homeserver/policy.hujson`
-   (`tailscale_policy_dir`), outside the repository and readable by you alone, and NEXT STEPS says where.
+   Run `just check tailnet`. It changes no machine: it writes the whole policy to `policy.hujson` in this setup's own
+   directory under `~/.tailscale/homeserver/` (`tailscale_policy_dir`), outside the repository and readable by you
+   alone, and NEXT STEPS says where.
    `just deploy proxmox` and `just deploy` write it too, in their first play.
 2. **Keep what is yours.** The file is the whole policy, and pasting it replaces everything in Access controls, the
    rule that allows everything included (under `grants` as `{"src": ["*"], "dst": ["*"], "ip": ["*"]}`, or in an
@@ -48,14 +50,37 @@ from `local.yml`; this section says how to put it in the tailnet, and what each 
    policy holds that you mean to keep, such as another project's tags, grants and tests, goes into
    `tailscale_policy_extra` in `local.yml`, in YAML with the policy's own section names
    (`roles/tailscale_policy/README.md`, "Your own entries"); then run `just check tailnet` again.
-3. **Paste it and save.** In the admin console, open Access controls, replace the whole text with the file's, and
-   save. Tailscale runs the `tests` on every save and refuses a policy that fails them. They are the check on the
-   policy alone: the host's guard would hide a policy that lets too much through, so the checks from outside (step 9)
-   cannot. A policy that still allows everything fails the NAS's `deny` lines.
+3. **Let the run write it.** In the admin console, open Settings, Trust credentials, and generate an OAuth client
+   with the scope Policy File (write) alone and no tags; the console adds the two read scopes that go with it. Never
+   give it Auth Keys, Devices: Core or Feature Settings. Put its id and secret in the vault (`just vault`) as
+   `vault_tailscale_policy_client_id` and `vault_tailscale_policy_client_secret`: Tailscale shows the secret once. Then
+   run `just check tailnet` again: with a read-only token it reads the tailnet's policy, has Tailscale check the new
+   one and shows what the write would change, by section and entry, never the policy whole.
 
-Paste it again whenever `local.yml` changes what it renders (the routes, the NAS, a Mac's `tailnet_address`, your
-own entries): each run says whether the file changed. The file carries its own comments; for a setup with routes, a
-NAS and a Mac that backs up over the tailnet it says, with the placeholders above:
+   The first time, the tailnet's policy carries no marker of this project's, so the run refuses to replace it. Once
+   `just check tailnet` shows only what you mean to change, write it once, replacing what is there:
+
+   ```bash
+   just deploy tailnet -e tailscale_policy_overwrite=true
+   ```
+
+   From then on `just deploy tailnet`, and `just deploy proxmox` in its first play, writes each change, after backing
+   the old policy up to `backups/` in that directory (never deleted; a write that failed leaves its backup ending
+   `.pending`), and turns on the console's lock on Access controls, linking here. A policy saved in the console since is
+   refused, with what the write would undo: move what you mean to keep into `tailscale_policy_extra`, then replace it
+   with the same switch. To go back, `just deploy tailnet -e tailscale_policy_restore=latest` writes back this setup's
+   newest backup of a write that happened (or name one of its files); the next run writes this setup's policy again, or,
+   for a backup this setup did not write, such as the policy the first write replaced, refuses it until the overwrite.
+   `just status` says on its Tailscale section whether the tailnet holds this setup's policy.
+4. **Or paste it.** Without the client, the run only writes the file. In the admin console, open Access controls,
+   replace the whole text with the file's, and save; paste it again whenever `local.yml` changes what it renders (the
+   routes, the NAS, a Mac's `tailnet_address`, your own entries), which each run says.
+
+Either way, Tailscale runs the `tests` on every save and refuses a policy that fails them. They are the check on the
+policy alone: the host's guard would hide a policy that lets too much through, so the checks from outside (step 9)
+cannot. A policy that still allows everything fails the NAS's `deny` lines. The file carries its own comments; for a
+setup with routes, a NAS and a Mac that backs up over the tailnet it says, with the placeholders above (its header and
+marker left out here):
 
 ```jsonc
 {
@@ -178,7 +203,8 @@ first `just deploy proxmox` of the newer role advertises the wider one and withd
 own prefix does not cover it, and Tailscale applies approvers only as it receives an advertisement, so the LAN drops
 off the tailnet, the run's own connection with it when run from away.
 
-1. First, paste the policy `just check tailnet` writes (section 1), whose approver names the wider prefix, and save.
+1. First, put the policy in the tailnet (section 1), whose approver names the wider prefix: `just deploy tailnet` with
+   the policy client, else paste the file `just check tailnet` writes and save.
 2. Then `just check proxmox`, which shows the routes changing, and `just deploy proxmox`, from home if you can.
 3. Should the route still wait for approval, approve it in the admin console (Machines, the host, Edit route
    settings). From away, the host itself still answers at its tailnet name meanwhile: `ssh root@<name>`.

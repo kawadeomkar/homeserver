@@ -6,25 +6,28 @@
 # Each section's own settings check still refuses its switch too, for a play that runs without the playbook's first
 # (--limit).
 
-# What each switch is worked out from, for the refusal's message: a local.yml setting, or the settings named in words.
+# What each switch is worked out from, for the refusal's message: the settings, and the file that gives them.
 # tests/policy/test_switches.py checks that every switch group_vars/all/ defines is here.
 switch_sources:
-  nas_present: the NAS addresses
-  kubernetes_present: kubernetes_node_addresses
-  haos_present: haos_mac
-  router_present: opnsense_address
-  timemachine_present: timemachine_backups
-  windowsbackup_present: windows_backups
+  nas_present: the NAS addresses in group_vars/all/local.yml
+  kubernetes_present: kubernetes_node_addresses in group_vars/all/local.yml
+  haos_present: haos_mac in group_vars/all/local.yml
+  router_present: opnsense_address in group_vars/all/local.yml
+  timemachine_present: timemachine_backups in group_vars/all/local.yml
+  windowsbackup_present: windows_backups in group_vars/all/local.yml
+  tailscale_policy_present: >-
+    tailscale_enabled or tailscale_advertise_routes in group_vars/all/local.yml, with the policy client in the vault
+    (vault_tailscale_policy_client_id and vault_tailscale_policy_client_secret)
 
 # Empty when every switch is a boolean; otherwise one message for each switch given with -e.
 switches_error: >-
   {%- set out = [] -%}
   {%- for name in query('ansible.builtin.varnames', '^[a-z][a-z0-9_]*_present$') | sort -%}
   {%-   if lookup('ansible.builtin.vars', name) is not boolean -%}
-  {%-     set _ = out.append(name ~ ' is worked out from ' ~ switch_sources[name] | default('its settings')
-                             ~ ' in group_vars/all/local.yml, not set: given with -e it is a string, which counts as'
-                             ~ ' true whatever it says. Leave -e ' ~ name ~ ' off the command line, and turn the'
-                             ~ ' switch on or off in local.yml.') -%}
+  {%-     set _ = out.append(name ~ ' is worked out from '
+                             ~ switch_sources[name] | default('its settings in group_vars/all/local.yml')
+                             ~ ', not set: given with -e it is a string, which counts as true whatever it says. Leave'
+                             ~ ' -e ' ~ name ~ ' off the command line, and turn the switch on or off there.') -%}
   {%-   endif -%}
   {%- endfor -%}
   {{ out }}

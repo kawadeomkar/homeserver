@@ -3,13 +3,18 @@
 - tailscale_policy_errors: what the role refuses in its inputs, each problem a sentence naming the variable to change,
   the extras' merge included;
 - tailscale_policy_text: the whole policy as HuJSON, the project's base and then the user's extras, each entry under a
-  comment saying what it is for.
+  comment saying what it is for, and the marker that records what was written;
+- tailscale_policy_plan: what a run does with the tailnet's live policy, as Tailscale's API serves it: nothing, write,
+  or refuse a policy saved elsewhere since (README.md, "The write");
+- tailscale_policy_api_error: what an answer of Tailscale's API means, a sentence, or "" when it is what was asked for;
+- tailscale_policy_status: what just status says of the tailnet's policy, from the status entry point's reads.
 
 The inputs are one mapping, as tasks/main.yml builds it from the role's variables: tag, routes, wider, nas,
 proxmox_address, macs, login and extra (README.md, "Variables"). The base is scripts/runbooks/tailscale.md's section 1,
 every variant of it, as code; the extras merge into it by the rules of the README's "Your own entries".
 """
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -23,10 +28,16 @@ APPROVERS = {"routes": "map", "exitNode": "list"}
 
 EXTRA = "From tailscale_policy_extra in group_vars/all/local.yml."
 HEADER = (
-    "The tailnet's policy, written by roles/tailscale_policy of the homeserver repository (just check tailnet, just",
-    "deploy tailnet) from group_vars/all/local.yml: the project's entries for the Proxmox host, then your own, from",
-    "tailscale_policy_extra there. Change it there and run it again, never here: each run writes the whole file anew.",
+    "The tailnet's policy, written by roles/tailscale_policy of the homeserver repository (just deploy tailnet) from",
+    "group_vars/all/local.yml: the project's entries for the Proxmox host, then your own, from tailscale_policy_extra",
+    "there. Change it there and run it again, never here: the marker below records the setup that wrote it and what it",
+    "wrote, and the next run refuses a policy saved anywhere else since.",
 )
+# The marker's line: the setup, named by its Proxmox host's address, and the SHA-256 of what it wrote, as parsed JSON
+# (digest). Tailscale serves a policy's comments as they were saved (README.md, "What was seen on the real tailnet").
+MARKER = re.compile(r"(?m)^[ \t]*// homeserver marker: setup=(\S+) sha256=([0-9a-f]{64})[ \t]*$")
+# A backup's name, the UTC time of the write it was taken before (tasks/api.yml).
+BACKUP = re.compile(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.hujson")
 
 TAG = re.compile(r"tag:[A-Za-z0-9][A-Za-z0-9-]*\Z")
 LOGIN = re.compile(r"[^@\s]+@[^@\s]+\Z")
@@ -162,10 +173,11 @@ def _input_errors(inputs):
     bad_nas = [a for a in nas if _ipv4(a) is None]
     if bad_nas:
         out.append(f"tailscale_policy_nas takes the NAS's IPv4 addresses; these are not: {', '.join(bad_nas)}.")
-    if routes and _ipv4(inputs.get("proxmox_address") or "") is None:
+    if _ipv4(inputs.get("proxmox_address") or "") is None:
         out.append(
             "tailscale_policy_proxmox_address must be the Proxmox host's IPv4 address on the LAN (proxmox_address in "
-            "group_vars/all/local.yml): with routes, the policy's tests reach the Proxmox UI there."
+            "group_vars/all/local.yml): the policy's marker names the setup by it, and with routes its tests reach the "
+            "Proxmox UI there."
         )
     macs = _list(inputs, "macs")
     seen = set()
@@ -360,6 +372,17 @@ def _kind(value):
     return "mapping" if isinstance(value, dict) else "list" if isinstance(value, list) else "value"
 
 
+def _json_kind(value):
+    """What a JSON value that is no object is, as a sentence names it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    return "a string" if isinstance(value, str) else "a list"
+
+
 def _merge_map(section, given, where, out):
     """The extras' keys added to a mapping section; a key it sets already is refused unless equal."""
     have = {entry.key: entry for entry in section.entries}
@@ -389,12 +412,13 @@ def _spelt(names, known, where, out):
     """The names refused for their case, each with a sentence in out. Tailscale may match the policy's keys without
     regard to case, as Go's encoding/json does: an extra spelt TagOwners would then be read as tagOwners and replace
     the project's entries there, and two spellings of one key would replace each other (README.md, "Your own
-    entries")."""
-    canonical = {name.lower(): name for name in known}
+    entries"). Compared case folded (str.casefold(), Unicode's case folding), not lowered: Go folds the long s
+    (U+017F) to an s, as casefold() does, where str.lower() leaves it as it is."""
+    canonical = {name.casefold(): name for name in known}
     seen = {}
     refused = set()
     for name in names:
-        folded = str(name).lower()
+        folded = str(name).casefold()
         if folded in canonical and name != canonical[folded]:
             out.append(
                 f"tailscale_policy_extra{where} names {name}, which Tailscale may read as {canonical[folded]}, as it "
@@ -506,11 +530,295 @@ def _write(section, depth, lines, top=False):
     lines.append(pad + ("}" if section.kind == "map" else "]") + end)
 
 
-def text(policy):
-    """The policy as HuJSON: each comment on a line of its own, each entry on one line, trailing commas."""
-    lines = []
-    _write(policy, 0, lines, top=True)
+def text(policy, marker=None):
+    """The policy as HuJSON: each comment on a line of its own, each entry on one line, trailing commas, and the
+    marker's line, when given, after the header."""
+    lines = [f"// {line}" for line in textwrap.wrap(" ".join(policy.comment), WIDTH - 3)]
+    if marker:
+        lines.append(marker)
+    _write(Section(policy.key, policy.kind, (), policy.entries, extra=policy.extra), 0, lines, top=True)
     return "\n".join(lines) + "\n"
+
+
+def digest(data):
+    """The SHA-256 of a policy as parsed JSON, whatever its comments, spacing and key order."""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def marker(setup, data):
+    """The marker's line for a policy this setup writes."""
+    return f"// homeserver marker: setup={setup} sha256={digest(data)}"
+
+
+def setup_name(address):
+    """The name a setup goes by wherever the role prints one: the first 12 hex digits of the SHA-256 of its Proxmox
+    host's address, as defaults/main.yml names its directory, so no path or message carries the address. It is no
+    secret: an address on a LAN is found from it in moments."""
+    return hashlib.sha256(str(address).strip().encode()).hexdigest()[:12]
+
+
+def read_marker(hujson_text):
+    """(setup, sha256) from a policy's marker line, or None without one."""
+    found = MARKER.search(hujson_text or "")
+    return (found.group(1), found.group(2)) if found else None
+
+
+def _outside_strings(hujson_text, step):
+    """hujson_text with step(text, i) applied at each index outside a JSON string: step returns (what to keep, the
+    next index)."""
+    out, i, n = [], 0, len(hujson_text)
+    while i < n:
+        if hujson_text[i] == '"':
+            j = i + 1
+            while j < n and hujson_text[j] != '"':
+                j += 2 if hujson_text[j] == "\\" else 1
+            out.append(hujson_text[i : j + 1])
+            i = j + 1
+        else:
+            kept, i = step(hujson_text, i)
+            out.append(kept)
+    return "".join(out)
+
+
+def _comment(text, i):
+    if text.startswith("//", i):
+        end = text.find("\n", i)
+        return "", len(text) if end < 0 else end
+    if text.startswith("/*", i):
+        end = text.find("*/", i + 2)
+        return "", len(text) if end < 0 else end + 2
+    return text[i], i + 1
+
+
+def _trailing_comma(text, i):
+    if text[i] == "," and text[i + 1 :].lstrip(" \t\r\n")[:1] in ("]", "}"):
+        return "", i + 1
+    return text[i], i + 1
+
+
+def _strip(hujson_text):
+    """HuJSON as JSON: its comments dropped, then each comma before a closing bracket, outside strings."""
+    return _outside_strings(_outside_strings(hujson_text, _comment), _trailing_comma)
+
+
+def hujson(hujson_text):
+    """A HuJSON text as data. Raises ValueError, with JSON's message, for one that does not parse."""
+    return json.loads(_strip(hujson_text))
+
+
+def _entry(value):
+    return _line(value) if isinstance(value, (dict, list)) else json.dumps(value, ensure_ascii=False)
+
+
+def changes(old, new):
+    """What differs between two policies as parsed JSON, by section and entry, one line each: what a write would
+    change in old to make it new."""
+    out = []
+    for key in list(new) + [k for k in old if k not in new]:
+        out.extend(_section_changes(key, old, new))
+    return out
+
+
+def _section_changes(name, old, new):
+    key = name.rsplit(".", 1)[-1]
+    before, after = old.get(key), new.get(key)
+    if before == after:
+        return []
+    if key not in old:
+        return [f"{name}: added, {_entry(after)}"]
+    if key not in new:
+        return [f"{name}: removed, {_entry(before)}"]
+    if isinstance(before, dict) and isinstance(after, dict):
+        if name == "autoApprovers":
+            inner = list(after) + [k for k in before if k not in after]
+            return [line for k in inner for line in _section_changes(f"{name}.{k}", before, after)]
+        out = []
+        for inner in list(after) + [k for k in before if k not in after]:
+            if inner not in before:
+                out.append(f"{name}: + {inner} {_entry(after[inner])}")
+            elif inner not in after:
+                out.append(f"{name}: - {inner} {_entry(before[inner])}")
+            elif before[inner] != after[inner]:
+                out.append(f"{name}: {inner} {_entry(before[inner])} becomes {_entry(after[inner])}")
+        return out
+    if isinstance(before, list) and isinstance(after, list):
+        gone = [entry for entry in before if entry not in after]
+        added = [entry for entry in after if entry not in before]
+        out = [f"{name}: - {_entry(entry)}" for entry in gone] + [f"{name}: + {_entry(entry)}" for entry in added]
+        return out or [f"{name}: the same entries in another order"]
+    return [f"{name}: {_entry(before)} becomes {_entry(after)}"]
+
+
+def plan(live_text, live, inputs, overwrite=False, restore=None):
+    """What a run does with the tailnet's live policy (live_text as HuJSON, live as parsed JSON), as a mapping:
+    action (none, write or refuse), why (a sentence, for a refusal), kind (for a refusal: unmarked, another or edited,
+    whether the live policy has no marker, another setup's, or one whose hash it no longer has), changes (changes(live,
+    what is written)), text (the HuJSON to write) and data (what it parses to, for the read-back). With restore, a
+    backup's HuJSON text, that text is written back whatever the live policy's marker says, and ours says whether it
+    carries this setup's own marker, which decides what the next run does with it (README.md, "The write")."""
+    if restore is not None:
+        try:
+            data = hujson(restore)
+            wrong = (
+                "" if isinstance(data, dict) else f"it holds {_json_kind(data)}, not an object of the policy's sections"
+            )
+        except ValueError as error:
+            wrong = str(error)
+        if wrong:
+            why = f"The backup to restore is not a policy Tailscale reads: {wrong}. Nothing was written."
+            return {"action": "refuse", "why": why, "kind": "", "changes": [], "text": "", "data": None}
+        body = restore
+    else:
+        policy, out = render(inputs)
+        if out:
+            raise ValueError(" ".join(out))
+        data = policy.data()
+        body = text(policy, marker(_ipv4(inputs["proxmox_address"]), data))
+    live = _plain(live) if isinstance(live, dict) else {}
+    result = {"action": "none", "why": "", "kind": "", "changes": changes(live, data), "text": body, "data": data}
+    if restore is not None:
+        found = read_marker(restore)
+        result["ours"] = found == (_ipv4(inputs["proxmox_address"]), digest(data))
+    if data == live:
+        return result
+    result["action"] = "write"
+    if restore is not None or overwrite:
+        return result
+    found = read_marker(live_text)
+    setup = _ipv4(inputs["proxmox_address"])
+    if found is None:
+        kind, why = (
+            "unmarked",
+            (
+                "carries no marker of this project's: it was written by hand, in the console or by another tool, and a "
+                "write would replace all of it"
+            ),
+        )
+    elif found[0] != setup:
+        kind, why = (
+            "another",
+            (
+                f"was written by another setup, {setup_name(found[0])}, not this one, {setup_name(setup)} (each named "
+                "by a hash of its Proxmox host's address, the name of its default directory under "
+                "~/.tailscale/homeserver): a write would replace that setup's entries"
+            ),
+        )
+    elif found[1] != digest(live):
+        kind = "edited"
+        why = "was saved elsewhere since this project wrote it (in the console, or through the API by another tool)"
+    else:
+        return result
+    result.update(action="refuse", kind=kind, setup=setup_name(found[0]) if found else "")
+    keep = 'tailscale_policy_extra in group_vars/all/local.yml (roles/tailscale_policy/README.md, "Your own entries")'
+    if kind == "another":
+        # The run lists none of that setup's entries (tasks/api.yml): they carry its addresses and its owner's login.
+        then = (
+            "This run lists none of them, since they carry that setup's addresses: see them in the admin console's "
+            f"Access controls, move what you mean to keep into {keep}, then replace it once"
+        )
+    else:
+        then = f"Move what you mean to keep into {keep} until just check tailnet shows only what you mean to change, "
+        then += "then replace it once"
+    result["why"] = (
+        f"The tailnet's policy {why}. {then} with just deploy tailnet -e tailscale_policy_overwrite=true. Nothing was "
+        "written."
+    )
+    return result
+
+
+# What each call of the run asks Tailscale's API for, in the sentences api_error writes.
+CALLS = {
+    "token": "a token for the policy client",
+    "read": "the tailnet's policy",
+    "validate": "a check of the policy",
+    "write": "the policy's write",
+    "settings": "the tailnet's settings",
+    "lock": "the console's lock",
+}
+
+
+def api_error(result, call):
+    """What an answer of Tailscale's API to `call` (a key of CALLS) means, as a sentence, or "" when it is what was
+    asked for. result is the uri module's: status (-1 when nothing answered), msg, json and content. A check always
+    answers 200: {} or nothing when the policy is good, else Tailscale's message (README.md, "What was seen on the
+    real tailnet"). Never returns the token or the policy: only Tailscale's message and its tests' errors."""
+    result = result if isinstance(result, dict) else {}
+    status = result.get("status", -1)
+    body = result.get("json") if isinstance(result.get("json"), dict) else {}
+    what = CALLS[call]
+    if status == 200:
+        if call == "token" and not body.get("access_token"):
+            return f"Tailscale's API answered {what} without one."
+        if call != "validate" or str(result.get("content") or "").strip() in ("", "{}"):
+            return ""
+    message = str(body.get("message") or result.get("msg") or "no message").strip().rstrip(".")
+    errors = [
+        f"{item.get('user') or item.get('src') or 'a test'}: {error}"
+        for item in body.get("data") or []
+        if isinstance(item, dict)
+        for error in item.get("errors") or []
+    ]
+    detail = message + (f" ({'; '.join(errors)})" if errors else "")
+    if status == 200:
+        return f"Tailscale refused the policy: {detail}. Nothing was written."
+    if status == -1:
+        return f"Tailscale's API did not answer for {what}: {detail}."
+    if status == 401:
+        return (
+            f"Tailscale refused the policy client (401) for {what}: check vault_tailscale_policy_client_id and "
+            "vault_tailscale_policy_client_secret in the vault (just vault), and that the client is still in the admin "
+            "console's Trust credentials."
+        )
+    if status in (403, 404) and call != "write":
+        return (
+            f"Tailscale refused {what} ({status}: {message}): the policy client needs the scope policy_file "
+            "(scripts/runbooks/tailscale.md, section 1)."
+        )
+    if status == 412:
+        return (
+            "The tailnet's policy changed between this run's read and its write (412): run again, which reads it "
+            "anew. Nothing was written."
+        )
+    if status == 429:
+        return f"Tailscale is limiting this client's calls (429) for {what}: wait a minute and run again."
+    if call == "write":
+        return f"Tailscale refused the policy's write ({status}): {detail}. The tailnet keeps the policy it had."
+    return f"Tailscale's API answered {status} for {what}: {detail}."
+
+
+def status(token, live, settings, inputs, backups=(), lock=True):
+    """What just status says of the tailnet's policy, from the status entry point's reads, each the uri module's
+    result: the token, the live policy as HuJSON and the tailnet's settings. A mapping: state, one of matches (the
+    tailnet holds what this configuration renders), pending (this setup wrote it, and the next run changes `changes`
+    entries), refused (the next run refuses it: kind and setup as plan gives them), invalid (the configuration does
+    not render: why) or unread (why); written, the UTC time of this setup's last write from the newest of `backups`
+    (their paths), "" without one; and lock, whether the console's lock is on, None when it is not asked for or was
+    not read. Never the policy, the token or a login."""
+    token, live, settings = (r if isinstance(r, dict) else {} for r in (token, live, settings))
+    times = sorted(found.groups() for b in backups or [] if (found := BACKUP.fullmatch(str(b).rsplit("/", 1)[-1])))
+    written = "{}-{}-{}T{}:{}:{}Z".format(*times[-1]) if times else ""
+    out = {"state": "", "why": "", "changes": 0, "kind": "", "setup": "", "written": written, "lock": None}
+    error = api_error(token, "token") or api_error(live, "read")
+    if not error:
+        try:
+            data = hujson(str(live.get("content") or ""))
+        except ValueError as e:
+            error = f"Tailscale served a policy that does not parse: {e}."
+    if error:
+        return {**out, "state": "unread", "why": error}
+    if lock and not api_error(settings, "settings"):
+        body = settings.get("json") if isinstance(settings.get("json"), dict) else {}
+        out["lock"] = body.get("aclsExternallyManagedOn") is True
+    try:
+        found = plan(live["content"], data, inputs)
+    except ValueError as e:
+        return {**out, "state": "invalid", "why": str(e)}
+    if found["action"] == "refuse":
+        return {**out, "state": "refused", "kind": found["kind"], "setup": found["setup"]}
+    if found["action"] == "write":
+        return {**out, "state": "pending", "changes": len(found["changes"])}
+    return {**out, "state": "matches"}
 
 
 def errors(inputs):
@@ -519,13 +827,20 @@ def errors(inputs):
 
 
 def policy_text(inputs):
-    """The rendered policy as HuJSON. Refuses inputs errors() refuses, which the role checks first."""
+    """The rendered policy as HuJSON, with its marker. Refuses inputs errors() refuses, which the role checks first."""
     policy, out = render(inputs)
     if out:
         raise ValueError(" ".join(out))
-    return text(policy)
+    data = policy.data()
+    return text(policy, marker(_ipv4(_plain(inputs)["proxmox_address"]), data))
 
 
 class FilterModule:
     def filters(self):
-        return {"tailscale_policy_errors": errors, "tailscale_policy_text": policy_text}
+        return {
+            "tailscale_policy_errors": errors,
+            "tailscale_policy_text": policy_text,
+            "tailscale_policy_plan": plan,
+            "tailscale_policy_api_error": api_error,
+            "tailscale_policy_status": status,
+        }

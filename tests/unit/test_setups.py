@@ -408,6 +408,8 @@ def test_a_vault_from_before_the_template_is_laid_out_as_it_every_value_kept():
         "vault_opnsense_root_password",
         "vault_proxmox_token_secret",
         "vault_tailscale_auth_key",
+        "vault_tailscale_policy_client_id",
+        "vault_tailscale_policy_client_secret",
     ]
     assert own_keys == ["vault_discord_token"] and own_comments == 2
     assert setups.onto_template(text, TEMPLATE) is None, "laid out once, then left as it is"
