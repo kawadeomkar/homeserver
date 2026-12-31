@@ -156,25 +156,15 @@ def create_argv(vm):
     argv += ["--bios", vm.get("bios", "ovmf")]
     if vm.get("bios", "ovmf") == "ovmf":
         argv += ["--efidisk0", f"{vm['efidisk_storage']}:1,efitype=4m,pre-enrolled-keys=0"]
-    argv += ["--cpu", vm.get("cpu", "host"), "--sockets", "1", "--cores", str(vm["cores"])]
-    argv += ["--memory", str(vm["memory_mib"]), "--balloon", "0", "--scsihw", vm.get("scsihw", "virtio-scsi-pci")]
+    argv += ["--sockets", "1", "--scsihw", vm.get("scsihw", "virtio-scsi-pci")]
     for disk in vm["disks"]:
         argv += [f"--{disk['slot']}", disk_option(disk)]
-    argv += ["--net0", net_option(vm), "--agent", "enabled=1", "--serial0", "socket", "--vga", "std"]
+    argv += ["--net0", net_option(vm), "--serial0", "socket", "--vga", "std"]
     # Where Proxmox extracts a disk out of an OVA before converting it: one storage for every import of the command.
     if vm.get("import_working_storage") and any(disk.get("import_from") for disk in vm["disks"]):
         argv += ["--import-working-storage", vm["import_working_storage"]]
-    settings = wanted_settings(vm)
-    for key in ("watchdog", "startup", "tags", "ide2"):
-        if key in settings:
-            argv += [f"--{key}", settings[key]]
-    argv += ["--onboot", settings["onboot"]]
-    if vm.get("boot"):
-        argv += ["--boot", vm["boot"]]
-    for index in range(len(vm.get("hostpci") or [])):
-        argv += [f"--hostpci{index}", settings[f"hostpci{index}"]]
-    for index in range(len(vm.get("usb") or [])):
-        argv += [f"--usb{index}", settings[f"usb{index}"]]
+    for key, value in wanted_settings(vm).items():
+        argv += [f"--{key}", value]
     return argv
 
 
