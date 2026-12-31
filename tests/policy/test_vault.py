@@ -60,10 +60,15 @@ def test_the_example_lists_every_secret_the_playbooks_read():
 
 
 def test_each_key_of_the_example_says_what_it_is_for():
+    """Each key has a comment above it, or shares the one above the key before it: a pair that goes together, such
+    as an OAuth client's id and secret, under one comment."""
     lines = EXAMPLE.read_text().splitlines()
     for i, line in enumerate(lines):
         if line.startswith("vault_"):
-            assert lines[i - 1].startswith("# ") and "---" not in lines[i - 1], f"no comment above {line}"
+            above = i - 1
+            while lines[above].startswith("vault_"):
+                above -= 1
+            assert lines[above].startswith("# ") and "---" not in lines[above], f"no comment above {line}"
 
 
 def vault_init_tree(tmp_path: Path) -> Path:

@@ -1,6 +1,6 @@
 ---
 # Neutral defaults: with nothing else set, the role refuses to run, since it needs the host's tag and the owner's login
-# to render anything. See README.md.
+# to render anything, and without the policy client it never reaches Tailscale's API. See README.md.
 
 # The tag the Proxmox host joins the tailnet with, tag:<name>: the policy owns it, approves its routes and grants
 # members access to it.
@@ -11,7 +11,8 @@ tailscale_policy_routes: []
 tailscale_policy_routes_wider: 0
 # The NAS's addresses, which the policy keeps tailnet clients to the web UI of. None: no NAS.
 tailscale_policy_nas: []
-# The Proxmox host's LAN address, where the policy's tests reach the Proxmox UI when there are routes.
+# The Proxmox host's LAN address: the policy's marker names the setup by it, and with routes the policy's tests reach
+# the Proxmox UI there.
 tailscale_policy_proxmox_address: ""
 # The Macs that back up to the NAS over the tailnet, each {name, address}, address its tailnet address.
 tailscale_policy_macs: []
@@ -20,6 +21,26 @@ tailscale_policy_login: ""
 # The user's own entries, by the policy's section names, merged after the project's (README.md, "Your own entries").
 # Set in group_vars/all/local.yml by this name.
 tailscale_policy_extra: {}
-# Where the rendered policy is written, as policy.hujson, outside any repository: made 0700, the file 0600. Set in
-# group_vars/all/local.yml by this name to move it.
-tailscale_policy_dir: ~/.tailscale/homeserver
+# Where the rendered policy is written, as policy.hujson, and its backups kept, outside any repository: made 0700, the
+# file 0600. Each setup's own, named by a short hash of its Proxmox host's address, so no path the role prints carries
+# the address; its setup file names the setup (README.md, "The file"). Set in group_vars/all/local.yml by this name to
+# move it: a directory another setup's file names is refused.
+tailscale_policy_dir: "~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address | trim | hash('sha256'))[:12] }}"
+
+# The OAuth client the policy is written with, scope policy_file alone. Either empty: the role only renders the file,
+# for the owner to paste, and never reaches Tailscale's API.
+tailscale_policy_client_id: ""
+tailscale_policy_client_secret: ""
+# For one run, given with -e: replace a policy the role refuses as saved elsewhere since (README.md, "The write").
+tailscale_policy_overwrite: false
+# For one run, given with -e: write a backup back, latest (the newest of a write that happened) or the name of one of
+# this setup's backups, in tailscale_policy_dir.
+tailscale_policy_restore: ""
+# Tailscale's API, and a CA file for its certificate, empty for the system's: the tests' fake stands in through them.
+tailscale_policy_api: https://api.tailscale.com/api/v2
+tailscale_policy_api_ca: ""
+# Whether to turn on the admin console's lock on the policy ("Prevent edits"), and the page its notice links to.
+tailscale_policy_lock: false
+tailscale_policy_lock_link: ""
+# The command, in NEXT STEPS, that writes a policy a dry run found different. Empty: none named.
+tailscale_policy_write_command: ""

@@ -794,6 +794,28 @@ SETTINGS: tuple[Setting, ...] = (
         help="Pre-approved and tagged tag:homeserver (scripts/runbooks/tailscale.md, section 4). Spent at the first "
         "login; a spent one does nothing, so leave it in the vault.",
     ),
+    S(
+        "vault_tailscale_policy_client_id",
+        "remote",
+        "secret",
+        "The id of the OAuth client that writes the tailnet's policy",
+        secret=True,
+        # Without it the policy stays a file to paste by hand, after every change local.yml makes to it.
+        need="recommended",
+        help="Made once in Tailscale's admin console, Settings, Trust credentials, with the scope policy_file alone "
+        "and no tags (scripts/runbooks/tailscale.md, section 1). Left empty, just deploy tailnet writes the policy to "
+        "a file for you to paste.",
+    ),
+    S(
+        "vault_tailscale_policy_client_secret",
+        "remote",
+        "secret",
+        "The OAuth client's secret",
+        secret=True,
+        need="recommended",
+        after="vault_tailscale_policy_client_id",
+        help="Shown once, when the client is made.",
+    ),
     # ------------------------------------------------------------------------------------------------- Cluster ---
     S(
         "kubernetes_node_addresses",

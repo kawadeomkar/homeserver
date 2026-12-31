@@ -2750,6 +2750,28 @@ def test_local_yml_s_routes_are_refused_first_by_the_policy_s_play(tmp_path):
             "tailscale_policy_dir must be outside the repository",
             id="dir-in-the-repository",
         ),
+        pytest.param(
+            True,
+            {"vault_tailscale_policy_client_id": "id-without-its-secret"},
+            "The vault gives one of vault_tailscale_policy_client_id and vault_tailscale_policy_client_secret",
+            id="half-a-client",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_restore": "latest"},
+            "tailscale_policy_restore writes a backup back through Tailscale's API, which needs the policy client",
+            id="restore-without-a-client",
+        ),
+        pytest.param(
+            True,
+            {
+                "vault_tailscale_policy_client_id": "id",
+                "vault_tailscale_policy_client_secret": "secret",
+                "tailscale_policy_api": "http://api.tailscale.com/api/v2",
+            },
+            "tailscale_policy_api must be Tailscale's API over HTTPS",
+            id="api-over-http",
+        ),
     ],
 )
 def test_tailnet_settings_are_checked(tmp_path, tailscale, given, refusal):
