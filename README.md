@@ -125,32 +125,34 @@ fakes, which cannot prove the real machines behave the same. Every `just deploy 
 lists and upgrades the Proxmox host, and says when an upgrade of the kernel, its firmware, the CPU's microcode or dbus
 waits for a reboot, which is then done by hand.
 
-`just status` reads the Proxmox host (and its Tailscale), the cluster and the NAS, and changes nothing. It reads the
-Proxmox host through Proxmox's API with the project's read-only API token, made by hand once per host
-(`scripts/runbooks/proxmox-token.md`), its secret in the vault as `vault_proxmox_token_secret`: until then it says
-the Proxmox host could not be read and points there. It shows the
-admin pages (on the tailnet too), the VMs (each of this setup's with its CPU over the last day, memory and disks: a
-node's from kubelet, Home Assistant's from its guest agent; then every other VM on the host, another project's or one
-made by hand, as Proxmox sees it, marked as not this repo's and never named as a problem), the NAS (pools, snapshot
-tasks, NFS, alerts), each storage's use with the worker's own volumes, the cluster (nodes, pins, Flux's commit against
-the branch, addresses, GPU, TLS, credentials, alerts), each app (its state, version and URLs, with what each answered
-from this machine, through Traefik's address whatever DNS says, and how they answer from the tailnet), the Proxmox
-host's Tailscale (its tailnet name, routes, guard, forwarding and preferences) and the backups (the nightly job and its
-next run, each VM's newest backup with its size and how many are kept, why a run failed, and the cluster's etcd
-snapshots), then, last, above its exit line, what needs doing, each with the command that deals with it (a reboot an
-upgrade asked for, upgrades waiting, a VM stopped or waiting for a restart, a NAS pool degraded, filling up or behind on
-its scrub, a snapshot task failing, TrueNAS's own alerts, a storage filling up or provisioned beyond its size, a node
-not Ready, etcd or Flux in trouble, the nodes behind the pins, a certificate or credential running out, Alertmanager's
-firing alerts, an app failing or waiting for its Secret, apps `just suspend` stopped, Traefik's allowed range still
-closed, DNS missing for the apps' names, Tailscale down, unguarded or with a route not approved, the tailnet's split DNS
-missing, a VM's backup that failed or was missed, the backup job not as configured or missing). On a terminal, each
-section shows as soon as the machines it needs are read, always in the same order, with a line for each still to come,
-and the line on what is being read, kept up to date below. `just status vms storage` shows some sections (of admin,
-vms, nas, storage, cluster, apps, tailscale and backups), reading only the machines they need, `--json` prints the
-report as JSON, and `--mask` shows every address in its text as `<addr>`, for pasting where others read it. It exits
-with the report's own code: 0 when nothing is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run
-failed; the code also ends its last line and is the `exit` field of `--json`. It reads no Secret and checks no
-certificate, and never uses a kubeconfig of another cluster.
+`just status` reads the Proxmox host (and its Tailscale), the cluster, the NAS and the router, and changes nothing. It
+reads the Proxmox host through Proxmox's API with the project's read-only API token, made by hand once per host
+(`scripts/runbooks/proxmox-token.md`), its secret in the vault as `vault_proxmox_token_secret`: until then it says the
+Proxmox host could not be read and points there. It shows the admin pages (on the tailnet too), the VMs (each of this
+setup's with its CPU over the last day, memory and disks: a node's from kubelet, Home Assistant's from its guest agent;
+then every other VM on the host, another project's or one made by hand, as Proxmox sees it, marked as not this repo's
+and never named as a problem), the NAS (pools, snapshot tasks, NFS, alerts), the router (its release and updates
+waiting, load, memory, disks, Unbound and the DHCP, the reserved machines' leases, its newest backup), each storage's
+use with the worker's own volumes, the cluster (nodes, pins, Flux's commit against the branch, addresses, GPU, TLS,
+credentials, alerts), each app (its state, version and URLs, with what each answered from this machine, through
+Traefik's address whatever DNS says, and how they answer from the tailnet), the Proxmox host's Tailscale (its tailnet
+name, routes, guard, forwarding and preferences) and the backups (the nightly job and its next run, each VM's newest
+backup with its size and how many are kept, why a run failed, and the cluster's etcd snapshots), then, last, above its
+exit line, what needs doing, each with the command that deals with it (a reboot an upgrade asked for, upgrades waiting,
+a VM stopped or waiting for a restart, a NAS pool degraded, filling up or behind on its scrub, a snapshot task failing,
+TrueNAS's own alerts, a reserved machine the router leased another address, the router's DNS or DHCP down or its updates
+waiting, a storage filling up or provisioned beyond its size, a node not Ready, etcd or Flux in trouble, the nodes
+behind the pins, a certificate or credential running out, Alertmanager's firing alerts, an app failing or waiting for
+its Secret, apps `just suspend` stopped, Traefik's allowed range still closed, DNS missing for the apps' names,
+Tailscale down, unguarded or with a route not approved, the tailnet's split DNS missing, a VM's backup that failed or
+was missed, the backup job not as configured or missing). On a terminal, each section shows as soon as the machines it
+needs are read, always in the same order, with a line for each still to come, and the line on what is being read, kept
+up to date below. `just status vms storage` shows some sections (of admin, vms, nas, router, storage, cluster, apps,
+tailscale and backups), reading only the machines they need, `--json` prints the report as JSON, and `--mask` shows
+every address in its text as `<addr>`, for pasting where others read it. It exits with the report's own code: 0 when
+nothing is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run failed; the code also ends its last
+line and is the `exit` field of `--json`. It reads no Secret and checks no certificate, and never uses a kubeconfig of
+another cluster.
 
 **What a run shows.** Every playbook run is drawn as it goes, whether just starts it or you run `ansible-playbook`
 yourself. At a terminal, the bottom of the screen shows each stage (the NAS, the Proxmox host, Home Assistant, the
