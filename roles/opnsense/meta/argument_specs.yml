@@ -204,3 +204,56 @@ argument_specs:
         default: false
         description:
           - For one run, grant the role's API user the privileges its stages need and lacks, as opnsense_gui_user.
+  status:
+    short_description: Read the router's state and health for just status, with GETs alone, changing nothing
+    description:
+      - Runs opnsense_status and records the result in opnsense_status, for roles/status to report. Reads the
+        firmware information, the router's time, memory and disks, Unbound's service and, with opnsense_dhcp,
+        Dnsmasq's service and the leases of its hosts, and the configuration history's revisions against the newest
+        backup in opnsense_backup_dir. Starts no update check.
+      - Never fails. A router that does not answer, refuses the key or presents another certificate than
+        opnsense_api_cert_sha256 pins leaves opnsense_status without an api_host, with why in its msg, and the key goes
+        to no other server. A read refused for a privilege the key's user lacks leaves its part out and names the
+        privilege, which a run of the main entry point with opnsense_grant_privileges grants.
+    options:
+      opnsense_api_host:
+        type: str
+        default: ""
+        description: The router's address.
+      opnsense_api_port:
+        type: int
+        default: 443
+        description: HTTPS port of the router's web server.
+      opnsense_api_key:
+        type: str
+        default: ""
+        no_log: true
+        description: The key of the API key pair. Keep it in an ansible-vault file.
+      opnsense_api_secret:
+        type: str
+        default: ""
+        no_log: true
+        description: The secret of the API key pair. Keep it in an ansible-vault file.
+      opnsense_validate_certs:
+        type: bool
+        default: false
+        description: Verify the router's certificate against the controller's trusted authorities.
+      opnsense_api_cert_sha256:
+        type: str
+        default: ""
+        description: >-
+          SHA-256 fingerprint of the router's certificate; the key and secret go only to that server. Required while
+          opnsense_validate_certs is off.
+      opnsense_api_timeout:
+        type: int
+        default: 60
+        description: Seconds to wait for the connection and for each answer; the status read waits 10 at most.
+      opnsense_dhcp:
+        type: dict
+        description: >-
+          The LAN's DHCP as the main entry point takes it; its hosts' leases are read, by their MACs. Null, Dnsmasq is
+          not read.
+      opnsense_backup_dir:
+        type: str
+        default: ""
+        description: Where the router's configuration is backed up; empty, no backup is compared.

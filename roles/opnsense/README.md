@@ -208,13 +208,31 @@ stops the run before anything changes, unless
 the key's user among the API keys (`api/auth/user/search_api_key`) and sets each missing privilege's holders to the
 same users and groups plus that user (`api/auth/priv/set_item`, which replaces them, so none is lost). It never takes
 a privilege away, and never changes a user, a group or a key, and a grant on a series not in `opnsense_tested_series`
-is refused before anything is written. A dry run cannot read what the user may not read until
-the grant, so one that would grant ends the role after saying so.
+is refused before anything is written. A dry run cannot read what the user may not read until the grant, so one that
+would grant ends the role after saying so. The map's `status` stage, "Lobby: Dashboard", is
+`just status`'s: no stage of the role needs it, so it counts only in a run with `opnsense_grant_privileges`, which then
+grants it too.
+
+**A second entry point, `status`** (`tasks_from: status`), is `just status`'s read of the router (`status.yml`,
+roles/status), read-only and never failing (`failed_when: false`): `opnsense_status` asks, each with a `GET` and none
+with a `POST`, the firmware information (the release, the plugins, and what the last update check found, which the
+router keeps until it reboots; no check is started), the dashboard's time, resources and disks ("Lobby: Dashboard":
+uptime, load, memory, file systems), Unbound's service status, with `opnsense_dhcp` Dnsmasq's service status and
+leases, and the configuration history's revisions, never their content, against the newest backup in
+`opnsense_backup_dir`, with whether the history still holds that backup, as the backup stage's `diverged` asks. Each
+reserved machine's leases are found by its MAC (`opnsense_dhcp`'s hosts) and returned under
+its name, never with a MAC; neither the router's name (`system_information` is not read) nor a client's own hostname
+is returned. The router's clock is the first answer's HTTP `Date` header. A router that does not answer, refuses the
+key or presents another certificate than the pinned one leaves `opnsense_status` without an `api_host`, with why in its
+`msg`, and the key goes to no other server; each read waits 10 s at most. A read refused for a privilege the key lacks
+leaves its part out and names the privilege, and any other failure of a read after the first leaves its part out with
+why. What roles/status makes of it is that role's README.
 
 The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore`, `opnsense_unbound_hosts`,
-`opnsense_privileges`, `opnsense_dhcp` and `opnsense_plugins`, with one client in `module_utils/opnsense_api.py` (the
-API with a key pair, the web UI with a session that may call the API too, its POSTs carrying the session's CSRF token;
-Python's standard library only), each stage under a tag of its own, as `roles/truenas`'s stages are. The input checks,
+`opnsense_privileges`, `opnsense_dhcp`, `opnsense_plugins` and `opnsense_status`, with one client in
+`module_utils/opnsense_api.py` (the API with a key pair, the web UI with a session that may call the API too, its POSTs
+carrying the session's CSRF token; Python's standard library only), each stage under a tag of its own, as
+`roles/truenas`'s stages are. The input checks,
 the connection and the privileges' check run under every tag; a restore (`opnsense_restore`) runs first, when asked,
 so it brings a fresh install back before anything reads it, the DNS records (`opnsense_dns`) and the DHCP
 (`opnsense_dhcp`) follow, and the backup (`opnsense_backup`) last, so it holds what the stages before it left. The
@@ -376,24 +394,30 @@ swap undone half way; the diverged refusal's command backing the router up; the 
 os-isc-dhcp and starting ISC and deleting the record, its dry run saying it may reboot once more, and onto a fresh
 install rebooting once; a backup from after the takeover refused onto a router with the plugin back, and one that would
 put the role's objects beside it; privileges refused, not needed by a run whose tags leave the DHCP out or by a restore,
-whose reboot deletes the record of restarts owed, granted keeping their other holders, not granted on an untested
-series; an untested series refused by the DHCP stage itself); no password, key or secret the configuration holds may
-reach Ansible's output.
+whose reboot deletes the record of restarts owed, granted keeping their other holders, the `status` stage's "Lobby:
+Dashboard" with them, not granted on an untested series; an untested series refused by the DHCP stage itself); no
+password, key or secret the configuration holds may reach Ansible's output. For the `status` entry point the fake also
+answers the dashboard's time (its uptime through gettext and its local time as PHP's `date()` writes it), resources and
+disks, the last update check as `firmware/info` carries it (written as `date(1)` writes it), a clock of its own in the
+`Date` header, and `"Lobby: Dashboard"`'s ACL; `tests/integration/test_status.py` runs `just status` against it, and the
+privileges' test above grants that privilege through `router.yml` with the rest.
 
 `tests/unit/test_opnsense_client.py` covers the client, the router's refusals it names (a refused key, a page's
 privilege lacking, "Deny config write"), `opnsense_info`'s parsing, the encrypted format against the openssl command
 both ways, the web pages' parsing, the wait for a service's status, the firmware jobs' log and wait (a previous
-removal's log not taken for this one's), and the privileges' helpers (each stage's privileges, "Services: Unbound" for
-the DNS record's among them); `tests/unit/test_opnsense_filters.py` the backups' names and order;
-`tests/unit/test_opnsense_unbound.py` the DNS records' plan and refusals (the router's own domain, a DHCP domain, an
-override or an alias inside the domain), the domains read from the router's newest revision, and the restart the record
-of an earlier run owes (none, the role's, unreadable, or not the role's); `tests/unit/test_opnsense_record.py` the
-records beside the backups, synced before their rename; `tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan,
-clashes, ISC's state read from a configuration, a revision told from before the takeover, the takeover's refusals and a
-run's without the switch (ISC enabled on another interface naming no takeover), and three of the stage's modules'
-decisions in process: what a resumed takeover finds changed since the run it resumes (ISC enabled or disabled since, a
-reboot), the services a restart record names (empty, not the role's, or one that once crashed the module, read as naming
-both), and ISC's status waited for after a restore's reboot.
+removal's log not taken for this one's), and the privileges' helpers (each stage's privileges, the `status` stage's too,
+"Services: Unbound" for the DNS record's among them); `tests/unit/test_opnsense_status.py` the `status` entry point's
+reads, their order and refusals, against answers built from the fake; `tests/unit/test_opnsense_filters.py` the backups'
+names and order; `tests/unit/test_opnsense_unbound.py` the DNS records' plan and refusals (the router's own domain, a
+DHCP domain, an override or an alias inside the domain), the domains read from the router's newest revision, and the
+restart the record of an earlier run owes (none, the role's, unreadable, or not the role's);
+`tests/unit/test_opnsense_record.py` the records beside the backups, synced before their rename;
+`tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan, clashes, ISC's state read from a configuration, a
+revision told from before the takeover, the takeover's refusals and a run's without the switch (ISC enabled on another
+interface naming no takeover), and three of the stage's modules' decisions in process: what a resumed takeover finds
+changed since the run it resumes (ISC enabled or disabled since, a reboot), the services a restart record names (empty,
+not the role's, or one that once crashed the module, read as naming both), and ISC's status waited for after a restore's
+reboot.
 `tests/policy/test_roles.py` runs the play's argument-spec pass, the DNS records with and without a cluster, the DHCP
 as it renders, and checks each of `router_settings_error`'s refusals, the NAS's, the cluster's (a misspelt cluster
 section among them, which would read as no cluster and delete the record) and Home Assistant's, and the inventory
