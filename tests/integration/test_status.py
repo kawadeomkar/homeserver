@@ -1303,52 +1303,6 @@ def test_the_tailnet_s_policy(tree, tmp_path):
         api.stop()
 
 
-def test_a_failed_write_is_not_when_the_policy_was_written(tree, tmp_path):
-    """A write Tailscale answered 412 leaves its backup .pending: just status still says when this setup last wrote
-    the policy, the write that happened."""
-    state = tmp_path / "pve.json"
-    seed(state)
-    tailscale = tmp_path / "tailscale.json"
-    seed_tailscale(tailscale)
-    work = tmp_path / "api-certificates"
-    work.mkdir()
-    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
-    try:
-        env = environment(tree, state, **tailscale_environment(tailscale))
-        env["PATH"] = env["PATH"].replace(
-            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
-        )
-        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": "owner@example.com", **api.vars()}
-        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
-
-        def tailnet(**more):
-            cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
-            cmd += ["-e", extra_vars(tree, **given, **more)]
-            return subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-
-        proc = tailnet(tailscale_policy_overwrite=True)
-        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
-        (backups,) = (tmp_path / "home" / ".tailscale" / "homeserver").glob("*/backups")
-        (only,) = backups.glob("*.hujson")
-        # The takeover, this setup's one write, as if made long ago.
-        only.rename(backups / "20200101T000000Z.hujson")
-        api.change(answers={"POST /api/v2/tailnet/-/acl": [412, {"message": "precondition failed, invalid old hash"}]})
-        proc = tailnet(tailscale_policy_extra={"tagOwners": {"tag:vms": ["autogroup:admin"]}})
-        assert proc.returncode != 0 and "(412)" in proc.stdout, proc.stdout[-3000:]
-        api.change(answers={})
-
-        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
-        cmd += ["-e", extra_vars(tree, **given)]
-        proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        found = report_of(tree)["tailscale"]["policy"]
-        assert (found["state"], found["written"]) == ("matches", "2020-01-01T00:00:00Z"), found
-        line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
-        assert "written on 2020-01-01 00:00 UTC" in line, line
-    finally:
-        api.stop()
-
-
 def test_a_directory_another_setup_claims_says_nothing_of_when_this_setup_wrote(tree, tmp_path):
     """The time of this setup's last write comes from the backups of a directory this setup's file claims, and no
     other: once the directory's setup file names another setup, as when two setups are given one tailscale_policy_dir,

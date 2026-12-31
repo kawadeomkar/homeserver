@@ -692,14 +692,18 @@ def answered(content="", status=200, **more):
 
 TOKEN = answered(json={"access_token": "token-sentinel", "scope": "policy_file:read"})
 LOCKED = answered(json={"aclsExternallyManagedOn": True})
+# This setup's backups: two writes, a file that is no backup, and a failed write's, newer than both, ending .pending.
 BACKUPS = [
     "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/20261229T080000Z.hujson",
     "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/20261230T101500Z.hujson",
     "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/notes.txt",
+    "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/20261231T090000Z.hujson.pending",
 ]
 
 
 def test_status_says_a_policy_that_matches_and_when_it_was_written():
+    """The time of the last write is the newest backup's, of a write that happened: a failed write's .pending backup,
+    though newer, is no write's (tasks/status.yml's glob leaves it out too)."""
     live = tp.policy_text(inputs())
     found = tp.status(TOKEN, answered(live), LOCKED, inputs(), BACKUPS)
     assert found == {
