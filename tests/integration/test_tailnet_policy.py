@@ -249,7 +249,7 @@ class FakeApi:
         self.save(self.state() | given)
 
     def calls(self):
-        """The calls since the last look, each {method, path, scope, secret, if_match}; the log starts anew."""
+        """The calls since the last look, each {method, path, scope, fields, if_match}; the log starts anew."""
         lines = self.log.read_text().splitlines()
         self.log.write_text("")
         return [json.loads(line) for line in lines]
@@ -303,7 +303,13 @@ def test_the_first_write_is_refused_then_taken_over_and_the_second_run_writes_no
 
     first = written(api, tmp_path, tailscale_policy_overwrite=True)
     expect(first, HOST, True, "the overwrite")
-    made = calls(api)
+    logged = api.calls()
+    # The fake records the names of the token call's fields, never a value, nor a field named for the secret.
+    assert all(set(call) == {"method", "path", "scope", "fields", "if_match"} for call in logged), logged[0]
+    asked = [call["fields"] for call in logged if call["path"].endswith("/oauth/token")]
+    assert asked == [["client_id", "client_secret", "grant_type", "scope"]], "one token, the client's secret sent"
+    assert all(call["fields"] == [] for call in logged if not call["path"].endswith("/oauth/token"))
+    made = [(call["method"], call["path"].removeprefix("/api/v2"), call["scope"]) for call in logged]
     assert [c for c in made if c[0] != "GET"] == [
         ("POST", "/oauth/token", None),
         ("POST", "/tailnet/-/acl/validate", "policy_file"),

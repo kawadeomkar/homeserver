@@ -21,7 +21,8 @@ tailnet") and Tailscale's API documentation:
 Every error is {"message": ...}. answers in the state overrides one call's answer, "<METHOD> <path>": [status, body],
 for 429 and the like; answers_after_write replaces answers once a write is saved, for a call that fails right after a
 write Tailscale accepted, as the read-back. Each request is logged as a JSON line: method, path, the token's scope
-(none without a valid one), whether a client secret came, and If-Match, so a test can tell what was called with what.
+(none without a valid one), the names of the form's fields (the token call's alone has a form), and If-Match, so a
+test can tell what was called with what; no value of the form is logged.
 
     python fake_tailscale_api.py --port 8443 --cert server.pem --key server.key --state api.json --log calls.jsonl
 
@@ -120,8 +121,8 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization") or ""
         return self.server.tokens.get(auth.removeprefix("Bearer ")) if auth.startswith("Bearer ") else None
 
-    def _log(self, path, scope, secret=False):
-        entry = {"method": self.command, "path": path, "scope": scope, "secret": secret}
+    def _log(self, path, scope, fields=()):
+        entry = {"method": self.command, "path": path, "scope": scope, "fields": list(fields)}
         entry["if_match"] = self.headers.get("If-Match")
         with open(self.server.call_log, "a") as log:
             log.write(json.dumps(entry) + "\n")
@@ -133,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             state = self._state()
             if path == f"{API}/oauth/token":
                 form = dict(urllib.parse.parse_qsl(body))
-                self._log(path, None, secret=bool(form.get("client_secret")))
+                self._log(path, None, fields=sorted(form))
                 override = state.get("answers", {}).get(f"{self.command} {path}")
                 if override:
                     return self._send(*override)
