@@ -99,18 +99,23 @@ class YamlKeys:
 
     def __init__(self, text: str):
         self.lines = text.splitlines()
+        self._parsed: tuple[str, Any] = ("", None)  # the text last read as YAML, and what it held
 
     @property
     def text(self) -> str:
         return "\n".join(self.lines).rstrip("\n") + "\n"
 
     def values(self) -> dict:
-        data = yaml.safe_load(self.text)
+        """The settings, parsed again only when the text has changed: read what one holds, never change it in place."""
+        text = self.text
+        if text != self._parsed[0]:
+            self._parsed = (text, yaml.safe_load(text))
+        data = self._parsed[1]
         if data is None:
             return {}
         if not isinstance(data, dict):
             raise ValueError("it is not a mapping of settings")
-        return data
+        return dict(data)
 
     def _continues(self, line: str) -> bool:
         return line.startswith((" ", "\t", "- ")) or line == "-"
