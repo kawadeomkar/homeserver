@@ -1,5 +1,5 @@
 """roles/opnsense's records beside the backups (module_utils/opnsense_record.py), in process: written whole and synced
-before the rename, owner-only, read back, and forgotten."""
+before the rename, owner-only, read back, and forgotten; and the backups they name, synced the same way."""
 
 import importlib.util
 import json
@@ -87,3 +87,29 @@ def test_the_dhcp_records_are_synced_before_their_rename(tmp_path, monkeypatch):
         events.clear()
         dhcp.write_record(str(tmp_path / name), {"restart": ["Dnsmasq"]}, "writing")
         assert events[:2] == ["fsync", "replace"], (name, events)
+
+
+def test_the_backup_a_takeover_record_names_is_synced_before_its_rename(tmp_path, monkeypatch):
+    """A takeover's record, synced, names the backup taken before it: opnsense_backup wrote the backup through a
+    temporary file it never synced, so a controller that lost power could keep the record and an empty backup."""
+    for name in ("opnsense_api", "opnsense_crypt", "opnsense_record"):
+        load(f"ansible.module_utils.{name}", ROLE / "module_utils" / f"{name}.py")
+    backup = load("opnsense_backup", ROLE / "library" / "opnsense_backup.py")
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(handle):
+        events.append(("fsync", "dir" if stat.S_ISDIR(os.fstat(handle).st_mode) else "file"))
+        real_fsync(handle)
+
+    def replace(source, target):
+        events.append(("replace", Path(source).name.startswith(".tmp-")))
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    backup.write_private(str(tmp_path), "config-1.xml", "<opnsense/>")
+    assert events == [("fsync", "file"), ("replace", True), ("fsync", "dir")]
+    path = tmp_path / "config-1.xml"
+    assert path.read_text() == "<opnsense/>" and stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert [p.name for p in tmp_path.iterdir()] == ["config-1.xml"]

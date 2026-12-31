@@ -84,6 +84,7 @@ import tempfile
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client, pick
 from ansible.module_utils.opnsense_crypt import CryptError, decrypt, encrypt
+from ansible.module_utils.opnsense_record import sync_directory
 
 # A history entry's id: config-<microtime>.xml, with _<nanoseconds> when two saves shared a microsecond
 # (OPNsense/Core/Config.php's backup()).
@@ -119,17 +120,21 @@ def decide(history_ids, router_id, newest, accept):
 
 
 def write_private(directory, name, text):
-    """Write `text` to directory/name with mode 0600, whole or not at all."""
+    """Write `text` to directory/name with mode 0600, whole or not at all, synced before the rename and the directory
+    after it, as the records that name a backup are: a takeover's must never outlast the backup it points to."""
     fd, temporary = tempfile.mkstemp(dir=directory, prefix=".tmp-")
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, os.path.join(directory, name))
     except BaseException:
         if os.path.exists(temporary):
             os.unlink(temporary)
         raise
+    sync_directory(directory)
 
 
 def main():
