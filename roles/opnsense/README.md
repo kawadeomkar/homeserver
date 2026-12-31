@@ -211,7 +211,9 @@ a direct path, and Tailscale still relays whenever it cannot. Its tag is `opnsen
   lists them in every mode (`search_rule` lists the manual ones only in Hybrid or Manual mode), and the outbound mode
   (`api/firewall/source_nat/get`). The rule is the one whose description is `homeserver: tailnet direct connections
   (roles/opnsense)` (`opnsense_owner` first); it compares the fields that decide what the rule matches and how it
-  translates, and leaves its sequence, logging, categories and tag as found.
+  translates, and leaves its sequence, logging, categories and tag as found. While the rule is on, and after a change
+  while it is off, it reads the states of the rule's source (`api/diagnostics/firewall/query_states`, searched for its
+  address and port, 500 to a page) and the interface's device in the newest configuration revision.
 - **What it changes.** Absent, it adds the rule (`add_rule`); different, it sets back each field that differs
   (`set_rule`, showing the difference); equal, nothing. OPNsense loads a source NAT rule only in Hybrid or Manual mode
   (`plugins.inc.d/pf.inc`; on the lab router a rule saved in Automatic mode left pf's NAT unchanged), so it sets
@@ -219,6 +221,22 @@ a direct path, and Tailscale still relays whenever it cannot. Its tag is `opnsen
   (`api/firewall/source_nat/apply`, which reloads pf). Hybrid loads every enabled manual rule too, so before it sets
   Hybrid it lists each one but its own, by description, interface, source and translation; with
   `-e opnsense_nat_load_manual_rules=true`, for that run, the dry run and the run name them as Hybrid loads them.
+- **The states it drops.** pf translates a connection only when it makes its state, and keeps the state while traffic
+  refreshes it, which tailscaled's does every few seconds: on the home router on 2026-12-31, after a run had added the
+  rule and set Hybrid, pf still held six states from the node's port, 2 to 18 hours old, each with its own outside
+  port, and the tailnet still relayed. So the stage drops the states of the rule's source, each by its id
+  (`api/diagnostics/firewall/del_state/<id>`): every one right after it applied a change to the rule or the mode (added,
+  set back, turned on or off), since each holds the mapping from before, and, with the rule on and nothing to change,
+  every one when they map to more than one outside port, which Endpoint Independent never makes. tailscaled makes them
+  again within seconds, with the rule's mapping: on the lab router the next states shared one port. They are the UDP
+  states translated from the rule's address and port out its interface: bound to that interface, or floating, as
+  OPNsense keeps states by default, and routed out of it by the firewall's own outbound rule, its "force gw" rule
+  (`route-to <gateway>@<device>`, the only trace of its interface a floating state's listing carries). It drops no
+  other state: never the node's TCP (DERP and control, which carry remote access), the LAN's side of a connection,
+  another address or port, a state out another interface, and never by host or the whole table; a state of the source
+  that names no interface is left, and the report counts it. The dry run says how many it would drop and why, and
+  drops none. It reads what is saved, not what pf runs, so a rule saved by hand and never applied would have every run
+  drop the states again.
 - **What it refuses**, before writing anything and in a dry run too: two rules carrying the description, since it
   cannot tell which is its own; an outbound NAT in Manual or Disabled mode, which someone chose, and in which a rule of
   its own would mean the role took over the LAN's NAT; Automatic mode while the router holds another enabled manual
@@ -237,31 +255,35 @@ a direct path, and Tailscale still relays whenever it cannot. Its tag is `opnsen
   which would hold the change, and names the record's as its undo, as the DHCP takeover does. A change that did not
   read back as written leaves the record too, and its undo is a restore: a restore deletes `nat.json`, as it deletes
   the DNS and DHCP stages' restart records, since its reboot loaded the backup's NAT into pf and nothing is left to
-  apply.
+  apply. The states go once the change reads back as written; what tailscaled's next states look like is not checked.
+  Dropping states changes no configuration, so a run that only drops them takes no backup and keeps no record: one
+  that stops partway says how many it dropped, and the next run drops those left while they map to more than one port.
 - **Turned off** (`opnsense_tailscale_direct: false`, or no address, as when Tailscale is off on the Proxmox host), it
-  turns the role's rule off (`toggle_rule/<uuid>/0`) and applies, never deletes it, and leaves the mode Hybrid, which
-  with no rule of its own makes what Automatic makes. A key whose user may not read source NAT is reported then, not a
-  failure: the stage needs no privilege of its own while it is off. A cut-off run's record is then left as it is, and
-  the report says so, never that it was applied: it says "applied" only when pf was reloaded.
+  turns the role's rule off (`toggle_rule/<uuid>/0`) and applies, never deletes it, drops the states of its source,
+  which held its mapping, and leaves the mode Hybrid, which with no rule of its own makes what Automatic makes. A key
+  whose user may not read source NAT is reported then, not a failure: the stage needs no privilege of its own while it
+  is off. One whose user may not read the states leaves them, saying so. A cut-off run's record is then left as it is,
+  and the report says so, never that it was applied: it says "applied" only when pf was reloaded.
 - **What it leaves alone, saying why**: a release before `opnsense_nat_min_version` (26.7.2, the first with Endpoint
   Independent; the role's own floor is the same today), and a run that restored a backup, which leaves the NAT as the
-  backup has it, so that a restore stays the undo. The tailnet then relays as before.
+  backup has it, so that a restore stays the undo, and reads no state, since the restore's reboot started pf with
+  none. The tailnet then relays as before.
 
 **Privileges.** Each run proves, through the key, that its user holds what the stages the run reaches need
 (`opnsense_privileges`: a page of each, which the router answers 403 without it): "System: Firmware" for every run,
 "Diagnostics: Configuration History" for the backups, "Services: Unbound" and the history for the DNS records, which
-read the newest revision, "Services: Dnsmasq DNS/DHCP: Settings" with the other three for the DHCP, and "Firewall:
-NAT: Source NAT" (`page-filter-snat-api`, whose patterns cover the rules, the mode and the reload) with the history for
-the NAT. A stage counts when its settings ask for it and the run's tags reach it; `--tags opnsense_privileges` reaches
-every stage the settings ask for and runs none, a run that restored a backup leaves the DHCP and NAT stages out, as
-they do, and the NAT stage counts only while it is on and the release has Endpoint Independent. A missing one
-stops the run before anything changes, unless
-`opnsense_grant_privileges`, which logs in as root, finds
-the key's user among the API keys (`api/auth/user/search_api_key`) and sets each missing privilege's holders to the
-same users and groups plus that user (`api/auth/priv/set_item`, which replaces them, so none is lost). It never takes
-a privilege away, and never changes a user, a group or a key, and a grant on a series not in `opnsense_tested_series`
-is refused before anything is written. A dry run cannot read what the user may not read until the grant, so one that
-would grant ends the role after saying so. The map's `status` stage, "Lobby: Dashboard", is
+read the newest revision, "Services: Dnsmasq DNS/DHCP: Settings" with the other three for the DHCP, and "Firewall: NAT:
+Source NAT" (`page-filter-snat-api`, whose patterns cover the rules, the mode and the reload) and "Diagnostics: Show
+States" (`page-diagnostics-showstates`, which covers listing and dropping states, and the flushes the role never calls)
+with the history for the NAT. A stage counts when its settings ask for it and the run's tags reach it;
+`--tags opnsense_privileges` reaches every stage the settings ask for and runs none, a run that restored a backup leaves
+the DHCP and NAT stages out, as they do, and the NAT stage counts only while it is on and the release has Endpoint
+Independent. A missing one stops the run before anything changes, unless `opnsense_grant_privileges`, which logs in as
+root, finds the key's user among the API keys (`api/auth/user/search_api_key`) and sets each missing privilege's holders
+to the same users and groups plus that user (`api/auth/priv/set_item`, which replaces them, so none is lost). It never
+takes a privilege away, and never changes a user, a group or a key, and a grant on a series not in
+`opnsense_tested_series` is refused before anything is written. A dry run cannot read what the user may not read until
+the grant, so one that would grant ends the role after saying so. The map's `status` stage, "Lobby: Dashboard", is
 `just status`'s: no stage of the role needs it, so it counts only in a run with `opnsense_grant_privileges`, which then
 grants it too.
 
@@ -480,13 +502,18 @@ answers as the lab router, 26.7.11, answered (`SourceNatController`: the mode, t
 Hybrid or Manual mode; no savepoint or rollback): an enabled rule made by hand named and refused, in a dry run too, then
 the rule added with `opnsense_nat_load_manual_rules`, which the dry run and the run name, and a second run, the backup
 taken first holding the router without it, drift set back once, turned on again, the rule made by hand untouched; turned
-off by the setting, kept and never deleted, the mode left Hybrid; the privilege missing for a run that needs it; an
+off by the setting, kept and never deleted, the mode left Hybrid; each privilege missing for a run that needs it; an
 untested series refused while on and not read while off; a run cut off before applying, applied by the next, which names
 the cut-off run's backup as its undo, when the router stops answering after the reload too, and left, never said to be
 applied, by a run whose user may not read source NAT, which only reports it; and a rule the router does not read back as
 written (its model leaving Endpoint Independent out) failing with the fields that differ and the undo named, the backup
 taken first, whose restore leaves the NAT as the backup has it and deletes the record, so the next run has nothing to
-apply.
+apply and reads no state. Its pf holds states as the lab router's `query_states` lists them, tailscaled's traffic making
+them (a port each without the rule, one with it, a state kept while it is there) and `del_state` dropping them by id:
+the states from before a change dropped after it is applied (added, set back, turned off), none in its dry run; the home
+router's six states from before the rule dropped by a run with nothing else to change, and only those (not the node's
+TCP, another node's port, a state out another interface, one that names no interface, which is reported), with no backup
+taken, then nothing to drop; and, turned off, a key that may not read the states leaving them, saying so.
 
 `tests/unit/test_opnsense_client.py` covers the client, the router's refusals it names (a refused key, a page's
 privilege lacking, "Deny config write"), `opnsense_info`'s parsing, the encrypted format against the openssl command
@@ -499,20 +526,20 @@ DHCP domain, an override or an alias inside the domain), the domains read from t
 restart the record of an earlier run owes (none, the role's, unreadable, or not the role's);
 `tests/unit/test_opnsense_record.py` the records beside the backups, synced before their rename;
 `tests/unit/test_opnsense_source_nat.py` the NAT stage's decisions (the role's rule found by its description and two
-refused, Manual and Disabled refused, the rules Hybrid would load, each described and refused unless asked for, and the
-plan); `tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan, clashes, ISC's state read from a configuration, a
-revision told from before the takeover, the takeover's refusals and a run's without the switch (ISC enabled on another
-interface naming no takeover), and three of the stage's modules' decisions in process: what a resumed takeover finds
-changed since the run it resumes (ISC enabled or disabled since, a reboot), the services a restart record names (empty,
-not the role's, or one that once crashed the module, read as naming both), and ISC's status waited for after a restore's
-reboot.
-`tests/policy/test_roles.py` runs the play's argument-spec pass, the DNS records with and without a cluster, the DHCP
-as it renders, and checks each of `router_settings_error`'s refusals (`tailscale_enabled` given with `-e` among them,
-which would read as Tailscale off and turn the NAT stage's rule off), the NAS's, the cluster's (a misspelt cluster
-section among them, which would read as no cluster and delete the record) and Home Assistant's, the inventory without
-the `router` group, and `opnsense_tailscale_address` and the port the host must listen on as each setup renders them
-(the host's address while Tailscale is on, none while it is off; `tailscale_port` while the router keeps the rule, 0
-otherwise).
+refused, Manual and Disabled refused, the rules Hybrid would load, each described and refused unless asked for, the
+plan, and the states: which are the rule's, why they are dropped, read page by page and dropped by an id checked first,
+and the interface's device); `tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan, clashes, ISC's state read
+from a configuration, a revision told from before the takeover, the takeover's refusals and a run's without the switch
+(ISC enabled on another interface naming no takeover), and three of the stage's modules' decisions in process: what a
+resumed takeover finds changed since the run it resumes (ISC enabled or disabled since, a reboot), the services a
+restart record names (empty, not the role's, or one that once crashed the module, read as naming both), and ISC's status
+waited for after a restore's reboot. `tests/policy/test_roles.py` runs the play's argument-spec pass, the DNS records
+with and without a cluster, the DHCP as it renders, and checks each of `router_settings_error`'s refusals
+(`tailscale_enabled` given with `-e` among them, which would read as Tailscale off and turn the NAT stage's rule off),
+the NAS's, the cluster's (a misspelt cluster section among them, which would read as no cluster and delete the record)
+and Home Assistant's, the inventory without the `router` group, and `opnsense_tailscale_address` and the port the host
+must listen on as each setup renders them (the host's address while Tailscale is on, none while it is off;
+`tailscale_port` while the router keeps the rule, 0 otherwise).
 
 ## Reference
 

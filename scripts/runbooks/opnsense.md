@@ -46,6 +46,12 @@ again after the grant. They are:
   but not applying it, which only this one does; it covers the rest of Unbound's settings too.
 - "Services: Dnsmasq DNS/DHCP: Settings" (`page-services-dnsforwarder`), which covers `api/dnsmasq/*`: the DHCP
   (section 8).
+- "Firewall: NAT: Source NAT" (`page-filter-snat-api`), which covers `api/firewall/source_nat/*`: the rule for direct
+  tailnet connections, the outbound NAT mode and the filter reload that applies them. It covers every other source NAT
+  rule too, which the role never edits.
+- "Diagnostics: Show States" (`page-diagnostics-showstates`), which covers listing the firewall's states and dropping
+  one (`api/diagnostics/firewall/query_states`, `del_state`): the NAT stage drops the states of its rule's source made
+  before the rule. It also covers dropping states by host and flushing the whole table, which the role never calls.
 - "Lobby: Dashboard" (`page-system-login-logout`), which covers the dashboard's reads
   (`api/diagnostics/system/system_time`, `system_resources`, `system_disk` and a few more: the router's uptime, load,
   memory and disks) for `just status`, which reads the router with GETs alone and otherwise with the privileges above.
