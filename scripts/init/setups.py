@@ -384,11 +384,6 @@ def problems(setup: Path) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------- the checkout ---
-def target(link: Path) -> Path:
-    to = Path(os.readlink(link))
-    return to if to.is_absolute() else link.parent / to
-
-
 def active(root: Path) -> Path | None:
     """The setup the checkout links to; None when it uses files of its own. A setup is known by its own names: the
     vault's or .vault_pass's link leads to a file named vault.yml or vault_pass, as nothing but a setup names them, so a
@@ -570,9 +565,8 @@ def new(root: Path, where: Path, name: str, local_text: str) -> Path:
     return setup
 
 
-def adoptable(root: Path, opens: bool | None = None) -> None:
-    """Refused unless the checkout's three files are its own and whole, so they can become a setup. opens: whether the
-    vault opens with .vault_pass, when the caller has read it already."""
+def adoptable(root: Path) -> None:
+    """Refused unless the checkout's three files are its own and whole, so they can become a setup."""
     refuse_old_vault(root)
     current = active(root)
     if current is not None:
@@ -580,9 +574,7 @@ def adoptable(root: Path, opens: bool | None = None) -> None:
     for file, rel in FILES.items():
         if not (root / rel).is_file():
             raise Refused(f"There is no {rel} to move into a setup: {MAKES[file]}")
-    if opens is None:
-        opens = vault_keys(root / FILES["vault.yml"], root / FILES["vault_pass"]) is not None
-    if not opens:
+    if vault_keys(root / FILES["vault.yml"], root / FILES["vault_pass"]) is None:
         raise Refused(
             f"{FILES['vault.yml']} does not open with .vault_pass: restore the .vault_pass that opens it first, so "
             "that the setup is whole"

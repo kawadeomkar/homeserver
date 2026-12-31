@@ -186,7 +186,7 @@ class YamlKeys:
             self.lines.append("")
         self.lines += new
 
-    def comment_out(self, key: str) -> bool:
+    def comment_out(self, key: str) -> None:
         """The key's lines as comments (# key: value), as local.yml.example shows a setting it leaves unset."""
         span = self.block(key)
         if span:
@@ -198,7 +198,6 @@ class YamlKeys:
                 ]
 
             self._edit(key, comment, {k: v for k, v in self.values().items() if k != key})
-        return bool(span)
 
     def unset(self, key: str) -> bool:
         span = self.block(key)
@@ -259,7 +258,7 @@ def show(value: Any) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, dict):
-        return ", ".join(f"{k}={show(v) if not isinstance(v, str) else v}" for k, v in value.items())
+        return ", ".join(f"{k}={show(v)}" for k, v in value.items())
     if isinstance(value, list):
         return ", ".join(_flow(v) if isinstance(v, dict) else str(v) for v in value)
     return str(value)
@@ -275,7 +274,6 @@ class Vault:
         self.root = root
         self.doc: YamlKeys | None = None
         self.state = "unread"
-        self.changed = False
 
     @property
     def is_open(self) -> bool:
@@ -315,7 +313,6 @@ class Vault:
     def _save(self) -> None:
         data = setups.encrypt(self.doc.text, self._password, self._vault_id)
         write_file(self.path, data, stat.S_IMODE(self.path.stat().st_mode))
-        self.changed = True
 
 
 # ---------------------------------------------------------------------------------------------------- console ---
@@ -480,10 +477,9 @@ class Init:
         *,
         part: str = "",
         label: str = "",
-        secret: bool = False,
     ):
         """Ask until the answer is usable: KEEP, CLEAR or the value. part names a part of a composite setting."""
-        if secret:
+        if s.secret:
             shown = "set" if has_value(now) else "not set"
         elif not has_value(now) and s.key in cfg.DEFAULTS and not part:
             shown = f"not set (the playbooks use {show(cfg.DEFAULTS[s.key])})"
@@ -497,13 +493,13 @@ class Init:
             hint = "Enter leaves it unset"
         if s.help:
             hint += ", ? explains"
-        if secret:
+        if s.secret:
             hint += " (what you type is hidden)"
         lead = f"  {label or part}: " if part else "  "
         prompt = f"{lead}now {shown}. {hint}\n  > "
         topic = f"{s.key}/{part}" if part else s.key
         while True:
-            raw = (self.console.secret if secret else self.console.ask)(prompt, topic)
+            raw = (self.console.secret if s.secret else self.console.ask)(prompt, topic)
             answer = raw.strip()
             if answer == "?":
                 self.console.say(
@@ -517,7 +513,7 @@ class Init:
                     return KEEP
                 return parse(suggestion) if suggestion is not None else KEEP
             try:
-                return parse(raw if secret else answer)
+                return parse(raw if s.secret else answer)
             except ValueError as e:
                 self.console.say(f"  {e}. Try again, or Enter to leave it.")
 
@@ -530,7 +526,7 @@ class Init:
             if s.kind in cfg.PASSWORDS:
                 self.ask_passwords(s)
                 return
-            self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t), secret=True))
+            self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t)))
         elif s.kind == "bool":
             self.ask_bool(s)
         elif s.kind == "app_list":
@@ -540,7 +536,9 @@ class Init:
         elif s.kind == "node_sizes":
             self.ask_node_sizes(s)
         elif s.kind == "haos_size":
-            self.ask_parts(s, ("cores", "memory_mib", "disk_gib"), cfg.DEFAULTS["haos_size"])
+            now = self.current(s) if isinstance(self.current(s), dict) else {}
+            sizes = self.ask_parts(s, ("cores", "memory_mib", "disk_gib"), cfg.DEFAULTS["haos_size"], now)
+            self.apply(s, sizes or CLEAR)
         elif s.kind == "pool_disks":
             self.ask_pool_disks(s)
         elif s.kind in cfg.MACHINES:
@@ -594,12 +592,8 @@ class Init:
                 out[node] = answer
         self.apply(s, out or CLEAR)
 
-    def ask_parts(
-        self, s: cfg.Setting, parts: tuple[str, ...], defaults: dict, now: dict | None = None, node: str = ""
-    ) -> dict:
+    def ask_parts(self, s: cfg.Setting, parts: tuple[str, ...], defaults: dict, now: dict, node: str = "") -> dict:
         """A mapping of whole numbers, part by part; parts left unset keep the playbooks' defaults."""
-        whole = now is None
-        now = (self.current(s) if isinstance(self.current(s), dict) else {}) if whole else now
         out = {k: v for k, v in now.items() if k not in parts}
         for part in parts:
             value = now.get(part)
@@ -613,13 +607,12 @@ class Init:
                 out[part] = value
             elif answer not in (KEEP, CLEAR):
                 out[part] = answer
-        if whole:
-            self.apply(s, out or CLEAR)
         return out
 
     def ask_node_sizes(self, s: cfg.Setting) -> None:
         now = self.current(s) if isinstance(self.current(s), dict) else {}
-        shape = {n["name"]: n for n in self.node_shape()}
+        shapes = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text())["kubernetes_node_shape"]
+        shape = {n["name"]: n for n in shapes}
         nas = self.on("nas")
         if not nas:
             self.console.say("  Without a NAS, give every one of the worker's sizes: the defaults fit the home host.")
@@ -698,7 +691,7 @@ class Init:
         now = self.current(s) if isinstance(self.current(s), dict) else {}
         out = dict(now)
         for name in self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
-            answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name, secret=True)
+            answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name)
             if answer is CLEAR:
                 out.pop(name, None)
             elif answer is not KEEP:
@@ -965,10 +958,10 @@ class Init:
             self.console.say(f"  This checkout uses setup {name} now: the answers below go into it.")
             return
 
-    def adoptable(self, opens: bool | None = None) -> bool:
-        """Whether this checkout's own files can become a setup; opens, once the vault is read."""
+    def adoptable(self) -> bool:
+        """Whether this checkout's own files can become a setup."""
         try:
-            setups.adoptable(self.root, opens)
+            setups.adoptable(self.root)
         except setups.Refused:
             return False
         return True
@@ -1119,10 +1112,6 @@ class Init:
         self.console.say(self.summary())
 
     # -------------------------------------------------------------------------------------------- summary ---
-    def node_shape(self) -> list[dict]:
-        data = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text())
-        return data.get("kubernetes_node_shape", [])
-
     def checks(self) -> list[str]:
         """What the playbooks' own settings checks say: validate.yml, run on this machine alone, which finds them by
         name. A check is a message (nas_section_error, router_settings_error) or a list of them (the others), empty
@@ -1332,7 +1321,7 @@ class Init:
         keep += ["the router's configuration backups"] if on["router"] else []
         listed = keep[0] if len(keep) == 1 else f"{', '.join(keep[:-1])} and {keep[-1]}"
         manual.append(f"Keep copies of {listed} in your password manager, and update them when they change")
-        if not self.setup and self.adoptable(self.vault.is_open):
+        if not self.setup and self.adoptable():
             notes.append(
                 "just vault new <name> --from current keeps local.yml, the vault and .vault_pass as a named "
                 "setup outside the checkout, to switch between machines (README.md, Setups and the vault)"
