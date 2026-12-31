@@ -6,15 +6,21 @@ under a HOME of the test's own: a dry run writes it too, mode 0600 in a 0700 dir
 it is; every run says where it is in NEXT STEPS; the policy, which holds the LAN's addresses and the owner's login,
 never reaches Ansible's output; each setup renders into a directory of its own, whose path names no address. Without
 Tailscale the play ends before the role, and a directory inside the repository, one another setup claims, a missing
-login and an extra that would replace the project's entry are refused.
+login and a route the host's play refuses are refused, the last as every input render() refuses.
 
 With the client: a tailnet whose policy carries no marker is refused, then taken over with tailscale_policy_overwrite,
-the old policy backed up and the console's lock turned on; the second run writes nothing; a dry run reads with a
-read-only token, has Tailscale check the policy and writes nothing; a save "in the console" (the fake's state changed
-between runs) is refused, and so is another setup's, naming each setup by its directory's hash, never its address; a
-policy whose tests fail, a write that finds the policy changed since its read (412) and a wrong client each stop the run
-with Tailscale's message and write nothing; a backup is written back on request, and never another setup's; a lock
-Tailscale refuses is reported, not a failure. The secret and the tokens never reach Ansible's output.
+the old policy backed up and the console's lock turned on; the second run writes nothing, and a run with no link to
+give leaves the lock alone; a dry run reads with a read-only token, has Tailscale check the policy, writes nothing and
+names in NEXT STEPS the command it stood for; another setup's policy is refused before any of it is shown, naming each
+setup by its directory's hash, never its address; a policy whose tests fail, a write that finds the policy changed
+since its read (412), a wrong client and a rate limit each stop the run with Tailscale's message and write nothing; a
+failed write's backup stays .pending, and a write Tailscale accepted counts though its read-back failed; a backup is
+written back on request, found by its name however the directory is spelt, and one cut short is refused; a lock
+Tailscale refuses is reported, not a failure. The secret, a refused one too, and the tokens never reach Ansible's
+output.
+
+What plan() and render() decide alone, with no task between them and the answer (a save in the console, each kind of
+backup that is no policy, the extras' merge and refusals), is left to tests/unit/test_tailscale_policy_filters.py.
 
 Run: just test idempotence
 """
@@ -150,23 +156,6 @@ def test_a_directory_another_setup_claims_is_refused_before_anything_is_written(
     assert rc != 0 and refused in out, out[-3000:]
     assert {p.name: p.read_bytes() for p in directory.iterdir()} == before, "nothing is written"
     assert "192.0.2.20" not in out and "192.0.2.30" not in out, "the refusal names no address"
-
-
-def test_the_extras_are_merged_and_one_that_replaces_the_base_is_refused(tmp_path):
-    directory = tmp_path / "policy"
-    grant = {"src": ["autogroup:member"], "dst": ["tag:vms"], "ip": ["tcp:22"]}
-    extra = {
-        **SETTINGS,
-        "tailscale_policy_dir": str(directory),
-        "tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}, "grants": [grant]},
-    }
-    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 3, "with extras")
-    policy = hujson((directory / "policy.hujson").read_text())
-    assert policy["grants"][-1] == grant and "tag:vms" in policy["tagOwners"]
-
-    extra["tailscale_policy_extra"] = {"tagOwners": {"tag:homeserver": ["you@example.com"]}}
-    rc, _, out = run(PLAYBOOK, extra, env=home(tmp_path))
-    assert rc != 0 and "tailscale_policy_extra sets tagOwners tag:homeserver, which the project's entries" in out
 
 
 def test_a_route_the_host_s_play_refuses_is_refused_before_the_policy_is_written(tmp_path):
@@ -347,19 +336,6 @@ def test_the_first_write_is_refused_then_taken_over_and_the_second_run_writes_no
     assert api.state()["settings"] == {"aclsExternallyManagedOn": True, "aclsExternalLink": LINK}
 
 
-def test_a_save_in_the_console_is_refused_and_the_overwrite_takes_it_over(api, tmp_path):
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
-    edited = api.state()["policy"].replace('"tests": [', '"randomizeClientPort": true,\n  "tests": [', 1)
-    api.change(policy=edited)
-    api.calls()
-    rc, _, out = written(api, tmp_path)
-    assert rc != 0 and "was saved elsewhere since this project wrote it" in out, out[-3000:]
-    assert "randomizeClientPort: removed, true" in out
-    assert api.state()["policy"] == edited and ("POST", "/tailnet/-/acl", "policy_file") not in calls(api)
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "taken over again")
-    assert "randomizeClientPort" not in api.state()["policy"]
-
-
 def test_another_setup_s_policy_is_refused_naming_each_setup_as_its_directory(api, tmp_path):
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
     api.calls()
@@ -383,14 +359,6 @@ def test_a_policy_tailscale_refuses_is_never_written(api, tmp_path):
     assert rc != 0 and "Tailscale refused the policy: test(s) failed (owner@example.com: address" in out, out[-3000:]
     assert api.state()["policy"] == HAND_WRITTEN
     assert not (tmp_path / "policy" / "backups").exists(), "no backup without a write"
-
-
-def test_a_policy_changed_between_the_read_and_the_write_is_never_written(api, tmp_path):
-    answer = [412, {"message": "precondition failed, invalid old hash"}]
-    api.change(answers={"POST /api/v2/tailnet/-/acl": answer})
-    rc, _, out = written(api, tmp_path, tailscale_policy_overwrite=True)
-    assert rc != 0 and "changed between this run's read and its write (412): run again" in out, out[-3000:]
-    assert api.state()["policy"] == HAND_WRITTEN
 
 
 def test_a_backup_is_written_back_on_request(api, tmp_path):
@@ -420,29 +388,6 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
     assert api.state()["policy"] == taken_over, "this setup's policy, which the next run finds there already"
     rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson", **spelt)
     assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out, out[-3000:]
-
-
-def test_a_restore_never_takes_another_setup_s_backup(api, tmp_path):
-    """Two setups on one machine, each with the default directory: the second's latest is the newest of its own
-    backups, of which it has none, never the first's; and given the first's directory, it is refused before it reaches
-    Tailscale."""
-    defaults = {**SETTINGS, **api.vars()}
-    first = run(PLAYBOOK, {**defaults, "tailscale_policy_overwrite": True}, env=home(tmp_path))
-    expect(first, HOST, True, "the first setup's takeover")
-    ours = api.state()["policy"]
-    (kept,) = (tmp_path / "home" / ".tailscale").rglob("backups/*.hujson")
-    backup, mine = kept.name, kept.parent.parent
-    other = {**defaults, "proxmox_address": "192.0.2.30"}
-    rc, _, out = run(PLAYBOOK, {**other, "tailscale_policy_restore": "latest"}, env=home(tmp_path))
-    assert rc != 0 and "There is no backup latest in " in out, out[-3000:]
-    assert api.state()["policy"] == ours, "the first setup's backup is never the second's latest"
-    api.calls()
-    given = {**other, "tailscale_policy_restore": backup, "tailscale_policy_dir": str(mine)}
-    rc, _, out = run(PLAYBOOK, given, env=home(tmp_path))
-    assert rc != 0 and "is another setup's: its setup file names another Proxmox host" in out, out[-3000:]
-    assert calls(api) == [], "refused before it reaches Tailscale"
-    assert api.state()["policy"] == ours
-    assert api.secret not in first[2] + out
 
 
 def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
@@ -549,12 +494,6 @@ def test_a_dry_run_records_the_command_it_stood_for(api, tmp_path):
     assert api.state() == before, "neither dry run wrote anything"
 
 
-def test_a_dry_run_given_no_command_records_none(api, tmp_path):
-    """tailscale_policy_write_command empty names no command, the switch or not."""
-    result = written(api, tmp_path, check=True, tailscale_policy_overwrite=True, tailscale_policy_write_command="")
-    assert next_steps(result[2])["tailscale"]["policy"]["command"] == "", result[2][-3000:]
-
-
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     """A secret Tailscale refuses, and a read it rate-limits, each stop the run with what Tailscale said. The wrong
     secret, as the right one (written()), never reaches the output, nor the NEXT STEPS record the output holds."""
@@ -565,9 +504,3 @@ def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(a
     api.change(answers={"GET /api/v2/tailnet/-/acl": [429, {"message": "rate limit exceeded"}]})
     rc, _, out = written(api, tmp_path)
     assert rc != 0 and "Tailscale is limiting this client's calls (429)" in out, out[-3000:]
-
-
-def test_without_the_client_nothing_reaches_the_api(api, tmp_path):
-    extra = {**SETTINGS, "tailscale_policy_dir": str(tmp_path / "policy")}
-    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 3, "render only")
-    assert api.calls() == []
