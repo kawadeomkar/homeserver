@@ -46,6 +46,13 @@ again after the grant. They are:
   but not applying it, which only this one does; it covers the rest of Unbound's settings too.
 - "Services: Dnsmasq DNS/DHCP: Settings" (`page-services-dnsforwarder`), which covers `api/dnsmasq/*`: the DHCP
   (section 8).
+- "Lobby: Dashboard" (`page-system-login-logout`), which covers the dashboard's reads
+  (`api/diagnostics/system/system_time`, `system_resources`, `system_disk` and a few more: the router's uptime, load,
+  memory and disks) for `just status`, which reads the router with GETs alone and otherwise with the privileges above.
+  It also covers `api/core/dashboard/*`, whose `saveWidgets` and `restoreDefaults` save the key's own user's dashboard
+  layout to the configuration; `just status` never calls them. No stage of the role needs it, so only a run with `opnsense_grant_privileges` grants it; until
+  then `just status router` says it was not read and names that command. "System: Gateways" is never granted, since it
+  also lets the key change the gateways, nor "Status: Services" or "Status: Interfaces".
 
 So treat the key pair as an administrator's credential. A run whose tags leave a stage out needs none of its
 privileges (`just deploy router --tags opnsense_backup` needs no DHCP privilege).

@@ -1604,6 +1604,8 @@ def test_dhcp_privileges_are_proven_and_granted_keeping_their_holders(router):
     no_isc(router)
     state = read(router["state"])
     state["privileges"]["page-services-dnsforwarder"]["users"].remove(fake_opnsense.KEY_USER[1])
+    # The status stage's, just status's read of the dashboard: no run asks for it but a grant, which grants it too.
+    state["privileges"]["page-system-login-logout"]["users"].remove(fake_opnsense.KEY_USER[1])
     write(router["state"], state)
     rc, _, out = run(PLAYBOOK, router_vars(router, **DHCP))
     assert rc != 0 and "lacks Services: Dnsmasq DNS/DHCP: Settings, which this run needs" in out, out[-3000:]
@@ -1619,15 +1621,17 @@ def test_dhcp_privileges_are_proven_and_granted_keeping_their_holders(router):
     # A dry run cannot read what the user may not read until the grant: it says what it would grant, and ends.
     dry = run(PLAYBOOK, router_vars(router, **DHCP, **grant), check=True)
     expect(dry, "opnsense", changed=True, note="dry run of the grant")
-    assert "Would grant homeserver Diagnostics: Configuration History, Services: Dnsmasq DNS/DHCP: Settings" in dry[2]
+    said = "Diagnostics: Configuration History, Services: Dnsmasq DNS/DHCP: Settings, Lobby: Dashboard, keeping every"
+    assert "Would grant homeserver " + said in dry[2], dry[2][-3000:]
     assert "The dry run ends here" in dry[2] and "dhcp | " not in dry[2], dry[2][-3000:]
     assert not fake_opnsense.holds(read(router["state"]), "page-services-dnsforwarder")
     # The privileges' tag grants every stage's, and runs no stage.
     only = ("--tags", "opnsense_privileges")
     granted = run(PLAYBOOK, router_vars(router, **DHCP, **grant), args=only)
     expect(granted, "opnsense", changed=True, note="the grant")
-    assert "keeping every other holder" in granted[2] and dnsmasq_hosts(router) == {}, granted[2][-3000:]
+    assert "Granted homeserver " + said in granted[2] and dnsmasq_hosts(router) == {}, granted[2][-3000:]
     assert fake_opnsense.holds(read(router["state"]), "page-services-dnsforwarder")
+    assert fake_opnsense.holds(read(router["state"]), "page-system-login-logout")
     expect(run(PLAYBOOK, router_vars(router, **DHCP)), "opnsense", changed=True, note="the DHCP after the grant")
     assert dnsmasq_hosts(router) == HOSTS
     held = read(router["state"])["privileges"]["page-diagnostics-configurationhistory"]

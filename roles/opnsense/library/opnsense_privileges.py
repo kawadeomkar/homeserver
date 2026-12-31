@@ -8,7 +8,8 @@ description:
   - >-
     For each of O(stages), reads one page of the privilege it needs through the API key (C(GET)); the router answers
     403 to a user without it. C(connect) needs "System: Firmware", C(backup) "Diagnostics: Configuration History",
-    C(dns) "Services: Unbound" and the history, C(dhcp) "Services: Dnsmasq DNS/DHCP: Settings" and the other three.
+    C(dns) "Services: Unbound" and the history, C(dhcp) "Services: Dnsmasq DNS/DHCP: Settings" and the other three,
+    C(status) (just status's read, opnsense_status) "Lobby: Dashboard".
   - Without O(grant), a missing privilege fails the module, naming each and the run variable that grants them.
   - With O(grant), it logs in to the web UI as O(gui_user), finds the key's user among the API keys
     (C(GET /api/auth/user/search_api_key)), and for each missing privilege reads its holders
@@ -21,7 +22,7 @@ options:
     description: The role's stages this run reaches.
     type: list
     elements: str
-    choices: [connect, backup, dns, dhcp]
+    choices: [connect, backup, dns, dhcp, status]
     required: true
   grant:
     description: Grant the missing privileges to the key's user, as O(gui_user).
@@ -85,13 +86,17 @@ HISTORY = (
 )
 UNBOUND = ("page-services-unbound", "Services: Unbound", "/api/unbound/service/status")
 DNSMASQ = ("page-services-dnsforwarder", "Services: Dnsmasq DNS/DHCP: Settings", "/api/dnsmasq/service/status")
+# The dashboard's reads, which just status makes (opnsense_status): the router's time, memory and disks. It also lets
+# its user save its own dashboard's layout, which nothing here calls.
+DASHBOARD = ("page-system-login-logout", "Lobby: Dashboard", "/api/diagnostics/system/system_time")
 # What each stage calls: the DNS records and the DHCP read the newest revision too, and the DHCP writes Unbound's
-# forwards and removes os-isc-dhcp.
+# forwards and removes os-isc-dhcp. just status reads with the others too, and adds the dashboard's.
 STAGES = {
     "connect": [FIRMWARE],
     "backup": [HISTORY],
     "dns": [UNBOUND, HISTORY],
     "dhcp": [DNSMASQ, UNBOUND, FIRMWARE, HISTORY],
+    "status": [DASHBOARD],
 }
 
 KEYS = "/api/auth/user/search_api_key"

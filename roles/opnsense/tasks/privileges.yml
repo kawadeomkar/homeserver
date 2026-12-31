@@ -7,7 +7,9 @@
 # just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true grants what the setup needs and
 # changes nothing else. A run that restored a backup leaves the DHCP stage out, as it does. A grant writes the auth
 # model through the web UI, so it is refused on a series the role was not tested on, before anything is written. A dry
-# run cannot read what the user may not read until the grant, so one that would grant ends the role there.
+# run cannot read what the user may not read until the grant, so one that would grant ends the role there. The status
+# stage, just status's read (tasks/status.yml), counts only when granting: no stage of this play needs it, so a run
+# without the grant never stops for it, and just status says when it is missing.
 
 - name: privileges | Refuse a grant on a release series the role was not tested on
   ansible.builtin.assert:
@@ -33,6 +35,7 @@
       {%-     set _ = out.append(stage) -%}
       {%-   endif -%}
       {%- endfor -%}
+      {%- if opnsense_grant_privileges | bool -%}{%- set _ = out.append('status') -%}{%- endif -%}
       {{ out }}
     grant: "{{ opnsense_grant_privileges | bool }}"
     gui_user: "{{ opnsense_gui_user }}"

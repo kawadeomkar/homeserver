@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 import ansible.module_utils
+import jinja2
 import pytest
 import yaml
 from ansible.plugins.loader import fragment_loader, init_plugin_loader
@@ -3042,15 +3043,17 @@ STATUS_SETUPS = [
     pytest.param(example_without_kubernetes(), HAOS_ONLY_ARGS, id="nas"),
     pytest.param(PROXMOX_ONLY_CLUSTER_LOCAL_YML, CLUSTER_ARGS, id="proxmox-only-cluster"),
     pytest.param(PROXMOX_ONLY_LOCAL_YML, (), id="proxmox-only"),
+    pytest.param(PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, (), id="proxmox-only-router"),
 ]
 
 
 @pytest.mark.parametrize(("local_yml", "extra"), STATUS_SETUPS)
 def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
     """just status passes roles/status's checks with the tracked configuration and the sections it names, in each setup:
-    the main entry point's on the Proxmox host, the cluster's host and the NAS's (which read nothing without a cluster
-    or a NAS), roles/truenas's status entry point's on the NAS's when there is one, the report's on the controller."""
-    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas "}))
+    the main entry point's on the Proxmox host, the cluster's host, the NAS's and the router's (which read nothing
+    without a cluster, a NAS or a router), roles/truenas's status entry point's on the NAS's and roles/opnsense's on
+    the router's when there is one, the report's on the controller."""
+    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas,router "}))
     rc, out = argspec_pass(example_tree(tmp_path, local_yml), "status.yml", *extra, *types)
     assert rc == 0, out[-3000:]
 
@@ -3061,18 +3064,32 @@ def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
             for host in re.findall(r"^ok: \[([^\]]+)\]", section.split("TASK [", 1)[0], re.M)
         }
 
-    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas"}, out[-3000:]
+    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas", "opnsense"}, out[-3000:]
     nas = local_yml is None or "truenas_static_address" in (local_yml or "")
-    assert validated("status") == ({"truenas"} if nas else set()), out[-3000:]
+    router = "opnsense_address" in (local_yml or "")
+    expected = ({"truenas"} if nas else set()) | ({"opnsense"} if router else set())
+    assert validated("status") == expected, out[-3000:]
     assert out.count("Validating arguments against arg spec 'report'") == 1, out[-3000:]
+
+
+def test_status_commands_name_every_command_the_report_raises():
+    """Each thing to do the report raises takes its command from status_commands (group_vars/all/status.yml) by key: a
+    key the filter asks for that the group_vars lack leaves its item without a command, and one the group_vars give
+    that no item asks for is a command no one sees."""
+    source = (ROOT / "roles" / "status" / "filter_plugins" / "status.py").read_text()
+    raised = set(re.findall(r'commands\.get\("([a-z_]+)"', source))
+    # And by BACKUP_WORDS, whose "command" and "quota" each kind of backup to the NAS hands commands.get.
+    raised |= set(re.findall(r'"(?:command|quota)": "([a-z_]+)"', source))
+    given = set(yaml.safe_load((ROOT / "group_vars" / "all" / "status.yml").read_text())["status_commands"])
+    assert raised and raised == given, (sorted(raised - given), sorted(given - raised))
 
 
 def test_status_refuses_a_section_it_does_not_have(tmp_path):
     types = json.dumps({"types": "vms,disks"})
     rc, out = argspec_pass(example_tree(tmp_path), "status.yml", *CLUSTER_ARGS, "-e", types)
     assert rc != 0, out[-3000:]
-    message = "The report has no section disks: its sections are admin, vms, nas, storage, cluster, apps, tailscale, "
-    message += "backups."
+    message = "The report has no section disks: its sections are admin, vms, nas, router, storage, cluster, apps, "
+    message += "tailscale, backups."
     assert message in out, out[-3000:]
 
 
@@ -3088,6 +3105,11 @@ def test_status_refuses_a_kept_upgrade_answer_at_a_relative_path(tmp_path):
     kept = json.dumps({"status_upgrades_kept_file": ".cache/status/upgrades.json"})
     rc, out = argspec_pass(example_tree(tmp_path), "status.yml", *CLUSTER_ARGS, "-e", kept)
     assert rc != 0 and "status_upgrades_kept_file must be an absolute path, or empty." in out, out[-3000:]
+
+
+def reading_play_hosts(play, groups):
+    """status.yml's reading play's host pattern, rendered for an inventory with `groups`, as its parts."""
+    return jinja2.Template(play["hosts"]).render(groups={group: [] for group in groups}).split(":")
 
 
 @pytest.mark.parametrize(("local_yml", "source"), [(None, "nas"), (PROXMOX_ONLY_LOCAL_YML, "")])
@@ -3109,10 +3131,11 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
     # The NAS's static address, the first it is tried at, which status compares with the one that answered.
     assert found["static"] == ("192.0.2.10" if source else "")
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
-    assert "nas" in play["hosts"].split(":")
+    assert "nas" in reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"])
     imports = [t for t in play["pre_tasks"] if "ansible.builtin.import_role" in t]
     assert [t["ansible.builtin.import_role"] for t in imports] == [
         {"name": "truenas", "tasks_from": "status"},
+        {"name": "opnsense", "tasks_from": "status"},
         {"name": "proxmox_tailscale", "tasks_from": "status"},
         {"name": "tailscale_policy", "tasks_from": "status"},
     ]
@@ -3147,6 +3170,47 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
         assert found["services"] == found["truenas"] | {"cifs": smb}, found
         assert found["services"]["ssh"] == {"enabled": False, "state": "stopped"}, found
         assert found["known"] == {"192.0.2.20": "the Proxmox host", **nodes}, found
+
+
+@pytest.mark.parametrize(
+    ("local_yml", "source", "dhcp"),
+    [
+        (PROXMOX_ONLY_LOCAL_YML, "", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML, "router", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, "router", True),
+    ],
+    ids=["no-router", "router", "router-dhcp"],
+)
+def test_status_reads_the_router_as_its_play_reaches_it(tmp_path, local_yml, source, dhcp):
+    """just status reads the router through roles/opnsense's status entry point, with the router play's own connection
+    settings (the address, the pinned certificate), only with a router and only when a section shown needs it; it
+    judges the DHCP's service and leases only when the setup gives the LAN's DHCP to the router, and its release
+    against the series roles/opnsense was tested on, the role's own default, which the play's import brings in."""
+    tree = example_tree(tmp_path, local_yml)
+    names = "{'source': status_source, 'dhcp': status_router_dhcp, 'host': opnsense_api_host}"
+    found = resolve_on(tree, "opnsense", names)
+    assert found == {"source": source, "dhcp": dhcp, "host": "192.0.2.1" if source else ""}
+    play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"]) == [
+        "proxmox",
+        "kubernetes",
+        "nas",
+        "router",
+    ]
+    # An inventory made before the router group has none, and the pattern leaves it out rather than have Ansible warn.
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas"]) == ["proxmox", "kubernetes", "nas"]
+    (read,) = [t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "opnsense"]
+    assert read["ansible.builtin.import_role"] == {"name": "opnsense", "tasks_from": "status"}
+    assert read["when"] == ["'router' in group_names and router_present", "'router' in status_types | status_sources"]
+    # The router play's guards, as status.yml asserts the NAS's and the cluster's.
+    assert any("router_settings_error" in str(t.get("ansible.builtin.assert", {})) for t in play["pre_tasks"])
+    router_vars = yaml.safe_load((ROOT / "group_vars" / "router" / "status.yml").read_text())
+    assert "opnsense_status" in router_vars["status_router_state"]
+    assert "opnsense_tested_series" in router_vars["status_router_series"]
+    # The reserved machines go to the read with their MACs, which it alone sees, and the report never.
+    (task,) = yaml.safe_load((ROOT / "roles" / "opnsense" / "tasks" / "status.yml").read_text())
+    assert task["failed_when"] is False and task["register"] == "opnsense_status"
+    assert "opnsense_dhcp" in task["opnsense_status"]["reserved"]
 
 
 @pytest.mark.parametrize(

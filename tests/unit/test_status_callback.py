@@ -16,7 +16,7 @@ callback = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(callback)
 fs = tsf.fs
 
-HOSTS = {"proxmox": ["homeserver"], "cluster": ["homeserver-k8s"], "nas": ["truenas"]}
+HOSTS = {"proxmox": ["homeserver"], "cluster": ["homeserver-k8s"], "nas": ["truenas"], "router": ["opnsense"]}
 SETTINGS = {
     "setup": tsf.EVERY_SETUP,
     "types": [],
@@ -30,7 +30,8 @@ SETTINGS = {
 
 def findings(**changes):
     """What each host's play leaves, by host: the Proxmox host's (its Tailscale early too), the cluster's (with this
-    machine's view of the tailnet's DNS), the NAS's, the probes split between the first two as each asks them."""
+    machine's view of the tailnet's DNS), the NAS's, the router's, the probes split between the first two as each asks
+    them."""
     full = tsf.everything() | changes
     vm = [p for p in full["probes"] if "homeserver.internal" not in p["url"]]
     early = {"tailscale": full["tailscale"]}
@@ -46,6 +47,7 @@ def findings(**changes):
             None,
         ),
         "truenas": ({"nas": full["nas"]}, None),
+        "opnsense": ({"router": full["router"]}, None),
     }
 
 
@@ -89,12 +91,14 @@ def test_the_sections_come_in_order_whatever_host_answers_first():
     progress = callback.Progress(fs, SETTINGS)
     seen = []
 
-    # The NAS first: its section waits for every section before it, the admin pages first, which the Proxmox host's
-    # Tailscale says.
+    # The NAS and the router first: their sections wait for every section before them, the admin pages first, which
+    # the Proxmox host's Tailscale says; the router's for the Proxmox host too, whose VMs say which machine is off.
     progress.update("truenas", found=hosts["truenas"][0])
+    progress.update("opnsense", found=hosts["opnsense"][0])
     blocks, end = progress.advance()
     assert blocks == [] and end is None
     assert states(progress)[0] == ("waiting", "admin") and ("todo", "nas") in states(progress)
+    assert ("waiting", "router") in states(progress)
     assert progress.lines()[0][2] == "waiting for the Proxmox host"
     assert dict((s, t) for _, s, t in progress.lines())["nas"] == "read · 1 to do"
 
@@ -123,7 +127,8 @@ def test_the_sections_come_in_order_whatever_host_answers_first():
 
 def test_a_section_shows_once_the_sections_before_it_have():
     """With the Proxmox host and the cluster read, the sections before the NAS's are printed; the NAS's waits for it,
-    and every section after it, read, waits behind it with its problems and things to do."""
+    the router's for the router, and every section after them, read, waits behind them with its problems and things to
+    do."""
     hosts = findings()
     progress = callback.Progress(fs, SETTINGS)
     seen = []
@@ -135,6 +140,7 @@ def test_a_section_shows_once_the_sections_before_it_have():
     assert [block[0].split()[0] for block in seen] == ["ADMIN", "VMS"]
     assert states(progress) == [
         ("waiting", "nas"),
+        ("waiting", "router"),
         ("read", "storage"),
         ("read", "cluster"),
         ("todo", "apps"),
@@ -146,6 +152,11 @@ def test_a_section_shows_once_the_sections_before_it_have():
     progress.update("truenas", found=hosts["truenas"][0])
     blocks, end = progress.advance()
     seen += blocks
+    assert [block[0].split()[0] for block in blocks] == ["NAS"] and end is None
+    assert progress.lines()[0][1:] == ("router", "waiting for the router")
+    progress.update("opnsense", found=hosts["opnsense"][0])
+    blocks, end = progress.advance()
+    seen += blocks
     assert printed(progress, seen, end) == with_reading(report_text(hosts))
 
 
@@ -155,7 +166,7 @@ def test_masked_on_a_terminal_too():
     hosts = findings()
     progress = callback.Progress(fs, SETTINGS, mask=True)
     seen, end = [], None
-    for host in ("homeserver-k8s", "homeserver", "truenas"):
+    for host in ("homeserver-k8s", "homeserver", "truenas", "opnsense"):
         progress.update(host, found=hosts[host][0])
         blocks, end = progress.advance()
         seen += blocks
@@ -192,9 +203,9 @@ def test_sections_named_and_a_setup_without_a_nas(types):
     assert [s for _, s in states(progress)] == [*types, "attention"]
     without = callback.Progress(fs, SETTINGS | {"setup": tsf.EVERY_SETUP | {"nas": False}})
     assert "nas" not in [s for _, s in states(without)]
-    # The NAS's host says it read nothing, and the Proxmox host and the cluster are all there is.
+    # The NAS's host says it read nothing, and the Proxmox host, the cluster and the router are all there is.
     without.update("truenas", found={})
-    for host in ("homeserver-k8s", "homeserver"):
+    for host in ("homeserver-k8s", "homeserver", "opnsense"):
         without.update(host, found=hosts[host][0])
     blocks, end = without.advance()
     assert end is not None and not any(block[0].startswith("NAS") for block in blocks)
@@ -207,7 +218,7 @@ def test_the_live_lines_fit_the_terminal():
     module._progress = callback.Progress(fs, SETTINGS)
     module._hosts = {"homeserver": {"label": "proxmox", "state": "ok", "done": False, "since": 0.0, "seconds": 0.0}}
     lines = module._frame(100, 40, "⠋")
-    assert len(lines) == 10 and lines[-1].startswith("reading  proxmox ⠋")
+    assert len(lines) == 11 and lines[-1].startswith("reading  proxmox ⠋")
     assert lines[0].startswith(" ⠋ ") and "ADMIN      waiting for the Proxmox host · " in lines[0]
     assert lines[-2].endswith("ATTENTION  once every section is read")
     assert [line[:9] for line in module._frame(100, 8, "⠋")] == ["reading  "]

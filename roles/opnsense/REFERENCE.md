@@ -378,6 +378,108 @@ Description: Configure the OPNsense router through its API - its configuration b
 
 
 
+#### Key: status
+
+**Description**: 
+- Runs opnsense_status and records the result in opnsense_status, for roles/status to report. Reads the firmware information, the router's time, memory and disks, Unbound's service and, with opnsense_dhcp, Dnsmasq's service and the leases of its hosts, and the configuration history's revisions against the newest backup in opnsense_backup_dir. Starts no update check.
+- Never fails. A router that does not answer, refuses the key or presents another certificate than opnsense_api_cert_sha256 pins leaves opnsense_status without an api_host, with why in its msg, and the key goes to no other server. A read refused for a privilege the key's user lacks leaves its part out and names the privilege, which a run of the main entry point with opnsense_grant_privileges grants.
+
+
+**Options**:
+
+
+  - **opnsense_api_host**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: The router's address.
+  
+  
+  
+
+  - **opnsense_api_port**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 443
+  
+    - **Description**: HTTPS port of the router's web server.
+  
+  
+  
+
+  - **opnsense_api_key**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: The key of the API key pair. Keep it in an ansible-vault file.
+  
+  
+  
+
+  - **opnsense_api_secret**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: The secret of the API key pair. Keep it in an ansible-vault file.
+  
+  
+  
+
+  - **opnsense_validate_certs**
+    - **Required**: false
+    - **Type**: bool
+    - **Default**: False
+  
+    - **Description**: Verify the router's certificate against the controller's trusted authorities.
+  
+  
+  
+
+  - **opnsense_api_cert_sha256**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: SHA-256 fingerprint of the router's certificate; the key and secret go only to that server. Required while opnsense_validate_certs is off.
+  
+  
+  
+
+  - **opnsense_api_timeout**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 60
+  
+    - **Description**: Seconds to wait for the connection and for each answer; the status read waits 10 at most.
+  
+  
+  
+
+  - **opnsense_dhcp**
+    - **Required**: false
+    - **Type**: dict
+    - **Default**: none
+  
+    - **Description**: The LAN's DHCP as the main entry point takes it; its hosts' leases are read, by their MACs. Null, Dnsmasq is not read.
+  
+  
+  
+
+  - **opnsense_backup_dir**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: Where the router's configuration is backed up; empty, no backup is compared.
+  
+  
+  
+
+
+
 </details>
 
 
@@ -516,6 +618,12 @@ Description: Configure the OPNsense router through its API - its configuration b
 | restore ¦ Delete the DHCP takeover's record, whose backup the router now runs | ansible.builtin.file | True |
 | restore ¦ Delete an interrupted DHCP run's record of the restarts it left, which the reboot made | ansible.builtin.file | True |
 | restore ¦ Delete an interrupted DNS run's record of the restart it left, which the reboot made | ansible.builtin.file | True |
+
+#### File: tasks/status.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| status ¦ Read the router's state and health | opnsense_status | False |
 
 #### File: tasks/validate.yml
 
@@ -711,6 +819,25 @@ classDef rescue stroke:#665352,stroke-width:2px;
   restore___Delete_the_DHCP_takeover_s_record__whose_backup_the_router_now_runs16-->|Task| restore___Delete_an_interrupted_DHCP_run_s_record_of_the_restarts_it_left__which_the_reboot_made17[restore   delete an interrupted dhcp run s record<br>of the restarts it left  which the reboot made<br>When: **opnsense restored   bool**]:::task
   restore___Delete_an_interrupted_DHCP_run_s_record_of_the_restarts_it_left__which_the_reboot_made17-->|Task| restore___Delete_an_interrupted_DNS_run_s_record_of_the_restart_it_left__which_the_reboot_made18[restore   delete an interrupted dns run s record<br>of the restart it left  which the reboot made<br>When: **opnsense restored   bool**]:::task
   restore___Delete_an_interrupted_DNS_run_s_record_of_the_restart_it_left__which_the_reboot_made18-->End
+```
+
+
+### Graph for status.yml
+
+```mermaid
+flowchart TD
+Start
+classDef block stroke:#3498db,stroke-width:2px;
+classDef task stroke:#4b76bb,stroke-width:2px;
+classDef includeTasks stroke:#16a085,stroke-width:2px;
+classDef importTasks stroke:#34495e,stroke-width:2px;
+classDef includeRole stroke:#2980b9,stroke-width:2px;
+classDef importRole stroke:#699ba7,stroke-width:2px;
+classDef includeVars stroke:#8e44ad,stroke-width:2px;
+classDef rescue stroke:#665352,stroke-width:2px;
+
+  Start-->|Task| status___Read_the_router_s_state_and_health0[status   read the router s state and health]:::task
+  status___Read_the_router_s_state_and_health0-->End
 ```
 
 

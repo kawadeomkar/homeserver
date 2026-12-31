@@ -82,7 +82,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
-| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, the LAN's DHCP on Dnsmasq, taken over from ISC's once when asked, its key's privileges granted when asked, its configuration backed up, restored on request | update the router, install a plugin but those a restored configuration lists, delete a backup, restore unless asked, change an object it did not mark as its own, bar the takeover's hosts and a restore |
+| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, the LAN's DHCP on Dnsmasq, taken over from ISC's once when asked, its key's privileges granted when asked, its configuration backed up, restored on request; read for `just status` with GETs alone | update the router, install a plugin but those a restored configuration lists, delete a backup, restore unless asked, change an object it did not mark as its own, bar the takeover's hosts and a restore |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
 | `tailscale_policy` | the tailnet's whole policy, the host's entries and the user's own, rendered on the controller for the console | write to the tailnet, print the policy, write inside the repo |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
@@ -94,7 +94,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | `talos` | Talos on the nodes, from the controller: install, configuration drift, bootstrap once | reboot a node to apply, upgrade outside `just talos-upgrade`, bootstrap twice |
 | `flux_bootstrap` | the Flux Operator, the age key, the cluster's settings and the FluxInstance | change the synced path unless told |
 | `app_scale` | `just suspend` and `just resume`: the apps to zero and back, out of Flux's hands meanwhile | touch the platform, claims, Services or Ingresses |
-| `status` | `just status`: what runs and what needs doing, through an exact list of reads | change what it reads, or read a secret |
+| `status` | `just status`: what runs and what needs doing, through an exact list of reads, the NAS and the router through their roles' `status` entry points | change what it reads, or read a secret |
 
 **Each role's design is in its `README.md`**: what it refuses and why, what was seen on the real machines, and the tests
 and fakes that cover it. Read it before changing the role: a rule in `.claude/rules/` says so as Claude reaches the
