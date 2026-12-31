@@ -13,10 +13,10 @@ audit of the tree before the cluster was built.
 
 ## The network
 
-- [ ] Reserve every node's address in the router's DHCP, for its MAC (`kubernetes_node_macs`): the NAS's exports
-      trust the worker's address, so a device that leases it reads the cluster's shares as root
-- [ ] Reserve Home Assistant's address for its MAC (`haos_mac`), with the hostname `homeassistant`, and point
-      `haos_url` at that name (`scripts/runbooks/haos.md`)
+- [ ] Hand the LAN's DHCP to `roles/opnsense` (`scripts/runbooks/opnsense.md`, section 8): the takeover from ISC's
+      reserves every node's address for its MAC, the NAS's and the Proxmox host's too, and names Home Assistant,
+      since the NAS's exports trust the worker's address and a device that leases it reads the cluster's shares as
+      root. Then point `haos_url` at `homeassistant.lan.internal` if you want the name
 - [ ] A servers VLAN for the NAS, the Proxmox host and the nodes, which the IoT and Wi-Fi devices cannot reach: NFS
       with sec=sys trusts addresses, and the nightly VM backups on the NAS hold the cluster's keys and etcd
       (CLAUDE.md, Landmines). Then narrow `kubernetes_ingress_allowed_range` to the clients' VLAN, and let the clients'
@@ -102,9 +102,9 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
 - [ ] Automate recovery of a degraded pool. `roles/truenas` imports only ONLINE pools, so after a disk
       failure in the RAIDZ1 pool it stops, and replacing the disk and resilvering has no Ansible path yet
       (see `scripts/runbooks/REBUILD.md`)
-- [ ] Move the router's DHCP dynamic range off the addresses the servers use. The NAS and the Proxmox host
-      are now reserved in DHCP (OPNsense Dnsmasq host entries), but the range still overlaps server
-      addresses, which is how the NAS's first-choice static address turned out to be taken
+- [ ] After the takeover, move the LAN's pool off the addresses the servers use (`router_dhcp_range`, then
+      `just deploy router`): the takeover keeps ISC's range, which overlaps server addresses, which is how the
+      NAS's first-choice static address turned out to be taken
 - [ ] Run the VM-restore drill (`scripts/runbooks/vm-restore.md`) once the cluster's VMs exist and the first
       nightly backup has run, and again after any change to the backup job
 - [ ] Measure synchronous write speed on the persistent storage (`fio` with `fsync=1`). The pool's

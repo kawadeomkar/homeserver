@@ -96,6 +96,35 @@ Two entry points:
     quote them (Disk Temperature Is Too Hot and the SMART alerts a disk's serial, Pool Status Is Not Healthy a gone
     disk's model and serial, at TS-25.10.7), come with the disk's device name in their place, or `(serial left out)` and
     `(model left out)` where none fits.
+  - On the router (`router`) it reads nothing itself either: the play reads the router first, through roles/opnsense's
+    `status` entry point (`roles/opnsense/tasks/status.yml`: `opnsense_status`, a `GET` for each read and never a
+    `POST`, so no update check is started and nothing changes), and the role works out what `status_router_state` says.
+    The firmware information (`/api/core/firmware/info`, "System: Firmware") gives the release, the plugins installed
+    and what the router's last update check found, which OPNsense keeps until it reboots (`/tmp/pkg_upgrade.json`,
+    26.7's `FirmwareController`): its mirror's answer, when it ran, and how many packages or sets wait, by distinct name
+    as OPNsense counts them; the latest release it names is stale before a check, which is why it is not shown. The
+    dashboard's reads (`/api/diagnostics/system/system_time`, `system_resources` and `system_disk`, "Lobby: Dashboard")
+    give the uptime, load, memory and each file system that can fill (ZFS, UFS, tmpfs; never a device's name);
+    `system_resources` and `system_disk` are asked only once `system_time` answered. Then Unbound's service status
+    (`/api/unbound/service/status`, "Services: Unbound") and, when the setup gives the LAN's DHCP to the router
+    (`status_router_dhcp`), Dnsmasq's (`/api/dnsmasq/service/status`) and its leases (`/api/dnsmasq/leases/search`,
+    "Services: Dnsmasq DNS/DHCP: Settings"), looked up by each reserved machine's MAC (roles/opnsense's `opnsense_dhcp`
+    hosts, which the entry point reads itself) and returned under its name, IPv4 alone, never with a MAC or the client's
+    own hostname; and the configuration history (`/api/core/backup/backups/this`, "Diagnostics: Configuration History"),
+    its revisions' ids and times, never their content, whose newest is compared with the newest backup in
+    `opnsense_backup_dir` by name, and which says whether it still holds that backup (roles/opnsense's backup stage
+    refuses a router whose history does not). The router's clock is its first answer's HTTP `Date` header, beside this
+    machine's clock halfway through that request; `system_time`'s local time, with a zone abbreviation, says only the
+    router's offset from UTC, by which the last check's time (written by `date(1)` in local time) is read. The key goes
+    only to the router the certificate pin names, each read within 10 s at most (`opnsense_api_timeout`, capped), and
+    the entry point never fails (`failed_when: false`): a router that does not answer, refuses the key or presents
+    another certificate is a source not read; a read refused for a privilege the key's user lacks (403) leaves its part
+    out and names the privilege, which `just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true`
+    grants and changes nothing else (roles/opnsense's privilege stage, whose `status` entry, "Lobby: Dashboard", counts
+    only in a run that grants); any other failure of a read after the first leaves its part out and says why among the
+    reads that failed. Never read: `system_information`, which names the router; anything "System: Gateways" grants,
+    since it also lets the key change the gateways (`api/routing/settings/*`); "Status: Services" and "Status:
+    Interfaces"; the root password; a backup's content.
 - **report** (`tasks_from: report`), on localhost, puts together what each of `status_hosts` found (`status_merge`,
   every host's probes together), ranks what needs attention (sources not read, problems, things to do, each with the
   command from `status_commands` that deals with it, so the role names none of this repository's recipes itself), writes
@@ -220,19 +249,27 @@ configuration and Tailscale's health warnings, then how the apps answer from the
 serves that holds Traefik's address, tailnet clients arriving as the host's own address (masqueraded; the admin page
 marked `tailscale_node`), which Traefik's allowed range must let in, with the tailnet's split DNS for the apps' domain
 as this machine's own Tailscale has it, when it runs one on the same tailnet. The routes are read from the host alone,
-so a route another subnet router serves reads as not served. The admin pages gain a tailnet column: the node's own
+so a route another subnet router serves reads as not served. Its path line counts how the host reaches its peers:
+those with a session direct or relayed, through a peer relay or by DERP region, those online without one, its own DERP
+region, and the port `tailscaled` listens on. It makes no claim about the NAT in front, which `tailscale netcheck`
+measures only from ports of its own, never from `tailscaled`'s (roles/proxmox_tailscale's README). It is information,
+never a problem: a relayed path is a working path, only slower. While the router keeps its rule for direct tailnet
+connections (`tailscale_direct_present`, roles/opnsense's NAT stage), a port other than the rule's is a thing to do, in
+roles/proxmox_tailscale's words, as its own run reports it. The admin pages gain a tailnet column: the node's own
 page at its tailnet name, every other through the route, on the ports the guard allows. Not installed, not logged in,
 preferences or a guard other than configured (its routes, guarded hosts or what one client alone may reach), no split
 DNS for the apps' domain, and what only the admin console can fix (roles/proxmox_tailscale's own report, word for word,
 bar the health warnings, which are only shown) are things to do; `tailscaled` not answering, Tailscale stopped, the
 guard not loaded and a router that does not forward are problems. No other device, login or the tailnet's name is ever
-kept from Tailscale's own reads (a personal tailnet's name is its owner's login); the guard's table names one other
-device, a Mac that backs up over the tailnet, by the address `local.yml` gives it, which `--mask` hides.
+kept from Tailscale's own reads (a personal tailnet's name is its owner's login): the other devices are counted, and
+their DERP regions named. The guard's table names one other device, a Mac that backs up over the tailnet, by the
+address `local.yml` gives it, which `--mask` hides.
 What `status_tailscale_state` holds comes from roles/proxmox_tailscale's read-only `status` entry point
 (`roles/proxmox_tailscale/tasks/status.yml`), which `status.yml` runs on the Proxmox host before this role: its module
 `tailscale_read` runs `tailscale status --json`, `get --json`, `serve status --json`, `nft list table inet
-tailnet_guard` and `sysctl -n net.ipv4.ip_forward` at once under `no_log`, one round trip where five tasks took 1.1
-to 1.4 s each on the home host; whether `tailscaled` runs is whether `tailscale status` answers, so no `systemctl`. It
+tailnet_guard` and `sysctl -n net.ipv4.ip_forward` at once under `no_log`, and reads `/etc/default/tailscaled`, one
+round trip where five tasks took 1.1 to 1.4 s each on the home host; whether `tailscaled` runs is whether `tailscale
+status` answers, so no `systemctl`. It
 keeps only the node's own entry and the admin-console report that role's `node.yml` prints, through the same filter
 (`roles/proxmox_tailscale/filter_plugins/proxmox_tailscale.py`, `tests/unit/test_proxmox_tailscale_filters.py`). The
 shapes were captured on the home host (Tailscale 1.104.2, nft 1.1.3) and on the workstation, a Mac (1.102.4), on
@@ -366,6 +403,35 @@ address the NAS is tried at, did not answer and the next did, in this repository
 (`status_commands`' `nas`), since the NAS play gives the NAS its static address. Empty, as in a setup that has only
 the bootstrap address, it compares none.
 
+**The router**: Unbound not running, and Dnsmasq not running once it serves the LAN, are problems (with
+`status_commands`' `router`), and so are a reserved machine leased an address other than its reserved one and its
+reserved address leased to another machine: on 2026-12-29 the router leased both cluster nodes new addresses, and the
+report said only that the cluster's API timed out. A release of a series roles/opnsense was not tested on
+(`status_router_series`, the role's `opnsense_tested_series`, on which alone it changes the router's DNS records and
+DHCP; with `router_release`), a privilege the key lacks (`router_privileges`; on such a series no command, since
+roles/opnsense refuses a grant there), updates waiting or a last check that failed (`router_update`), the clock 60 s or
+more from this machine's either way, a file system 80% full (a problem at 90%), ISC's DHCP serving the LAN while the
+setup gives the DHCP to Dnsmasq (`router_dhcp`: the takeover is not done), a reserved machine without a lease whose VM
+runs, a configuration that changed since its newest backup, or has none (`router`), and a newest backup the router's
+history no longer holds, restored or reinstalled by hand or past the revisions it keeps, which roles/opnsense's backup
+stage refuses to back up (`router_backup`: the restore or the acceptance that stage names, never a `just deploy router`
+that refuses), are things to do. ISC counts as serving while its plugin, `os-isc-dhcp`, is installed and Dnsmasq does
+not run: the two cannot serve the LAN together, and only a takeover whose removal failed leaves the plugin beside a
+running Dnsmasq; which interfaces ISC serves is in the router's configuration revisions, whose content `just status`
+never reads. A reserved machine without a lease whose VM is stopped is only shown, and so is one that is no VM of this
+setup's, the NAS or the Proxmox host, which keeps the static address its reservation also holds and never asks the DHCP
+(the 2026-12-29 interrogation found every run telling both they might be off, in the report that had just read them);
+the VMs come from the Proxmox host's by name, so `just status router` reads the Proxmox host too (`section_sources`):
+the router's section, what it needs and its reads that failed are the same in `just status` and `just status router`.
+The leases are judged only once Dnsmasq serves the LAN; before the takeover the section says there are none yet. Its
+lines: the header (the release, the address that answered, the uptime); `Updates` (none or how many wait, a major
+release offered, when the router last checked, or that it has not since it booted); `System` (load, memory, each file
+system with its bar, the clock when it is off); `Services` (Unbound, then Dnsmasq or ISC's DHCP); `Leases`, each
+reserved machine by its name and the addresses leased it, red where one is not its reserved address, and Home Assistant,
+which takes its address from the pool, by the one leased it, a phrase too long for the line wrapping between its parts;
+`Backup` (the running revision, older than it, or not in the router's history, and when it was made); and a `Not read`
+line for each privilege the key lacks. The admin pages gain OPNsense's, after TrueNAS's.
+
 Memory is Proxmox's view, the host's, for a VM that is no cluster node: with ballooning off, as on every VM here, PVE 9
 shows the host's PSS, every page the guest has touched, and the text marks it. A node's memory and disks are the
 guest's own, from kubelet's statistics (`kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary`), since Talos's
@@ -377,10 +443,10 @@ its mount in `status_cluster_volumes`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `status_source` | `""` | What the host is: `proxmox`, `cluster`, `nas`; empty reads nothing |
-| `status_types` | `[]` | The report's sections to show (`admin`, `vms`, `nas`, `storage`, `cluster`, `apps`, `tailscale`, `backups`), in that order; empty means every one |
+| `status_source` | `""` | What the host is: `proxmox`, `cluster`, `nas`, `router`; empty reads nothing |
+| `status_types` | `[]` | The report's sections to show (`admin`, `vms`, `nas`, `router`, `storage`, `cluster`, `apps`, `tailscale`, `backups`), in that order; empty means every one |
 | `status_vms` | `[]` | This setup's VMs, each `{vmid, name, made_by, start, guest_agent, node, app}`; every other VM is shown as Proxmox sees it, never judged |
-| `status_setup` | `{}` | What the setup has, `{nas, cluster, home_assistant}`, for the report's first line |
+| `status_setup` | `{}` | What the setup has, `{nas, cluster, home_assistant, router}`, for the report's first line |
 | `status_proxmox_node` | `""` | The Proxmox node's name; empty takes the host's short hostname |
 | `status_budget_storages` | `[]` | Storages whose disk budget the report shows |
 | `status_storage_headroom_gib` | `0` | GiB of a ZFS, directory or BTRFS storage kept out of its budget for the host |
@@ -406,6 +472,9 @@ its mount in `status_cluster_volumes`.
 | `status_nas_pcs` | `[]` | The Windows PCs that back up to the NAS with Veeam Agent, each `{share, retired}`, which each of their shares is judged by; empty judges none |
 | `status_nas_services` | `{}` | The NAS's services as its configuration keeps them, `{name: {enabled, state}}` as roles/truenas takes them; one running that is to be stopped is a problem; empty judges none |
 | `status_nas_known_clients` | `{}` | The machines of this setup, `{address: name}`, which name who has the NFS shares mounted; any other address is a problem; empty judges none |
+| `status_router_state` | `{}` | What `opnsense_status` returned (roles/opnsense's `status` entry point), or its failure |
+| `status_router_series` | `[]` | The OPNsense release series (major.minor) roles/opnsense was tested on; a router on another is a thing to do; empty compares none |
+| `status_router_dhcp` | `false` | Whether the setup gives the LAN's DHCP to the router's Dnsmasq, whose service and the reserved machines' leases are then judged |
 | `status_proxmox_run_dir` | `""` | Where Proxmox keeps a `<vmid>.pid` for each VM running on the node, which says whose day's history to read; empty reads `/cluster/resources` first instead |
 | `status_proxmox_api_url` | `""` | Proxmox's API on the host itself, its `api2/json` root on the loopback address; empty makes no API read, and the host is not read |
 | `status_proxmox_token_id`, `status_proxmox_token_secret` | `""` | The Proxmox API token (`<user>@<realm>!<name>`) and its secret (`no_log`); no secret makes no API read |
@@ -417,6 +486,7 @@ its mount in `status_cluster_volumes`.
 | `status_parallel` | `null` | How many reads run at once on a host; null runs as many as the host has CPUs, 8 at most |
 | `status_timeout` | `30` | Seconds each read may take |
 | `status_hosts` | `[]` | report: the hosts whose findings it puts together |
+| `status_source_hosts` | `{}` | report: the reading play's hosts by source (`proxmox`, `cluster`, `nas`, `router`); a source the setup has whose list is empty was not read because the inventory has no host for it, which the report says, with `status_commands`' `inventory` |
 | `status_report_file` | `""` | report: where it writes the report as JSON; empty writes none |
 | `status_color` | `false` | report: whether the text is in colour |
 | `status_quiet` | `false` | report: whether it shows no text |
@@ -426,15 +496,15 @@ its mount in `status_cluster_volumes`.
 | `status_probe_apps` | `true` | Whether each host's play asks the addresses of the apps it found from this machine |
 | `status_probe_timeout` | `5` | Seconds each lookup and request may take |
 | `status_admin` | `[]` | report: the admin pages it lists, each `{name, url}`; `tailscale_node: true` marks the page the Proxmox host serves itself |
-| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`, `tailnet_policy`, `tailnet_policy_check`) |
+| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `router`, `router_privileges`, `router_update`, `router_release`, `router_dhcp`, `router_backup`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`, `tailnet_policy`, `tailnet_policy_check`, `inventory`) |
 
 ## In this repository
 
-This repository's `status.yml` reads the Proxmox host (and its Tailscale), the cluster and the NAS at once (`strategy:
-free`), then reports, with `group_vars/all/status.yml` (the VMs this repo makes, the same the nightly backup covers; the
-Macs `local.yml`'s `timemachine_backups` backs up to the NAS, as `status_nas_macs`, and the PCs of its
-`windows_backups`, as `status_nas_pcs`; the Proxmox host and the cluster's
-nodes by the addresses `local.yml` gives them, `proxmox_address` and `kubernetes_node_addresses`, as
+This repository's `status.yml` reads the Proxmox host (and its Tailscale), the cluster, the NAS and the router at once
+(`strategy: free`), then reports, with `group_vars/all/status.yml` (the VMs this repo makes, the same the nightly
+backup covers; the Macs `local.yml`'s `timemachine_backups` backs up to the NAS, as `status_nas_macs`, and the PCs of
+its `windows_backups`, as `status_nas_pcs`; the Proxmox host and the cluster's nodes by the addresses `local.yml` gives
+them, `proxmox_address` and `kubernetes_node_addresses`, as
 `status_nas_known_clients`; the admin pages; the commands), `group_vars/proxmox/status.yml` (the API on the host's
 loopback with the project's token, from `group_vars/proxmox/connection.yml`, the node's certificate files, and the paths
 that key the kept upgrade simulation; the installer's storage, its headroom, Debian's reboot flag, qemu-server's run
@@ -447,8 +517,11 @@ read at once) and `group_vars/nas/status.yml` (what roles/truenas's `status` ent
 `truenas_supported_version`, the release that role is written for, in scope through `status.yml`'s import of it, and
 `truenas_services` with the SMB service, `cifs`, from `truenas_smb_service`, which the SMB stage keeps and the services
 stage refuses, as `status_nas_services`, and the PCs' shares, as `truenas_status_veeam_shares`, which the read is
-handed). `status_source` is `proxmox` on the Proxmox host, `cluster` on
-`homeserver-k8s` and `nas` on `truenas`, the last two empty without a cluster or a NAS. `status_vms` is the same list of
+handed) and `group_vars/router/status.yml` (what roles/opnsense's `status` entry point read, `opnsense_tested_series`,
+the series that role was tested on, in scope through `status.yml`'s import of it, and whether `opnsense_dhcp` gives the
+LAN's DHCP to the router). `status_source` is `proxmox` on the Proxmox host, `cluster` on `homeserver-k8s`, `nas` on
+`truenas` and `router` on `opnsense`, the last three empty without a cluster, a NAS or a router. `status_vms` is the
+same list of
 VMIDs as `vm_backup_vmids` (the cluster's nodes, Home Assistant's, and `local.yml`'s `vm_backup_extra_vmids`), which
 `test_status_reports_on_the_vms_the_backup_covers` (`tests/policy/test_roles.py`) checks in each setup. Each of
 `status_nas_macs` is a Mac by the share `tm-<name>` that `group_vars/nas/timemachine.yml` hands the NAS for it, retired
@@ -458,9 +531,13 @@ which `test_status_reads_the_nas_as_its_play_reaches_it` checks against the shar
 Its plays: the first, on localhost, says what the report is of in `status_settings` (the setup, the sections, when it
 was read, the admin pages, the commands, the reading play's hosts by the report's label for each), tagged `always`,
 since the report play reads them whatever tasks are chosen. The reading play asserts `nas_section_error`,
-`kubernetes_settings_error` and `haos_settings_error` first, then imports roles/truenas's, roles/proxmox_tailscale's and
-roles/tailscale_policy's `status` entry points, each only when a section shown needs its source (the filter `status_sources`), then runs this
-role. It has no `any_errors_fatal`: Ansible takes a host that does not answer, which every read ignores
+`kubernetes_settings_error`, `haos_settings_error` and `router_settings_error` first, then imports roles/truenas's,
+roles/opnsense's, roles/proxmox_tailscale's and roles/tailscale_policy's `status` entry points, each only when a section
+shown needs its source (the filter `status_sources`), then runs this role. An inventory made before the router group has
+no router host: the reading play's pattern names the group only when the inventory has it, so Ansible never warns of it,
+and with `opnsense_address` set the report says the router was not read because the inventory has no host for it, and
+what to add (the report play passes the first play's hosts by source, `status_source_hosts`; the NAS and the cluster are
+told the same way). It has no `any_errors_fatal`: Ansible takes a host that does not answer, which every read ignores
 (`ignore_unreachable`), for an error under it and ends the whole run there (seen in the tests). A host refused before
 or during its reads (an input check, or `status_read` refusing a command) leaves no `status_found` instead, and the
 report play then ends without a report (`meta: end_play`), so there is never half a report. The report play writes to
@@ -499,7 +576,8 @@ block by block (the filter's `blocks`, which its `text` joins), from the same fi
 play then uses too: the head at once, then each section in the report's fixed order as soon as every source it is
 worked out from is read (`section_sources`; `SOURCE_HOSTS` says whose findings say each source, and the Proxmox host
 says its Tailscale first, in `status_early`) and every section before it is printed,
-then, once every host is read, the failed reads, what needs attention, the line on what was read and the exit line.
+then, once every host is read, the failed reads, what needs attention, the line naming the sections, the line on what
+was read and the exit line.
 Below what is printed, a line per section still to come (a spinner and the hosts it waits for, or, for one already
 read behind an unfinished one, its problems and things to do, from the report's per-section `counts`), one for what
 needs attention and the line on what is read are redrawn in place by the live region every live output shares
@@ -547,7 +625,30 @@ Without the filter, the sections are shown at the end, and the callback says so 
   the configuration; a clock 60 s ahead or behind a thing to do, 59 s either way nothing; and the section's lines in
   order within 100 columns. `test_just_status_shows_the_nas_as_just_status_nas_does` holds `just status` to the union of
   its sections: the NAS's block, its attention items and counts, and the reads that failed are the same with `nas` alone
-  and with every section.
+  and with every section. The Tailscale path line, relayed behind a NAT that gives each destination its own port, direct
+  behind one that keeps one port, no UDP, a peer relay, and NAT not measured, is never a thing to do
+  (`test_the_path_line_is_information`), and a port other than the router rule's is one, in the Tailscale section alone
+  and in every section (`test_a_port_the_router_rule_does_not_name_is_to_do_in_every_view`). The router's: what its
+  status read returns, worked out by `status_router`; a healthy router needing nothing; one not read a source not read;
+  a series outside `status_router_series`; a privilege the key lacks (its parts not read, the grant's command, none on
+  an untested series, where the grant is refused); each of the update check's outcomes (never since it booted, packages,
+  sets, a mirror that failed); a file system at 79, 80, 89 and 90%; the clock 59 s either way nothing and 60 s a thing
+  to do; Unbound or Dnsmasq stopped; ISC still serving, which judges no lease, and an idle ISC plugin beside a running
+  Dnsmasq, which judges them; a reserved machine leased elsewhere and its address taken (2026-12-29's case), within the
+  report's width with the longest names and addresses; one without a lease, a stopped VM or no VM of this setup's shown,
+  a running one a thing to do; no backup, one older than the running revision, or one the router's history no longer
+  holds (the restore or the acceptance); a source the inventory has no host for, each of the four, said so; a read that
+  failed among the reads that failed; the setup line naming it; and
+  `test_just_status_shows_the_router_as_just_status_router_does`, the union rule for its section.
+- `tests/unit/test_opnsense_status.py`: roles/opnsense's `opnsense_status`, against a scripted API built from
+  `fake_opnsense.py`'s answers: the uptime in another language than English, the load, the last check's time read in
+  the router's offset (5 h 45 m too), the updates counted by distinct name or by set, a failed check, the memory and
+  file systems with no device name, each reserved machine's leases by its MAC with no MAC returned (another address,
+  its address taken, IPv6 ignored), the backups' order agreeing with roles/opnsense's own, a newest backup the history
+  no longer holds being what the backup stage calls diverged, the reads' order with GETs
+  alone, a refused privilege leaving its parts out, the first read's failure (401, nothing answering, another
+  certificate) failing the module and a later one only its part, the `Date` header kept, and the privilege names
+  agreeing with roles/opnsense's map and the fake's ACL.
 - `tests/unit/test_truenas_modules.py`: `truenas_info`'s `status` read, against a scripted API that records each call's
   parameters and answers alike whatever they filter on: `sharing.smb.query` once, one `pool.snapshot.query` with exactly
   the fast path's filter and select, for the enabled Time Machine shares on a dataset, and none without one
@@ -574,8 +675,8 @@ Without the filter, the sections are shown at the end, and the callback says so 
   (`test_a_read_that_times_out_leaves_its_part_out`) or answers null
   (`test_a_null_answer_is_said_among_the_reads_that_failed`).
 - `tests/unit/test_status_callback.py`: the callback's `Progress`, which is pure: the sections in order whatever host
-  answers first, the lines below them, and that what it prints in the end is the report play's own text, masked too
-  (`test_masked_on_a_terminal_too`).
+  answers first (the router's section waiting for the router and the Proxmox host), the lines below them, and that
+  what it prints in the end is the report play's own text, masked too (`test_masked_on_a_terminal_too`).
 - `tests/unit/test_status_read.py`: the read list, every form allowed and others refused, and the parallel runs, as
   many as the machine has CPUs, 8 at most, unless told, and a command's own time; the API read list likewise, against
   an HTTPS server in the test's process: the data as `pvesh` prints it, an agent's reply unwrapped, a failure's
@@ -593,7 +694,12 @@ Without the filter, the sections are shown at the end, and the callback says so 
   shares the NAS is handed for `local.yml`'s Macs, retired as it says, and `status_nas_pcs` and
   `truenas_status_veeam_shares` those it is handed for its PCs, that
   `status_nas_services` is `truenas_services` with SMB's state as the SMB stage keeps it, without a Mac and with one,
-  and that `status_nas_known_clients` names the Proxmox host and each node by `local.yml`'s addresses.
+  and that `status_nas_known_clients` names the Proxmox host and each node by `local.yml`'s addresses;
+  `test_status_reads_the_router_as_its_play_reaches_it`, that the router is read only with one and only when a section
+  shown needs it, through roles/opnsense's own connection settings, judging the DHCP only when the setup gives it to
+  the router, with `router_settings_error` asserted first; and
+  `test_status_commands_name_every_command_the_report_raises`, that `status_commands` gives exactly the keys the filter
+  asks for.
 - `tests/integration/test_status.py` runs the real `status.yml`, callback and `just status` in a scratch tree against
   the fake Proxmox host, its API (`fake_pve_api.py`, an HTTPS server per test that answers from the fake host's own
   routes and state, wraps the agent's replies in `result`, refuses a request without the token and logs whether each
@@ -622,8 +728,10 @@ Without the filter, the sections are shown at the end, and the callback says so 
   there (`test_no_disks_serial_or_model_reaches_the_report`), a failed and a not yet made backup with the reason from
   the run's log (`fake_pve.backup_run` seeds runs as vzdump leaves them), the host's Tailscale through
   `fake_tailscale.py` (after `fake_pve_bin` on PATH: a served and an unapproved route, `tailscaled` down, and no other
-  device's or the tailnet's name in the report), each of the four setups' sections and attention list against what it
-  should have, every Proxmox read but the two listings made through the API with the token and the token in nothing
+  device's or the tailnet's name in the report; the path line and the port tailscaled listens on, and neither the host's
+  public address nor a peer's in the report), each of the four setups' sections and
+  attention list against what it should have, every Proxmox read but the two listings made through the API with the
+  token and the token in nothing
   written or printed, a token missing or refused (the host not read, the runbook as the thing to do), a server with
   another certificate sent nothing, the upgrade simulation kept and answered from on the next run while its package list
   is unchanged (the fake's `apt_get_runs` count), simulated again when the list changes and kept anew, a run that reads
@@ -631,7 +739,15 @@ Without the filter, the sections are shown at the end, and the callback says so 
   pseudo-terminal, replays what it wrote through `tests/vt.py`'s terminal and compares the result with the piped report,
   with no frame wrapped and no sequence a terminal would not know; and `just status --mask`, piped and on a terminal,
   with no address of the plain run's left and the same lines, while `--json` keeps them
-  (`test_mask_shows_no_address_and_the_report_keeps_them`).
+  (`test_mask_shows_no_address_and_the_report_keeps_them`). Against `fake_opnsense.py` (a fixture of its own, as
+  `test_opnsense.py` runs it, its calls logged): the router read with a GET of each of its reads and nothing else, no
+  secret and no MAC in the output or the report, its section's lines, the Proxmox host reserved at its static address
+  needing nothing; a node leased another address than its reserved one (exit 1, `just deploy router`) on a router of a
+  series roles/opnsense was not tested on, which proves `opnsense_tested_series` reaches the filter through
+  `status.yml`'s import; and an inventory made before the router group, with a router, the router not read for want of a
+  host, and nothing sent to it. A router that does not answer, a key without "Lobby: Dashboard" and an idle os-isc-dhcp
+  beside Dnsmasq are the filter's and the entry point's unit tests, and the grant of "Lobby: Dashboard" through
+  `router.yml` is `test_opnsense.py`'s privileges test.
 - The fake NAS's alerts, scans and topology follow TrueNAS 25.10's API reference, not a capture (the home NAS's key was
   not at hand). It reports the used and available space of any dataset its state's `space` names, and what a dataset's
   snapshots hold from `snapshot_space`. It answers `pool.snapshot.query` from the snapshot names in its state, with the

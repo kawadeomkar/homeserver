@@ -54,7 +54,7 @@ screen = _sibling("screen")
 live_region = _sibling("live_region")
 
 # What the report calls each inventory group's host.
-LABELS = {"proxmox": "proxmox", "nas": "nas", "kubernetes": "cluster"}
+LABELS = {"proxmox": "proxmox", "nas": "nas", "kubernetes": "cluster", "router": "router"}
 # The task whose message is the report, the one that says what the report is of, and the play that reads the hosts.
 REPORT_TASK = "Show the report"
 SETTINGS_TASK = "Say what the report is of"
@@ -62,7 +62,7 @@ READING_PLAY = "Read the machines"
 # The filter that writes the report, beside the playbook.
 FILTERS = Path("roles") / "status" / "filter_plugins" / "status.py"
 # How the live lines name the hosts a section waits for.
-HOSTS = {"proxmox": "the Proxmox host", "cluster": "the cluster", "nas": "the NAS"}
+HOSTS = {"proxmox": "the Proxmox host", "cluster": "the cluster", "nas": "the NAS", "router": "the router"}
 
 
 class Progress:
@@ -123,6 +123,7 @@ class Progress:
             admin=settings.get("admin") or [],
             commands=settings.get("commands") or {},
             now=settings.get("now") or 0,
+            hosts=settings.get("hosts"),
         )
 
     def blocks(self):
@@ -136,8 +137,8 @@ class Progress:
 
     def advance(self):
         """What is to be printed now, as blocks (lists of lines), and once every host is read, the end: (what comes
-        before the line on what was read, the exit line's block); None for the end before then, or after a host
-        failed."""
+        before the line on what was read, the exit line alone, as a list); None for the end before then, or after a
+        host failed."""
         out = []
         if self.finished or self.failed:
             return out, None
@@ -154,7 +155,10 @@ class Progress:
         rest = [(name, lines) for name, lines in self.blocks()[1] if name not in self.printed and name != "head"]
         out += [lines for name, lines in rest if name in self.f.TYPES]
         before = [line for name, lines in rest if name in ("errors", "attention") for line in lines]
-        return out, (before, dict(rest)["exit"])
+        # The exit line is the report's last; the line naming the sections, above it, comes before the line on what
+        # was read, as where the report play's text is printed whole.
+        exit_block = dict(rest)["exit"]
+        return out, (before + exit_block[:-1], exit_block[-1:])
 
     def lines(self):
         """The sections still to come, each as (state, name, text): waiting (with the hosts it waits for), read (with

@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 import ansible.module_utils
+import jinja2
 import pytest
 import yaml
 from ansible.plugins.loader import fragment_loader, init_plugin_loader
@@ -205,13 +206,13 @@ POLICY_SKIPPED = "no tailnet policy to render"
 
 def argspec_pass(tree, playbook="site.yml", *extra):
     """Run `playbook` with only the tasks tagged `always`: the argument-spec validation Ansible adds to each
-    role, and the roles' and playbooks' own input checks. truenas_info and opnsense_info, also always, would connect to
-    the NAS and the router."""
+    role, and the roles' and playbooks' own input checks. truenas_info, opnsense_info and opnsense_privileges, also
+    always, would connect to the NAS and the router."""
     return ansible_cli(
         tree,
         "ansible-playbook",
         *["-i", "inventory.example", playbook, "--tags", "__argspec_only__"],
-        *["--skip-tags", "truenas_info,opnsense_info", "-e", "ansible_connection=local"],
+        *["--skip-tags", "truenas_info,opnsense_info,opnsense_privileges", "-e", "ansible_connection=local"],
         *["-e", "vault_truenas_api_key=stub"],
         *["-e", "vault_opnsense_api_key=stub", "-e", "vault_opnsense_api_secret=stub"],
         *["-e", "vault_opnsense_backup_password=stub"],
@@ -2066,6 +2067,14 @@ ROUTER_LOCAL_YML = (
 )
 
 
+# local.yml's DHCP lines: the pool and the Proxmox host's MAC, with the cluster's nodes and their MACs.
+DHCP_LOCAL_YML = f'router_dhcp_range: 192.0.2.100-192.0.2.199\nproxmox_mac: "{mac(9)}"\n'
+CLUSTER_PART_MACS = (
+    PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML)
+    + f'kubernetes_node_macs: {{homeserver-cp-1: "{mac(1)}", homeserver-worker-1: "{mac(2)}"}}\n'
+)
+
+
 def test_router_play_passes_its_checks(tmp_path):
     """With the router section, router.yml's role validates its arguments and passes its own input checks; the
     connection itself (opnsense_info) is left out here."""
@@ -2073,6 +2082,54 @@ def test_router_play_passes_its_checks(tmp_path):
     assert rc == 0, out[-3000:]
     assert out.count("Validating arguments against arg spec 'main'") == 1, out[-3000:]
     assert "validate | Check the role's inputs" in out, out[-3000:]
+
+
+@pytest.mark.parametrize(
+    ("local_yml", "records"),
+    [
+        pytest.param(
+            None,
+            [
+                {
+                    "hostname": "*",
+                    "domain": "homeserver.internal",
+                    "address": "192.0.2.40",
+                    "description": "the apps' domain, to Traefik",
+                }
+            ],
+            id="cluster",
+        ),
+        pytest.param(example_without_kubernetes(), [], id="no-cluster"),
+    ],
+)
+def test_the_routers_dns_records_follow_the_cluster(tmp_path, local_yml, records):
+    """With a cluster, the router answers every name under the apps' domain with Traefik's address
+    (group_vars/router/dns.yml); without one, it keeps no record of its own, which deletes one a cluster left."""
+    assert resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dns_records") == records
+
+
+def test_the_routers_dhcp_follows_the_machines(tmp_path):
+    """With router_dhcp_range, the router's Dnsmasq gets the pool and a host entry for each machine this repo knows:
+    the nodes and the Proxmox host at their addresses, Home Assistant by name (group_vars/router/dhcp.yml)."""
+    local_yml = PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS
+    local_yml += f'haos_mac: "{mac(3)}"\n'
+    dhcp = resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dhcp")
+    assert {k: v for k, v in dhcp.items() if k != "hosts"} == {
+        "interface": "lan",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.199",
+        "domain": "lan.internal",
+        "lease_time": 86400,
+        "host_lease_time": 604800,
+    }
+    assert [(h["name"], h["mac"], h["address"]) for h in dhcp["hosts"]] == [
+        ("homeserver-cp-1", mac(1), "192.0.2.30"),
+        ("homeserver-worker-1", mac(2), "192.0.2.31"),
+        ("homeassistant", mac(3), ""),
+        ("pve", mac(9), "192.0.2.20"),
+    ]
+    tree = example_tree(tmp_path / "none", PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML)
+    assert resolve_on(tree, "opnsense", "opnsense_dhcp is none") is True
 
 
 def test_router_play_ends_without_an_address(tmp_path):
@@ -2114,11 +2171,105 @@ def test_router_play_ends_without_an_address(tmp_path):
             "asks for opnsense_backup_accept and opnsense_bootstrap_cert_sha256, but",
             id="backup-options-without-address",
         ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML).replace(
+                "kubernetes_node_addresses", "kubernetes_node_adresses"
+            ),
+            (),
+            "but no kubernetes_node_addresses, which usually means it is misspelt",
+            id="misspelt-cluster",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "truenas_mail_server: smtp.example.org\n",
+            (),
+            "sets truenas_mail_server but neither truenas_static_address nor truenas_bootstrap_address",
+            id="nas-settings-without-a-nas",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "haos_vmid: 310\n",
+            (),
+            "sets haos_vmid but no haos_mac, which usually means it is misspelt",
+            id="misspelt-home-assistant",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.100"),
+            (),
+            "router_dhcp_range in group_vars/all/local.yml must be the pool as two IPv4 addresses",
+            id="dhcp-range-not-a-range",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "198.51.100.100-198.51.100.199"),
+            (),
+            "The router would reserve 192.0.2.20 for pve, outside router_dhcp_range's /24",
+            id="dhcp-reserved-outside",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + f'truenas_mac: "{mac(8)}"\ntruenas_static_address: 192.0.2.20/24\n',
+            (),
+            "The router would reserve 192.0.2.20 for both",
+            id="dhcp-address-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS.replace(mac(1), mac(9)),
+            (),
+            f"homeserver-cp-1 and pve have the same MAC, {mac(9)}",
+            id="dhcp-mac-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace(mac(9), "nope"),
+            (),
+            "proxmox_mac must be a MAC written as six pairs of hex digits joined by colons, not nope",
+            id="dhcp-mac-format",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=homeserver.internal"),
+            "router_dhcp_domain is homeserver.internal, the apps' domain too",
+            id="dhcp-domain-is-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=lan.homeserver.internal"),
+            "router_dhcp_domain is lan.homeserver.internal, under the apps' domain homeserver.internal",
+            id="dhcp-domain-under-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.35-192.0.2.199")
+            + CLUSTER_PART_MACS,
+            (),
+            "router_dhcp_range 192.0.2.35-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40-192.0.2.49",
+            id="dhcp-pool-over-metallb",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.45-192.0.2.199")
+            + CLUSTER_PART_MACS.replace("192.0.2.40-192.0.2.49", "192.0.2.40/29"),
+            (),
+            "router_dhcp_range 192.0.2.45-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40/29",
+            id="dhcp-pool-over-metallb-cidr",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + f'proxmox_mac: "{mac(9)}"\n',
+            (),
+            "sets proxmox_mac but no router_dhcp_range, which usually means it is misspelt",
+            id="dhcp-mac-without-range",
+        ),
+        # Given with -e, a string, which the Proxmox host's play refuses: this one would read it as Tailscale off and
+        # turn the router's rule for direct tailnet connections off.
+        pytest.param(
+            ROUTER_LOCAL_YML + "tailscale_enabled: true\n",
+            ("-e", "tailscale_enabled=false"),
+            'tailscale_enabled must be true or false, not "false": given with -e it is a string',
+            id="tailscale-string",
+        ),
     ],
 )
 def test_router_settings_that_make_no_sense_are_refused(tmp_path, local_yml, extra, message):
     """Refused before the role runs, by the play on localhost, so an inventory without the router group cannot hide
-    them."""
+    them. The cluster's, the NAS's and Home Assistant's settings are refused too: the DNS record and the DHCP hosts
+    follow them, and a misspelt kubernetes_node_addresses would read as no cluster and delete the record."""
     rc, out = argspec_pass(example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + local_yml), "router.yml", *extra)
     assert rc != 0, out[-3000:]
     assert message in out and "TASK [opnsense :" not in out, out[-3000:]
@@ -2517,10 +2668,13 @@ def test_tailscale_guard_follows_the_setup(tmp_path, local_yml, guarded):
 )
 def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled, routes):
     """tailscale_enabled in local.yml turns Tailscale on, the host then joining the tailnet alone, and routes without
-    it turn it on too, the host then also the subnet router; with neither, it stays off."""
+    it turn it on too, the host then also the subnet router; with neither, it stays off. The router's rule for direct
+    tailnet connections names the host's address as the Tailscale node while it is on, and none while it is off, so
+    the NAT stage turns the rule off."""
     tree = example_tree(tmp_path, local_yml)
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_enabled") is enabled
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_advertise_routes") == routes
+    assert resolve_on(tree, "opnsense", "opnsense_tailscale_address") == ("192.0.2.20" if enabled else "")
 
 
 @pytest.mark.parametrize(
@@ -2900,15 +3054,17 @@ STATUS_SETUPS = [
     pytest.param(example_without_kubernetes(), HAOS_ONLY_ARGS, id="nas"),
     pytest.param(PROXMOX_ONLY_CLUSTER_LOCAL_YML, CLUSTER_ARGS, id="proxmox-only-cluster"),
     pytest.param(PROXMOX_ONLY_LOCAL_YML, (), id="proxmox-only"),
+    pytest.param(PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, (), id="proxmox-only-router"),
 ]
 
 
 @pytest.mark.parametrize(("local_yml", "extra"), STATUS_SETUPS)
 def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
     """just status passes roles/status's checks with the tracked configuration and the sections it names, in each setup:
-    the main entry point's on the Proxmox host, the cluster's host and the NAS's (which read nothing without a cluster
-    or a NAS), roles/truenas's status entry point's on the NAS's when there is one, the report's on the controller."""
-    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas "}))
+    the main entry point's on the Proxmox host, the cluster's host, the NAS's and the router's (which read nothing
+    without a cluster, a NAS or a router), roles/truenas's status entry point's on the NAS's and roles/opnsense's on
+    the router's when there is one, the report's on the controller."""
+    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas,router "}))
     rc, out = argspec_pass(example_tree(tmp_path, local_yml), "status.yml", *extra, *types)
     assert rc == 0, out[-3000:]
 
@@ -2919,18 +3075,32 @@ def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
             for host in re.findall(r"^ok: \[([^\]]+)\]", section.split("TASK [", 1)[0], re.M)
         }
 
-    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas"}, out[-3000:]
+    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas", "opnsense"}, out[-3000:]
     nas = local_yml is None or "truenas_static_address" in (local_yml or "")
-    assert validated("status") == ({"truenas"} if nas else set()), out[-3000:]
+    router = "opnsense_address" in (local_yml or "")
+    expected = ({"truenas"} if nas else set()) | ({"opnsense"} if router else set())
+    assert validated("status") == expected, out[-3000:]
     assert out.count("Validating arguments against arg spec 'report'") == 1, out[-3000:]
+
+
+def test_status_commands_name_every_command_the_report_raises():
+    """Each thing to do the report raises takes its command from status_commands (group_vars/all/status.yml) by key: a
+    key the filter asks for that the group_vars lack leaves its item without a command, and one the group_vars give
+    that no item asks for is a command no one sees."""
+    source = (ROOT / "roles" / "status" / "filter_plugins" / "status.py").read_text()
+    raised = set(re.findall(r'commands\.get\("([a-z_]+)"', source))
+    # And by BACKUP_WORDS, whose "command" and "quota" each kind of backup to the NAS hands commands.get.
+    raised |= set(re.findall(r'"(?:command|quota)": "([a-z_]+)"', source))
+    given = set(yaml.safe_load((ROOT / "group_vars" / "all" / "status.yml").read_text())["status_commands"])
+    assert raised and raised == given, (sorted(raised - given), sorted(given - raised))
 
 
 def test_status_refuses_a_section_it_does_not_have(tmp_path):
     types = json.dumps({"types": "vms,disks"})
     rc, out = argspec_pass(example_tree(tmp_path), "status.yml", *CLUSTER_ARGS, "-e", types)
     assert rc != 0, out[-3000:]
-    message = "The report has no section disks: its sections are admin, vms, nas, storage, cluster, apps, tailscale, "
-    message += "backups."
+    message = "The report has no section disks: its sections are admin, vms, nas, router, storage, cluster, apps, "
+    message += "tailscale, backups."
     assert message in out, out[-3000:]
 
 
@@ -2946,6 +3116,11 @@ def test_status_refuses_a_kept_upgrade_answer_at_a_relative_path(tmp_path):
     kept = json.dumps({"status_upgrades_kept_file": ".cache/status/upgrades.json"})
     rc, out = argspec_pass(example_tree(tmp_path), "status.yml", *CLUSTER_ARGS, "-e", kept)
     assert rc != 0 and "status_upgrades_kept_file must be an absolute path, or empty." in out, out[-3000:]
+
+
+def reading_play_hosts(play, groups):
+    """status.yml's reading play's host pattern, rendered for an inventory with `groups`, as its parts."""
+    return jinja2.Template(play["hosts"]).render(groups={group: [] for group in groups}).split(":")
 
 
 @pytest.mark.parametrize(("local_yml", "source"), [(None, "nas"), (PROXMOX_ONLY_LOCAL_YML, "")])
@@ -2967,10 +3142,11 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
     # The NAS's static address, the first it is tried at, which status compares with the one that answered.
     assert found["static"] == ("192.0.2.10" if source else "")
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
-    assert "nas" in play["hosts"].split(":")
+    assert "nas" in reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"])
     imports = [t for t in play["pre_tasks"] if "ansible.builtin.import_role" in t]
     assert [t["ansible.builtin.import_role"] for t in imports] == [
         {"name": "truenas", "tasks_from": "status"},
+        {"name": "opnsense", "tasks_from": "status"},
         {"name": "proxmox_tailscale", "tasks_from": "status"},
         {"name": "tailscale_policy", "tasks_from": "status"},
     ]
@@ -3008,17 +3184,69 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
 
 
 @pytest.mark.parametrize(
-    ("more", "enabled"),
-    [("", False), ("tailscale_enabled: true\n", True), ("tailscale_advertise_routes: [192.0.2.0/24]\n", True)],
-    ids=["off", "host-only", "routes"],
+    ("local_yml", "source", "dhcp"),
+    [
+        (PROXMOX_ONLY_LOCAL_YML, "", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML, "router", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, "router", True),
+    ],
+    ids=["no-router", "router", "router-dhcp"],
 )
-def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled):
+def test_status_reads_the_router_as_its_play_reaches_it(tmp_path, local_yml, source, dhcp):
+    """just status reads the router through roles/opnsense's status entry point, with the router play's own connection
+    settings (the address, the pinned certificate), only with a router and only when a section shown needs it; it
+    judges the DHCP's service and leases only when the setup gives the LAN's DHCP to the router, and its release
+    against the series roles/opnsense was tested on, the role's own default, which the play's import brings in."""
+    tree = example_tree(tmp_path, local_yml)
+    names = "{'source': status_source, 'dhcp': status_router_dhcp, 'host': opnsense_api_host}"
+    found = resolve_on(tree, "opnsense", names)
+    assert found == {"source": source, "dhcp": dhcp, "host": "192.0.2.1" if source else ""}
+    play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"]) == [
+        "proxmox",
+        "kubernetes",
+        "nas",
+        "router",
+    ]
+    # An inventory made before the router group has none, and the pattern leaves it out rather than have Ansible warn.
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas"]) == ["proxmox", "kubernetes", "nas"]
+    (read,) = [t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "opnsense"]
+    assert read["ansible.builtin.import_role"] == {"name": "opnsense", "tasks_from": "status"}
+    assert read["when"] == ["'router' in group_names and router_present", "'router' in status_types | status_sources"]
+    # The router play's guards, as status.yml asserts the NAS's and the cluster's.
+    assert any("router_settings_error" in str(t.get("ansible.builtin.assert", {})) for t in play["pre_tasks"])
+    router_vars = yaml.safe_load((ROOT / "group_vars" / "router" / "status.yml").read_text())
+    assert "opnsense_status" in router_vars["status_router_state"]
+    assert "opnsense_tested_series" in router_vars["status_router_series"]
+    # The reserved machines go to the read with their MACs, which it alone sees, and the report never.
+    (task,) = yaml.safe_load((ROOT / "roles" / "opnsense" / "tasks" / "status.yml").read_text())
+    assert task["failed_when"] is False and task["register"] == "opnsense_status"
+    assert "opnsense_dhcp" in task["opnsense_status"]["reserved"]
+
+
+@pytest.mark.parametrize(
+    ("more", "enabled", "port"),
+    [
+        ("", False, 0),
+        ("tailscale_enabled: true\n", True, 0),
+        ("tailscale_advertise_routes: [192.0.2.0/24]\n", True, 0),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\n", True, 41641),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\ntailscale_port: 41642\n", True, 41642),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\nopnsense_tailscale_direct: false\n", True, 0),
+        (ROUTER_LOCAL_YML, False, 0),
+    ],
+    ids=["off", "host-only", "routes", "router", "router-own-port", "router-direct-off", "router-tailscale-off"],
+)
+def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled, port):
     """just status reads the Proxmox host's Tailscale through roles/proxmox_tailscale's status entry point, with the
     variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on; then
-    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report."""
+    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report. The port
+    tailscaled must listen on is tailscale_port only while the router keeps its rule for direct tailnet connections (a
+    managed router, Tailscale on and opnsense_tailscale_direct): otherwise no rule names one, 0, and neither the host's
+    play nor just status compares it."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + more)
-    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags}"
-    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"]}
+    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags, 'port': proxmox_tailscale_port}"
+    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"], "port": port}
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
     reads = next(
         t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "proxmox_tailscale"

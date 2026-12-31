@@ -1,0 +1,17 @@
+---
+# The LAN's own settings, read by the router play (group_vars/router/dhcp.yml and nat.yml), the Proxmox host's play
+# and just status (group_vars/proxmox/tailscale.yml, group_vars/all/status.yml) and by the guard every playbook runs on
+# the controller (group_vars/all/router.yml). This file sorts before local.yml, so a value local.yml sets wins.
+
+# The domain the router's DHCP gives the LAN's machines' names: homeserver-cp-1.lan.internal. It must differ from the
+# apps' domain (kubernetes_domain), whose wildcard record would otherwise answer for every machine.
+router_dhcp_domain: lan.internal
+
+# Direct tailnet connections through the router (group_vars/router/nat.yml): the router keeps one source NAT rule for
+# the Proxmox host's Tailscale, with Endpoint Independent on, so that a peer can reach the host without Tailscale's
+# relay. It needs OPNsense 26.7.2 or later. false in local.yml turns the role's rule off; it is never deleted.
+opnsense_tailscale_direct: true
+# The UDP port the Proxmox host's tailscaled listens on, the package's default in /etc/default/tailscaled, which
+# roles/proxmox_tailscale does not pin: the router's rule names it. A host whose tailscaled listens on another:
+# tailscale_port in local.yml, read after this file so its value wins, and never asked by just init.
+tailscale_port: 41641

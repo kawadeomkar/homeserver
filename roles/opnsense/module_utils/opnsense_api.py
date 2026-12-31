@@ -2,8 +2,11 @@
 
 The modules run on the controller. The API (``https://<router>/api/<module>/<controller>/<action>``) takes an API key
 and secret as HTTP basic authentication. A configuration file can be restored only through the web UI's legacy page,
-which takes a username and password and a CSRF token instead. The router's certificate is self-signed, so its SHA-256
-is pinned: nothing is sent, neither the key pair nor a password, until the server has presented that certificate.
+which takes a username and password and a CSRF token instead. The same web UI session may call the API too, which
+is how the role does what no API user's privilege allows (stopping ISC's DHCP, granting privileges): every write then
+carries the session's CSRF token in an X-CSRFToken header (Base/ApiControllerBase.php, beforeExecuteRoute). The
+router's certificate is self-signed, so its SHA-256 is pinned: nothing is sent, neither the key pair nor a password,
+until the server has presented that certificate.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import json
 import re
 import secrets
 import ssl
+import time
 from urllib.parse import urlencode
 
 
@@ -67,13 +71,15 @@ def format_fingerprint(hexdigest):
     return ":".join(hexdigest[i : i + 2] for i in range(0, len(hexdigest), 2)).upper()
 
 
-# A release as opnsense-version prints it: 26.7, 26.7.8, or 26.7.8_2 with a hotfix. A development release
-# (26.7.a_123) has a letter for its third part, and matches nothing.
-_RELEASE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:_(\d+))?$")
+# A release as opnsense-version prints it: 26.7, 26.7.8, or with a hotfix 26.7.8_2 or, as firmware/info named the
+# newest 26.7 in the lab (2026-12-29), 26.7.11p3. A development release (26.7.a_123) has a letter for its third part,
+# and matches nothing.
+_RELEASE = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:[_p](\d+))?$")
 
 
 def release_of(version):
-    """The release without its hotfix suffix (26.7.8 for 26.7.8_2), or "" for a version that is not a release."""
+    """The release without its hotfix suffix (26.7.8 for 26.7.8_2, 26.7.11 for 26.7.11p3), or "" for a version that is
+    not a release."""
     match = _RELEASE.match(str(version or "").strip())
     if not match:
         return ""
@@ -156,6 +162,15 @@ class OPNsenseConnection:
             conn.close()
 
 
+def _error_message(raw):
+    """The errorMessage of an API error's JSON answer, or ''."""
+    try:
+        answer = json.loads(raw.decode(errors="replace"))
+    except ValueError:
+        return ""
+    return str(answer.get("errorMessage") or "") if isinstance(answer, dict) else ""
+
+
 class OPNsenseClient(OPNsenseConnection):
     """The API, with a key pair."""
 
@@ -181,7 +196,15 @@ class OPNsenseClient(OPNsenseConnection):
         if status == 404:
             raise OPNsenseError(f"{method} {path}: the router has no such endpoint (404); is its plugin installed?")
         if status >= 400:
-            raise OPNsenseError(f"{method} {path}: the router answered {status}: {raw[:300]!r}")
+            said = _error_message(raw)
+            if "user-config-readonly" in said:
+                # Config::save() refuses for a user with "Deny config write" (26.7 enforces it on the API too).
+                raise OPNsenseAuthError(
+                    f'{method} {path}: the router refused to save: its API user has "Deny config write" '
+                    "(user-config-readonly). Take that privilege off the user in System > Access > Users "
+                    "(scripts/runbooks/opnsense.md, section 1)"
+                )
+            raise OPNsenseError(f"{method} {path}: the router answered {status}: {said or repr(raw[:300])}")
         return raw
 
     def call(self, method, path, body=None):
@@ -236,10 +259,12 @@ class OPNsenseWeb(OPNsenseConnection):
     def __init__(self, host, port=443, validate_certs=False, cert_sha256="", timeout=60):
         super().__init__(host, port, validate_certs, cert_sha256, timeout, what="the password")
         self.cookies = {}
+        self.login_path = ""
+        self.token = ""
 
-    def request(self, method, path, body=None, content_type=None):
+    def request(self, method, path, body=None, content_type=None, accept="text/html", extra=None):
         """(status, headers, text) of one request in the session, keeping the cookies it sets."""
-        headers = {"Accept": "text/html"}
+        headers = {"Accept": accept} | (extra or {})
         if self.cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         if content_type:
@@ -266,6 +291,8 @@ class OPNsenseWeb(OPNsenseConnection):
                 f"the router at {self.host} refused the web UI login of {username} (wrong password, two-factor "
                 "authentication, or a locked account)"
             )
+        self.login_path = path
+        self.token = ""
 
     def page(self, path):
         """A page of the logged-in session, and its CSRF token."""
@@ -304,6 +331,43 @@ class OPNsenseWeb(OPNsenseConnection):
             raise OPNsenseError(f"POST {path}: the router answered {status}")
         return page
 
+    def api(self, method, path, body=None):
+        """One API call (``/api/...``) in the logged-in session, and its JSON answer. A write carries the session's
+        CSRF token, the one the legacy page the session logged in through shows: both are the session's
+        ``$PHALCON/CSRF$`` (www/csrf.inc; Phalcon's Security::checkToken)."""
+        if not self.login_path:
+            raise OPNsenseError(f"{method} {path}: the web UI session is not logged in")
+        extra, data = {}, None
+        if method != "GET":
+            if not self.token:
+                self.token = self.page(self.login_path)[1][1]
+            extra["X-CSRFToken"] = self.token
+            data = json.dumps({} if body is None else body).encode()
+        content_type = "application/json" if data is not None else None
+        status, _, text = self.request(method, path, data, content_type, "application/json", extra)
+        if status == 401:
+            raise OPNsenseAuthError(f"{method} {path}: the router answered 401: the web UI session ended")
+        if status == 403:
+            raise OPNsenseAuthError(
+                f"{method} {path}: the router answered 403: the session's user lacks the privilege for this page, or "
+                "the router refused the session's CSRF token"
+            )
+        if status == 404:
+            raise OPNsenseError(f"{method} {path}: the router has no such endpoint (404); is its plugin installed?")
+        if status >= 400:
+            said = _error_message(text.encode())
+            raise OPNsenseError(f"{method} {path}: the router answered {status}: {said or repr(text[:300])}")
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise OPNsenseError(f"{method} {path}: the router's answer is not JSON: {text[:300]!r}") from exc
+
+    def get(self, path):
+        return self.api("GET", path)
+
+    def post(self, path, body=None):
+        return self.api("POST", path, body)
+
 
 def open_client(module):
     """An API client from the module's connection options. Raises OPNsenseError."""
@@ -317,6 +381,98 @@ def open_client(module):
         cert_sha256=params["api_cert_sha256"],
         timeout=params["api_timeout"],
     )
+
+
+def open_web(module, path="/diag_backup.php"):
+    """A web UI session logged in as the module's gui_user with its gui_password, which may call the API too. Raises
+    OPNsenseError; the password goes only to the server the certificate pin names."""
+    params = module.params
+    if not params.get("gui_password"):
+        raise OPNsenseAuthError("no web UI password given (gui_password)")
+    web = OPNsenseWeb(
+        params["api_host"],
+        port=params["api_port"],
+        validate_certs=params["validate_certs"],
+        cert_sha256=params["api_cert_sha256"],
+        timeout=params["api_timeout"],
+    )
+    web.login(params.get("gui_user") or "root", params["gui_password"], path)
+    return web
+
+
+def newest_revision(api):
+    """(id, file) of the router's newest configuration revision, the one it runs, read through the API key
+    ("Diagnostics: Configuration History")."""
+    history = api.get("/api/core/backup/backups/this").get("items") or []
+    newest = max(history, key=lambda h: float(h.get("time") or 0), default=None)
+    if newest is None:
+        raise OPNsenseError("the router lists no configuration revision (api/core/backup/backups/this)")
+    return newest["id"], api.download(f"/api/core/backup/download/this/{newest['id']}")
+
+
+# What the firmware scripts write to the log firmware/upgradestatus reads (scripts/firmware/config.sh): a job's
+# first line names its request, its last says it is done. A job started while another holds the lock writes nothing
+# (launcher.sh runs it under flock -n).
+_FIRMWARE_REQUEST = "***GOT REQUEST TO {}***"
+_FIRMWARE_DONE = "***DONE***"
+_FIRMWARE_STATUS = "/api/core/firmware/upgradestatus"
+
+
+def _firmware_log(answer):
+    return str(answer.get("log") or "") if isinstance(answer, dict) else ""
+
+
+def firmware_state(answer, request):
+    """How the job of ``request`` (REMOVE, SYNC) stands, from firmware/upgradestatus's answer: "done", "running" or
+    "waiting": the log is empty (the router then says "error": FirmwareController::upgradestatusAction) or another
+    job's, so this one has not started. A job is done whether or not its commands worked: the caller reads what the
+    router has installed afterwards."""
+    log = _firmware_log(answer)
+    marker = _FIRMWARE_REQUEST.format(request)
+    if marker not in log:
+        return "waiting"
+    return "done" if _FIRMWARE_DONE in log.split(marker, 1)[1] else "running"
+
+
+def firmware_job(api, path, request, timeout=900, poll=5, settle=30, sleep=time.sleep, clock=time.monotonic):
+    """POST a firmware action (``/api/core/firmware/remove/<plugin>``, ``/api/core/firmware/syncPlugins``) and wait
+    for its job; its log once done. The action starts the job in the background (configd's daemon -f), so the first
+    polls may still read the log the job before it left, which after a failed removal is a REMOVE job's, done too: a
+    done log counts once it differs from the one read before the POST, once a poll saw the log change, or after
+    ``settle`` seconds, when it can only be this job's, ending as the last one did. Raises OPNsenseError when the
+    router refuses the action or the job does not finish in ``timeout`` seconds."""
+    before = _firmware_log(api.get(_FIRMWARE_STATUS))
+    answer = api.post(path)
+    if not isinstance(answer, dict) or answer.get("status") in ("failure", "error"):
+        raise OPNsenseError(f"POST {path}: the router refused the firmware action: {answer}")
+    started = clock()
+    deadline, moved = started + timeout, False
+    while True:
+        status = api.get(_FIRMWARE_STATUS)
+        log = _firmware_log(status)
+        moved = moved or log != before
+        state = firmware_state(status, request)
+        if state == "done" and (moved or clock() - started >= settle):
+            return log
+        if clock() >= deadline:
+            raise OPNsenseError(
+                f"the router's firmware job ({request.lower()}) "
+                + ("never started: another firmware job held the lock" if state == "waiting" else "did not finish")
+                + f" in {timeout} seconds (System > Firmware shows its log)"
+            )
+        sleep(poll)
+
+
+def service_status(api, path, want, timeout=30, poll=2, sleep=time.sleep, clock=time.monotonic):
+    """A service's status (GET api/<module>/service/status: running, stopped, disabled or unknown) once it is want,
+    or as it is when timeout seconds have passed. A reconfigure answers before the service it starts is up, and answers
+    ok when it never comes up: Unbound's start runs in the background, and pluginctl exits 0 either way."""
+    deadline = clock() + timeout
+    while True:
+        status = str(api.get(path).get("status") or "unknown")
+        if status == want or clock() >= deadline:
+            return status
+        sleep(poll)
 
 
 def pick(source, keys):

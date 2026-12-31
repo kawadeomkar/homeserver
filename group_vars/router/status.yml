@@ -1,0 +1,11 @@
+---
+# just status (status.yml, roles/status) on the router: status.yml reads it first through roles/opnsense's status entry
+# point (opnsense_status, GETs alone), and roles/status works out what that says. Without a router it reads nothing.
+status_source: "{{ 'router' if router_present else '' }}"
+status_router_state: "{{ opnsense_status | default({}) }}"
+# The release series roles/opnsense was tested on, its own default, which status.yml's import of the role brings in:
+# on another, just deploy router changes neither the DNS records nor the DHCP.
+status_router_series: "{{ opnsense_tested_series | default([]) }}"
+# Whether the LAN's DHCP is the router's Dnsmasq's to give (group_vars/router/dhcp.yml, with router_dhcp_range), whose
+# service and the leases of the machines it reserves are then judged.
+status_router_dhcp: "{{ opnsense_dhcp is not none }}"

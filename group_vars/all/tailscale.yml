@@ -1,12 +1,14 @@
 ---
-# Remote access through Tailscale, worked out once for the two roles that read it: roles/proxmox_tailscale, which joins
-# the Proxmox host to the tailnet (group_vars/proxmox/tailscale.yml), and roles/tailscale_policy, which renders the
-# tailnet's policy on this machine (tailnet.yml) and so sees no file of the host's groups. local.yml's settings are
-# read here and never set: group_vars/all/ is read alphabetically and the last file wins, so a value set in this file
-# would override local.yml's (tailscale_enabled, tailscale_advertise_routes, tailscale_login).
+# Remote access through Tailscale, worked out once for every play that reads it: roles/proxmox_tailscale, which joins
+# the Proxmox host to the tailnet (group_vars/proxmox/tailscale.yml), roles/tailscale_policy, which renders the
+# tailnet's policy on this machine (tailnet.yml), and the router's rule for direct tailnet connections
+# (group_vars/router/nat.yml); the last two plays see no file of the host's groups. local.yml's settings are read here
+# and never set: group_vars/all/ is read alphabetically and the last file wins, so a value set in this file would
+# override local.yml's (tailscale_enabled, tailscale_advertise_routes, tailscale_login).
 
 # On with tailscale_enabled, or, without it, whenever local.yml lists routes. A string is left as it is, for the checks
-# to refuse: it would count as true, even "false".
+# to refuse, the Proxmox host's play's (roles/proxmox_tailscale), tailnet.yml's (tailscale_settings_error, below) and
+# the router's (router_settings_error): it would count as true, even "false", where it is not read as off.
 tailscale_on: "{{ tailscale_enabled | default(tailscale_advertise_routes | default([], true) | length > 0) }}"
 # The LAN's prefixes, IPv4 in CIDR form. None, the host joins the tailnet alone and forwards nothing from it.
 tailscale_routes: "{{ tailscale_advertise_routes | default([], true) }}"

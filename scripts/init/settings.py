@@ -142,6 +142,27 @@ def _mac(text: str) -> str:
     return text
 
 
+def _hw_mac(text: str) -> str:
+    """A machine's own MAC, as its network card has it: any unicast MAC, in lower case."""
+    text = text.strip().lower().replace("-", ":")
+    if not re.fullmatch(r"[0-9a-f][02468ace](:[0-9a-f]{2}){5}", text):
+        raise ValueError("a MAC is six pairs of hex digits separated by colons, its second digit even (00:...)")
+    return text
+
+
+def _dhcp_range(text: str) -> str:
+    text = text.strip().replace(" ", "")
+    first, sep, last = text.partition("-")
+    if not sep:
+        raise ValueError("give the pool as first-last, such as 192.0.2.50-192.0.2.150")
+    first, last = _ipv4(first), _ipv4(last)
+    if first.split(".")[:3] != last.split(".")[:3]:
+        raise ValueError("the pool's two ends must be in one /24")
+    if ipaddress.IPv4Address(first) >= ipaddress.IPv4Address(last):
+        raise ValueError("the pool's first address must come before its last")
+    return f"{first}-{last}"
+
+
 def _lb_range(text: str) -> str:
     text = text.strip().replace(" ", "")
     if "-" in text:
@@ -391,6 +412,8 @@ PARSERS = {
     "cidr": _cidr,
     "cidr_list": _list_of(_cidr),
     "mac": _mac,
+    "hw_mac": _hw_mac,
+    "dhcp_range": _dhcp_range,
     "lb_range": _lb_range,
     "https_url": _https_url,
     "http_url": _http_url,
@@ -752,6 +775,35 @@ SETTINGS: tuple[Setting, ...] = (
         "ipv4",
         "Where a freshly installed router answers, for a restore onto it",
         help="Its factory LAN address, unless its console gave it another. Unset, the router's own address.",
+    ),
+    S(
+        "router_dhcp_range",
+        "router",
+        "dhcp_range",
+        "The LAN's DHCP pool, for the router's Dnsmasq to serve with a reservation for each machine",
+        popular=True,
+        help="First-last in one /24: while ISC's DHCP serves the LAN, its range. Unset, the router's DHCP is left "
+        "alone. The first run takes it over from ISC's: just deploy router -e opnsense_dhcp_takeover=true "
+        "(scripts/runbooks/opnsense.md, section 8).",
+    ),
+    S(
+        "truenas_mac",
+        "router",
+        "hw_mac",
+        "The NAS's LAN MAC, for the router to reserve its address",
+        nas=True,
+        after="router_dhcp_range",
+        popular=True,
+        help="TrueNAS shows it under Network -> Interfaces. Unset, the NAS gets no reservation on the router.",
+    ),
+    S(
+        "proxmox_mac",
+        "router",
+        "hw_mac",
+        "The Proxmox host's LAN MAC, for the router to reserve its address",
+        after="router_dhcp_range",
+        popular=True,
+        help="ip link on the host shows it, on the bridge's port. Unset, the host gets no reservation on the router.",
     ),
     # -------------------------------------------------------------------------------------------------- Remote ---
     S(

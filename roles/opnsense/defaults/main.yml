@@ -20,6 +20,9 @@ opnsense_api_timeout: 60
 # The oldest release the role runs against. 26.7.2 is the first with FreeBSD-SA-26:52's WireGuard fix, and 26.7 the
 # series whose API the role was written against. An older router fails the run, in a dry run too.
 opnsense_min_version: "26.7.2"
+# The release series the role was tested on. On another, the stages that write (the DNS records, the DHCP, the NAT)
+# refuse, in a dry run too, since an API that changed between series could break the LAN; the backups still run.
+opnsense_tested_series: ["26.7"]
 
 # --------------------------------------------------------------------- backups ---
 # Where the router's configuration is backed up, outside any repository, made with mode 0700. Empty, nothing is backed
@@ -44,6 +47,51 @@ opnsense_bootstrap_port: 443
 # The SHA-256 of the certificate the fresh install presents, for one run (-e), once checked by hand. Empty, the run
 # prints it and stops before sending anything.
 opnsense_bootstrap_cert_sha256: ""
-# How long to wait for the router to come back on its address after a restore, and how often to ask, in seconds.
+# How long to wait for the router to come back on its address after a restore, or after the reboot that starts
+# ISC's DHCP once a restore has installed its plugin, and how often to ask, in seconds.
 opnsense_restore_wait: 900
 opnsense_restore_poll: 15
+# How long to wait for a service the role restarts, Unbound's, to run again before putting its change back, in
+# seconds: the restart answers before the service is up.
+opnsense_service_wait: 30
+# ------------------------------------------------------------------------- DNS ---
+# The router's DNS records this role keeps among Unbound's host overrides, each {hostname, domain, address,
+# description}; a hostname of "*" is every name under the domain. Null leaves Unbound alone; an empty list deletes
+# the role's own records. Changing them restarts Unbound: a few seconds without DNS on the LAN.
+opnsense_dns_records: null
+# What marks the router's objects as this role's own, at the start of their description: the role never changes or
+# deletes any other.
+opnsense_owner: homeserver
+
+# ------------------------------------------------------------------------ DHCP ---
+# The LAN's DHCP this role keeps on the router's Dnsmasq: {interface, range_start, range_end, domain, lease_time,
+# host_lease_time, hosts: [{name, mac, address, description}]}, a host without an address getting only its name. Null
+# leaves the router's DHCP alone, and refuses a router whose Dnsmasq holds the role's objects. Unbound forwards the
+# domain and the range's reverse zone to Dnsmasq. While os-isc-dhcp is installed, a run is refused, but for:
+opnsense_dhcp: null
+# For one run (-e): take the LAN's DHCP over from ISC's, as opnsense_gui_user. The router is backed up first, as the
+# fallback; ISC is stopped, Dnsmasq started and os-isc-dhcp removed (scripts/runbooks/opnsense.md, section 8).
+opnsense_dhcp_takeover: false
+
+# ------------------------------------------------------------------------- NAT ---
+# Direct tailnet connections: one source NAT rule of the role's own, UDP from opnsense_tailscale_address and
+# opnsense_tailscale_port out opnsense_wan_interface, translated to the interface's address with Endpoint Independent
+# on, so the router keeps one public port for the node's WireGuard traffic whatever the peer. Off, or without an
+# address, the role's rule is turned off when there is one; it is never deleted, and no other rule is touched.
+opnsense_tailscale_direct: false
+# The LAN address of the Tailscale node the rule is for. Empty, no node runs Tailscale, and the role keeps no rule.
+opnsense_tailscale_address: ""
+# The UDP port that node's tailscaled listens on.
+opnsense_tailscale_port: 41641
+# The WAN interface the rule translates on, as OPNsense names it.
+opnsense_wan_interface: wan
+# The first release whose source NAT has Endpoint Independent. An older router keeps no rule, and the run says so.
+opnsense_nat_min_version: "26.7.2"
+# For one run, -e opnsense_nat_load_manual_rules=true: set Hybrid from Automatic though the router holds other enabled
+# manual source NAT rules, which Hybrid loads too. Without it the run names them and refuses.
+opnsense_nat_load_manual_rules: false
+
+# ------------------------------------------------------------------ privileges ---
+# For one run (-e): grant the role's API user the privileges this run's stages need and it lacks, as
+# opnsense_gui_user, keeping every other holder. Without it a missing privilege stops the run.
+opnsense_grant_privileges: false

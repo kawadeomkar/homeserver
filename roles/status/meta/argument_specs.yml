@@ -38,7 +38,7 @@ argument_specs:
     options:
       status_source:
         type: str
-        choices: ["", proxmox, cluster, nas]
+        choices: ["", proxmox, cluster, nas, router]
         default: ""
         description: What the host is; empty reads nothing.
       status_types:
@@ -96,7 +96,7 @@ argument_specs:
       status_setup:
         type: dict
         default: {}
-        description: What this setup has, as {nas, cluster, home_assistant}, for the report's first line.
+        description: What this setup has, as {nas, cluster, home_assistant, router}, for the report's first line.
       status_proxmox_node:
         type: str
         default: ""
@@ -290,6 +290,24 @@ argument_specs:
         description: >-
           The machines of this setup, {address: name}, by which the report names who has the NAS's NFS shares
           mounted: any other address is a problem. Empty judges none, and each client is shown by its address.
+      status_router_state:
+        type: dict
+        default: {}
+        description: >-
+          What opnsense_status returned (roles/opnsense's status entry point), or its failure; the router's findings.
+      status_router_series:
+        type: list
+        elements: str
+        default: []
+        description: >-
+          The OPNsense release series (major.minor) roles/opnsense was tested on, on which alone it changes the router's
+          DNS and DHCP; a router on another is told, and empty compares none.
+      status_router_dhcp:
+        type: bool
+        default: false
+        description: >-
+          Whether the setup gives the LAN's DHCP to the router's Dnsmasq (router_dhcp_range), whose service and the
+          leases of the machines it reserves are then judged.
       status_tailscale_state:
         type: dict
         default: {}
@@ -322,6 +340,12 @@ argument_specs:
         elements: str
         default: []
         description: The report entry point's hosts, whose findings it puts together.
+      status_source_hosts:
+        type: dict
+        default: {}
+        description: >-
+          The report entry point's reading play's hosts by source, by which a source the setup has but no host reads
+          is said to be missing from the inventory.
       status_report_file:
         type: str
         default: ""
@@ -392,12 +416,18 @@ argument_specs:
       status_setup:
         type: dict
         default: {}
-        description: What this setup has, as {nas, cluster, home_assistant}, for the report's first line.
+        description: What this setup has, as {nas, cluster, home_assistant, router}, for the report's first line.
       status_hosts:
         type: list
         elements: str
         default: []
         description: The hosts whose findings the report puts together.
+      status_source_hosts:
+        type: dict
+        default: {}
+        description: >-
+          The reading play's hosts by source, {proxmox, cluster, nas, router}: a source the setup has whose list is
+          empty is said to be missing from the inventory. Empty says nothing of the inventory.
       status_report_file:
         type: str
         default: ""

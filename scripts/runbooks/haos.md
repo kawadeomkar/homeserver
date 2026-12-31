@@ -7,9 +7,11 @@ NAS; `roles/proxmox_vm` builds the VM and `roles/haos_onboard` gives a new Home 
 
 ## Before the first run
 
-1. **A MAC, reserved in DHCP.** Choose a locally administered MAC (lower case, the second hex digit 2, 6, a or e, and
-   not a cluster node's), put it in `group_vars/all/local.yml` as `haos_mac`, and in the router reserve an address
-   for it with the hostname `homeassistant`, so it is reachable as `homeassistant.<the router's local domain>`.
+1. **A MAC, named in DHCP.** Choose a locally administered MAC (lower case, the second hex digit 2, 6, a or e, and
+   not a cluster node's) and put it in `group_vars/all/local.yml` as `haos_mac`. With the router's DHCP in
+   `local.yml` (`router_dhcp_range`), `just deploy router` gives it the name `homeassistant` and an address from the
+   pool, so it is reachable as `homeassistant.lan.internal` (`router_dhcp_domain`); without it, make that entry in
+   the router by hand.
    Never under the cluster's wildcard: a `*.<domain>` record answers every name below it with Traefik's address.
    Home Assistant serves on its own port, never through the cluster: 80, its default on Home Assistant OS since
    Home Assistant 2026.8. The classic 8123 only redirects there while onboarding is open, and is closed once it is

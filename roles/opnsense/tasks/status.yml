@@ -1,0 +1,29 @@
+---
+# Read-only, for just status (status.yml, roles/status): the router's state and health through the API key, with GETs
+# alone, and never an error (library/opnsense_status.py). A router that does not answer, refuses the key or presents
+# another certificate than the pinned one leaves opnsense_status without an api_host, with why in its msg, for the
+# report to say; the key goes to no other server. A read refused for a privilege the key's user lacks leaves its part
+# out and names the privilege, which just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true
+# grants.
+
+- name: status | Read the router's state and health
+  opnsense_status:  # noqa: args
+    api_host: "{{ opnsense_api_host }}"
+    api_port: "{{ opnsense_api_port }}"
+    api_key: "{{ opnsense_api_key }}"
+    api_secret: "{{ opnsense_api_secret }}"
+    validate_certs: "{{ opnsense_validate_certs }}"
+    api_cert_sha256: "{{ opnsense_api_cert_sha256 }}"
+    # A router that does not answer is a line of the report, not a minute's wait.
+    api_timeout: "{{ [opnsense_api_timeout | int, 10] | min }}"
+    dhcp: "{{ opnsense_dhcp is not none }}"
+    # Each machine the router knows by its MAC, without its description; the MACs go no further than the module.
+    reserved: >-
+      {%- set out = [] -%}
+      {%- for host in (opnsense_dhcp or {}).get('hosts') or [] -%}
+      {%-   set _ = out.append({'name': host.name, 'mac': host.mac, 'address': host.address | default('')}) -%}
+      {%- endfor -%}
+      {{ out }}
+    backup_dir: "{{ opnsense_backup_dir }}"
+  register: opnsense_status
+  failed_when: false

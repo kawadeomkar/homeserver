@@ -20,11 +20,11 @@ The repo targets exactly two setups, one host of each kind (hardware in `docs/MA
 |---|---|
 | `homeserver` | **Proxmox** hypervisor; the cluster runs in **Talos Linux** VMs on it, a control plane and a worker in both setups. Also on the tailnet, the one way in from outside, when `local.yml` sets `tailscale_enabled`, and the LAN's Tailscale subnet router when it gives `tailscale_advertise_routes` |
 | `truenas` | TrueNAS Community Edition; external storage for Proxmox's VM disks and backups and for the cluster's shared data. **Optional**: with no NAS address in `local.yml`, the NAS play ends by itself and everything stays on the Proxmox host |
-| `opnsense` | router and firewall; the LAN's DHCP reservations and the cluster's wildcard DNS record, by hand. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reads it through its API, backs its configuration up and restores it on request |
+| `opnsense` | router and firewall. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reaches it through its API, keeps the cluster's wildcard DNS record in its Unbound and, with `router_dhcp_range`, the LAN's DHCP on its Dnsmasq (taken over from ISC's once, when asked), backs its configuration up and restores it on request; without it, all by hand |
 
 The decisions behind the cluster are `docs/KUBERNETES-PLAN.md`, its work packages and their status
 `docs/KUBERNETES-IMPLEMENTATION.md` (both gitignored). Still open: the owner's steps in `TODO.md`, the running backlog:
-DHCP reservations, a servers VLAN, the CA on each device.
+the router's DHCP cutover, a servers VLAN, the CA on each device.
 
 **History.** It began as manifests for one Ubuntu host on k3s; `docs/ISSUES.md` and `docs/MIGRATION-TRIAGE.md`
 (gitignored) audited that tree. A branch that still has hostPaths under `/opt`, NodePorts, k3s's bundled Traefik or
@@ -82,7 +82,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
-| `opnsense` | the router through its API: its release checked, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked |
+| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, the LAN's DHCP on Dnsmasq, taken over from ISC's once when asked, its key's privileges granted when asked, its configuration backed up, restored on request; read for `just status` with GETs alone | update the router, install a plugin but those a restored configuration lists, delete a backup, restore unless asked, change an object it did not mark as its own, bar the takeover's hosts and a restore |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
 | `tailscale_policy` | the tailnet's whole policy, the host's entries and the user's own, rendered on the controller for the console | write to the tailnet, print the policy, write inside the repo |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
@@ -94,7 +94,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | `talos` | Talos on the nodes, from the controller: install, configuration drift, bootstrap once | reboot a node to apply, upgrade outside `just talos-upgrade`, bootstrap twice |
 | `flux_bootstrap` | the Flux Operator, the age key, the cluster's settings and the FluxInstance | change the synced path unless told |
 | `app_scale` | `just suspend` and `just resume`: the apps to zero and back, out of Flux's hands meanwhile | touch the platform, claims, Services or Ingresses |
-| `status` | `just status`: what runs and what needs doing, through an exact list of reads | change what it reads, or read a secret |
+| `status` | `just status`: what runs and what needs doing, through an exact list of reads, the NAS and the router through their roles' `status` entry points | change what it reads, or read a secret |
 
 **Each role's design is in its `README.md`**: what it refuses and why, what was seen on the real machines, and the tests
 and fakes that cover it. Read it before changing the role: a rule in `.claude/rules/` says so as Claude reaches the
@@ -125,8 +125,8 @@ say who owns a storage and what it is for, never the backend (`roles/truenas/REA
 
 What is easy to break wherever the change is; `docs/` (gitignored) holds the audits behind them.
 
-- **Every change to the NAS goes through `roles/truenas`.** No UI clicks, ad-hoc API calls or SSH; a fresh install plus
-  one run must rebuild it. Reads are fine; deleting, rollbacks and check clones are the owner's alone, by runbook.
+- **Every change to a machine goes through its role**: no UI clicks, ad-hoc API calls or SSH; a fresh install plus one
+  run must rebuild it. Reads are fine; the NAS's deletions, rollbacks and check clones are the owner's, by runbook.
 - **Flux holds cluster-admin, so merge rights on `main` are the cluster's admin boundary.** It applies whatever the
   synced branch holds. Whoever can merge to `main` controls the cluster, which is why `flux_sync_url` has no default and
   a fork syncs its own repository; another branch is unprotected, so syncing one takes `flux_sync_ref_unprotected: true`
@@ -137,8 +137,8 @@ What is easy to break wherever the change is; `docs/` (gitignored) holds the aud
 - **The NAS's NFS shares and the VM backups trust addresses, on a flat LAN.** NFS with `sec=sys` trusts the client's
   address, and the shares map root to root. The nightly backups hold every key of the cluster and its etcd, so treat
   `homeserver-backup` as secret-level. A device that leases a node's address or ARP-spoofs it reads them as root; the
-  owner's answer, decided 2026-10-17, is DHCP reservations and a servers VLAN (`TODO.md`), not Proxmox Backup Server's
-  encryption.
+  owner's answer, decided 2026-10-17, is DHCP reservations, which `roles/opnsense` keeps on the router, and a servers
+  VLAN (`TODO.md`), not Proxmox Backup Server's encryption.
 - **The Tailscale subnet router masquerades every tailnet client to the Proxmox host's address**, the very address the
   NAS exports VM disks and backups to. The tailnet policy's grants and the role's fail-closed nftables guard each keep
   tailnet clients to the NAS's web UI (a Mac with a `tailnet_address` to its SMB too), but any proxy on the host itself

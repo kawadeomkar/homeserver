@@ -15,7 +15,7 @@ applies, and the Ansible that builds the machines and the cluster they run on.
 |---|---|
 | homeserver | Proxmox hypervisor; Kubernetes runs in Talos Linux VMs on it, Home Assistant OS in a VM of its own |
 | truenas | TrueNAS Community Edition; the Proxmox VMs' NFS storages and their backups live here. **Optional**: without one, VM disks stay on the Proxmox host (see [Without a NAS](#without-a-nas)) |
-| opnsense | Router and firewall for the LAN. **Optional**: with its address in `local.yml`, `just deploy router` reads it through its API and backs its configuration up, which `-e opnsense_restore=latest` restores, onto a fresh install too (`roles/opnsense`, [scripts/runbooks/opnsense.md](scripts/runbooks/opnsense.md)); otherwise it is configured by hand |
+| opnsense | Router and firewall for the LAN. **Optional**: with its address in `local.yml`, `just deploy router` reaches it through its API, keeps the apps' DNS record and, with `router_dhcp_range`, the LAN's DHCP on its Dnsmasq, a host entry for each machine, and backs its configuration up, which `-e opnsense_restore=latest` restores, onto a fresh install too (`roles/opnsense`, [scripts/runbooks/opnsense.md](scripts/runbooks/opnsense.md)); otherwise it is configured by hand |
 
 Hardware details are in `docs/MACHINES.md`, which is **gitignored** (this repo is public, and it holds
 addresses and serial numbers), so it is absent from a fresh clone.
@@ -27,7 +27,7 @@ k8s/clusters/            what Flux syncs per setup (nas, local): Flux Kustomizat
 k8s/infrastructure/      the platform: controllers (MetalLB, Traefik, cert-manager, local-path, csi-driver-nfs), configs, static volumes, monitoring, the GPU plugin
 k8s/apps/                the apps, one directory and namespace per group: media, nextcloud, photoprism, frigate, homepage
 roles/truenas/           configures the NAS through its API: address, pools, datasets, NFS
-roles/opnsense/          reaches the OPNsense router through its API, backs its configuration up when it changed, and restores it on request, onto a fresh install too
+roles/opnsense/          reaches the OPNsense router through its API: the apps' DNS record, the LAN's DHCP, its backups and, on request, a restore
 roles/proxmox_apt/       sets Proxmox's package repositories (no subscription), upgrades it on every run, and says when it needs a reboot
 roles/proxmox_storage/   adds the NAS's shares to Proxmox as qcow2 VM-disk storage, or checks its own storage
 roles/proxmox_backup/    keeps the nightly vzdump job of the VMs
@@ -109,7 +109,7 @@ just lint                         # every linter; or some of lock yaml ansible p
 just test                         # every test; or some of unit policy gitleaks idempotence
 just fix                          # what lint can fix: the Python's formatting, the roles' REFERENCE.md; or python, docs
 just check truenas && just deploy truenas
-just check router                 # the OPNsense router's release, and whether its configuration changed since its newest backup (scripts/runbooks/opnsense.md)
+just check router                 # the OPNsense router's release, its DNS record and DHCP, and whether it changed since its newest backup (scripts/runbooks/opnsense.md)
 just check proxmox && just deploy proxmox
 just check homeassistant && just deploy homeassistant
 just check && just deploy         # every machine, the NAS first
@@ -125,32 +125,34 @@ fakes, which cannot prove the real machines behave the same. Every `just deploy 
 lists and upgrades the Proxmox host, and says when an upgrade of the kernel, its firmware, the CPU's microcode or dbus
 waits for a reboot, which is then done by hand.
 
-`just status` reads the Proxmox host (and its Tailscale), the cluster and the NAS, and changes nothing. It reads the
-Proxmox host through Proxmox's API with the project's read-only API token, made by hand once per host
-(`scripts/runbooks/proxmox-token.md`), its secret in the vault as `vault_proxmox_token_secret`: until then it says
-the Proxmox host could not be read and points there. It shows the
-admin pages (on the tailnet too), the VMs (each of this setup's with its CPU over the last day, memory and disks: a
-node's from kubelet, Home Assistant's from its guest agent; then every other VM on the host, another project's or one
-made by hand, as Proxmox sees it, marked as not this repo's and never named as a problem), the NAS (pools, snapshot
-tasks, NFS, alerts), each storage's use with the worker's own volumes, the cluster (nodes, pins, Flux's commit against
-the branch, addresses, GPU, TLS, credentials, alerts), each app (its state, version and URLs, with what each answered
-from this machine, through Traefik's address whatever DNS says, and how they answer from the tailnet), the Proxmox
-host's Tailscale (its tailnet name, routes, guard, forwarding and preferences) and the backups (the nightly job and its
-next run, each VM's newest backup with its size and how many are kept, why a run failed, and the cluster's etcd
-snapshots), then, last, above its exit line, what needs doing, each with the command that deals with it (a reboot an
-upgrade asked for, upgrades waiting, a VM stopped or waiting for a restart, a NAS pool degraded, filling up or behind on
-its scrub, a snapshot task failing, TrueNAS's own alerts, a storage filling up or provisioned beyond its size, a node
-not Ready, etcd or Flux in trouble, the nodes behind the pins, a certificate or credential running out, Alertmanager's
-firing alerts, an app failing or waiting for its Secret, apps `just suspend` stopped, Traefik's allowed range still
-closed, DNS missing for the apps' names, Tailscale down, unguarded or with a route not approved, the tailnet's split DNS
-missing, a VM's backup that failed or was missed, the backup job not as configured or missing). On a terminal, each
-section shows as soon as the machines it needs are read, always in the same order, with a line for each still to come,
-and the line on what is being read, kept up to date below. `just status vms storage` shows some sections (of admin,
-vms, nas, storage, cluster, apps, tailscale and backups), reading only the machines they need, `--json` prints the
-report as JSON, and `--mask` shows every address in its text as `<addr>`, for pasting where others read it. It exits
-with the report's own code: 0 when nothing is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run
-failed; the code also ends its last line and is the `exit` field of `--json`. It reads no Secret and checks no
-certificate, and never uses a kubeconfig of another cluster.
+`just status` reads the Proxmox host (and its Tailscale), the cluster, the NAS and the router, and changes nothing. It
+reads the Proxmox host through Proxmox's API with the project's read-only API token, made by hand once per host
+(`scripts/runbooks/proxmox-token.md`), its secret in the vault as `vault_proxmox_token_secret`: until then it says the
+Proxmox host could not be read and points there. It shows the admin pages (on the tailnet too), the VMs (each of this
+setup's with its CPU over the last day, memory and disks: a node's from kubelet, Home Assistant's from its guest agent;
+then every other VM on the host, another project's or one made by hand, as Proxmox sees it, marked as not this repo's
+and never named as a problem), the NAS (pools, snapshot tasks, NFS, alerts), the router (its release and updates
+waiting, load, memory, disks, Unbound and the DHCP, the reserved machines' leases, its newest backup), each storage's
+use with the worker's own volumes, the cluster (nodes, pins, Flux's commit against the branch, addresses, GPU, TLS,
+credentials, alerts), each app (its state, version and URLs, with what each answered from this machine, through
+Traefik's address whatever DNS says, and how they answer from the tailnet), the Proxmox host's Tailscale (its tailnet
+name, routes, guard, forwarding and preferences) and the backups (the nightly job and its next run, each VM's newest
+backup with its size and how many are kept, why a run failed, and the cluster's etcd snapshots), then, last, above its
+exit line, what needs doing, each with the command that deals with it (a reboot an upgrade asked for, upgrades waiting,
+a VM stopped or waiting for a restart, a NAS pool degraded, filling up or behind on its scrub, a snapshot task failing,
+TrueNAS's own alerts, a reserved machine the router leased another address, the router's DNS or DHCP down or its updates
+waiting, a storage filling up or provisioned beyond its size, a node not Ready, etcd or Flux in trouble, the nodes
+behind the pins, a certificate or credential running out, Alertmanager's firing alerts, an app failing or waiting for
+its Secret, apps `just suspend` stopped, Traefik's allowed range still closed, DNS missing for the apps' names,
+Tailscale down, unguarded or with a route not approved, the tailnet's split DNS missing, a VM's backup that failed or
+was missed, the backup job not as configured or missing). On a terminal, each section shows as soon as the machines it
+needs are read, always in the same order, with a line for each still to come, and the line on what is being read, kept
+up to date below. `just status vms storage` shows some sections (of admin, vms, nas, router, storage, cluster, apps,
+tailscale and backups), reading only the machines they need, `--json` prints the report as JSON, and `--mask` shows
+every address in its text as `<addr>`, for pasting where others read it. It exits with the report's own code: 0 when
+nothing is wrong, 1 for a problem, 2 when a source could not be read, 3 when the run failed; the code also ends its last
+line and is the `exit` field of `--json`. It reads no Secret and checks no certificate, and never uses a kubeconfig of
+another cluster.
 
 **What a run shows.** Every playbook run is drawn as it goes, whether just starts it or you run `ansible-playbook`
 yourself. At a terminal, the bottom of the screen shows each stage (the NAS, the Proxmox host, Home Assistant, the
@@ -322,7 +324,7 @@ checks the section and names any setting it lacks. Fill in, from `local.yml.exam
 - an address per node, reserved in the router's DHCP outside its dynamic range: `homeserver-cp-1`, the control
   plane, and `homeserver-worker-1`, which runs the apps, in both setups;
 - a MAC per node, chosen by you (locally administered: lower case, the second hex digit 2, 6, a or e) and
-  reserved in DHCP for that address before the first run;
+  reserved in DHCP for that address before the first run: `just deploy router` does it, with `router_dhcp_range`;
 - MetalLB's addresses on your network, outside the DHCP range: `kubernetes_lb_range`, and in it
   `kubernetes_lb_traefik_ip` (every app) and `kubernetes_lb_frigate_ip` (the cameras' streams);
 - `flux_sync_url`, the repository the cluster syncs. It has no default: Flux applies whatever is there with
@@ -335,8 +337,8 @@ checks the section and names any setting it lacks. Fill in, from `local.yml.exam
 - on a ZFS install, `proxmox_local_vm_storage: local-zfs`, with a NAS too: the nodes' EFI disks go on the
   installer's storage in both setups, and `just deploy proxmox` checks that storage whenever there is a cluster.
 
-Choose the MACs and reserve the addresses in the router before the first run: the VMs lease their address the
-moment they start. If your `inventory` predates the cluster, add `[kubernetes]` with `homeserver-k8s` to it, as in
+Choose the MACs and reserve the addresses in the router before the first run (`just deploy router`, with the
+router's DHCP in `local.yml`): the VMs lease their address the moment they start. If your `inventory` predates the cluster, add `[kubernetes]` with `homeserver-k8s` to it, as in
 `inventory.example`; the cluster's playbook refuses to run without it. Then `just check kubernetes` and
 `just deploy kubernetes` create the VMs on the Proxmox host, start them, report each one's MAC, install Talos on
 them, bootstrap the cluster and write `~/.talos/homeserver/talosconfig` and `kubeconfig` (back that directory up).
@@ -472,8 +474,8 @@ pinned release's OVA (checked against its sha256) whenever `local.yml` gives its
 with or without a cluster: it must keep working while the cluster is down. Before anyone else on the network can, the
 run gives a new Home Assistant its owner account, with the vault's `vault_haos_owner_password`: until it has one,
 whoever reaches it first could claim it. The nightly backup covers it, and Homepage links to it when `local.yml` sets
-`haos_url`. `scripts/runbooks/haos.md` has the steps before the first run (the DHCP reservation, the password, a
-Zigbee stick) and what comes after.
+`haos_url`. `scripts/runbooks/haos.md` has the steps before the first run (the MAC and its name in DHCP, the
+password, a Zigbee stick) and what comes after.
 
 ### After a hardware failure
 
@@ -501,8 +503,9 @@ Flux applies them. `roles/flux_bootstrap` points the cluster at `k8s/clusters/na
    `photoprism`, `frigate` and `homepage`.
 
 Each app answers at `https://<app>.<domain>` through Traefik, Homepage at the domain itself, once the router has a
-wildcard DNS record for `*.<domain>` pointing at `kubernetes_lb_traefik_ip` and `kubernetes_ingress_allowed_range`
-lets your address in. A new cluster lets nobody in: several apps make their first visitor the admin, so set each one
+wildcard DNS record for `*.<domain>` pointing at `kubernetes_lb_traefik_ip` (`just deploy router` keeps it, on an
+OPNsense router: `scripts/runbooks/opnsense.md`, section 7) and `kubernetes_ingress_allowed_range` lets your address
+in. A new cluster lets nobody in: several apps make their first visitor the admin, so set each one
 up through a port forward first (`scripts/runbooks/first-run.md`), then open the LAN. The certificate comes from the
 cluster's own CA, limited to the domain: trust it once on each device (`scripts/runbooks/tls.md`). Jellyfin also
 answers plain HTTP, for its apps on TVs, which cannot trust a private CA. Flux reconciles `main` every minute:

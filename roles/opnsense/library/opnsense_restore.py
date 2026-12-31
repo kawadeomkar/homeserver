@@ -14,6 +14,16 @@ description:
     so that a fresh router's certificate can be checked before a password goes to it.
   - In check mode it logs in and opens the Restore page, which proves the password and the privilege, and restores
     nothing.
+  - It refuses, before it logs in, a backup that lists no os-isc-dhcp but whose configuration still enables ISC's DHCP
+    on an interface, onto a router that has os-isc-dhcp installed (O(router_plugins)) - a backup taken after the DHCP
+    takeover removed the plugin, onto a router that has it back. A restore installs the plugins a backup lists but
+    never removes one, so ISC's DHCP would start there, which the backup's router did not run.
+  - It refuses too, before it logs in, a backup that holds the role's DHCP objects (Dnsmasq's hosts and ranges and
+    Unbound's forwards whose description starts with O(owner)) when os-isc-dhcp would be installed once it is restored,
+    because the router has the plugin or the backup lists it - a backup taken while a takeover had not finished, or
+    from after one, onto a router that has the plugin back. The router would hold the role's objects beside the
+    plugin, where no DHCP run can tell which backup is from before them. Its message names the takeover on the router
+    as it is, when the router has the plugin, and the restore of O(fallback), when the takeover's record names one.
 options:
   gui_user:
     description: The web UI user to log in as; on a fresh install, root.
@@ -40,6 +50,20 @@ options:
     description: Only read and return the certificate's fingerprint.
     type: bool
     default: false
+  router_plugins:
+    description: The plugins installed on the router restored onto, by name; empty for a fresh install.
+    type: list
+    elements: str
+    default: []
+  owner:
+    description: The marker the role's DHCP objects carry, a description starting with C(<owner>:).
+    type: str
+    default: homeserver
+  fallback:
+    description: The backup the DHCP takeover's record names, taken before the takeover wrote anything, which a refusal
+      names; empty without a record.
+    type: str
+    default: ""
 attributes:
   check_mode:
     support: full
@@ -77,7 +101,20 @@ backup_version:
   description: The version the backup's header names, the release it was made on.
   type: str
   returned: success
+plugins:
+  description: The plugins the backup's configuration lists (system.firmware.plugins), which the router installs again
+    when its own plugins are reinstalled.
+  type: list
+  elements: str
+  returned: success
+isc_serves:
+  description: The interfaces the backup's configuration enables ISC's DHCP on.
+  type: list
+  elements: str
+  returned: success
 """
+
+import xml.etree.ElementTree as ET
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.opnsense_api import (
@@ -88,10 +125,12 @@ from ansible.module_utils.opnsense_api import (
     peer_fingerprint,
 )
 from ansible.module_utils.opnsense_crypt import CryptError, decrypt, headers, is_encrypted
+from ansible.module_utils.opnsense_dnsmasq import DHCPError, configured_objects, isc
 
 PAGE = "/diag_backup.php"
 RESTORED = "The configuration has been restored."
 MISMATCH = "Interfaces do not seem to match"
+ISC_PLUGIN = "os-isc-dhcp"
 
 
 def main():
@@ -103,6 +142,9 @@ def main():
         backup_password=dict(type="str", default="", no_log=True),
         reboot=dict(type="bool", default=True),
         fingerprint_only=dict(type="bool", default=False),
+        router_plugins=dict(type="list", elements="str", default=[]),
+        owner=dict(type="str", default="homeserver"),
+        fallback=dict(type="str", default=""),
     )
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
     params = module.params
@@ -120,6 +162,8 @@ def main():
         rebooting=False,
         interface_mismatch=False,
         backup_version="",
+        plugins=[],
+        isc_serves=[],
     )
     if params["fingerprint_only"]:
         module.exit_json(changed=False, **result)
@@ -136,9 +180,65 @@ def main():
         module.fail_json(msg=f"{params['backup_file']} is not in OPNsense's encrypted format", **result)
     result["backup_version"] = headers(text).get("version", "")
     try:
-        decrypt(text, params["backup_password"])
+        plain = decrypt(text, params["backup_password"])
     except CryptError as exc:
         module.fail_json(msg=f"{params['backup_file']}: {exc}", **result)
+    try:
+        listed = ET.fromstring(plain).findtext("./system/firmware/plugins") or ""
+        serves = isc(plain)["serves"]
+        ours = configured_objects(plain, params["owner"])
+    except (ET.ParseError, DHCPError) as exc:
+        module.fail_json(msg=f"{params['backup_file']} holds no configuration: {exc}", **result)
+    result["plugins"] = [name.strip() for name in listed.split(",") if name.strip()]
+    result["isc_serves"] = sorted(serves)
+    name = params["backup_file"].rsplit("/", 1)[-1]
+    if ISC_PLUGIN in params["router_plugins"] and ISC_PLUGIN not in result["plugins"] and serves:
+        module.fail_json(
+            msg=f"{name} is from a router without {ISC_PLUGIN}, the plugin of ISC's DHCP, but its configuration still "
+            f"enables ISC on {', '.join(result['isc_serves'])}. This router has the plugin installed, and a restore "
+            "installs the plugins a backup lists but never removes one, so ISC's DHCP would serve there after the "
+            "reboot, and a Dnsmasq the backup has serving the LAN could not run beside it: the router would not run "
+            "as the backup has it. Nothing was restored. To put the LAN's DHCP on Dnsmasq again, run the takeover on "
+            "the router as it is: just deploy router -e opnsense_dhcp_takeover=true (scripts/runbooks/opnsense.md, "
+            "section 8).",
+            **result,
+        )
+    installed = ISC_PLUGIN in params["router_plugins"]
+    beside = [
+        why
+        for why, given in (("this router has it", installed), ("the backup lists it", ISC_PLUGIN in result["plugins"]))
+        if given
+    ]
+    if ours and beside:
+        ways = []
+        if installed:
+            ways.append(
+                "To put the LAN's DHCP on Dnsmasq, run the takeover on the router as it is: just deploy router -e "
+                "opnsense_dhcp_takeover=true"
+            )
+        if params["fallback"]:
+            ways.append(
+                "To go back to ISC's DHCP as it was before the takeover, restore the backup its record names: just "
+                f"deploy router -e opnsense_restore={params['fallback']}"
+            )
+        module.fail_json(
+            msg=f"{name} holds the role's DHCP objects ({'; '.join(ours)}), and {ISC_PLUGIN}, the plugin of ISC's "
+            f"DHCP, would be installed once it is restored ({' and '.join(beside)}): "
+            + (
+                "it was taken while a DHCP takeover had not finished"
+                if ISC_PLUGIN in result["plugins"]
+                else "it is from after the DHCP takeover removed the plugin, and a restore never removes one"
+            )
+            + ". The router would hold the role's objects beside the plugin, where no DHCP run can tell which backup "
+            "is from before them, and each would refuse. Nothing was restored. "
+            + (
+                ". ".join(ways)
+                if ways
+                else "Restore a backup from before that takeover began, or one from after it finished, by its name"
+            )
+            + " (scripts/runbooks/opnsense.md, section 8).",
+            **result,
+        )
 
     try:
         web = OPNsenseWeb(
@@ -163,7 +263,6 @@ def main():
         }
         if params["reboot"]:
             fields["rebootafterrestore"] = "on"
-        name = params["backup_file"].rsplit("/", 1)[-1]
         page = web.post_form(PAGE, fields, {"conffile": (name, text.encode())})
     except OPNsenseError as exc:
         module.fail_json(msg=str(exc), **result)

@@ -158,6 +158,17 @@ proxmox_address: 192.0.2.20
 # factory LAN address, unless its console gave it another. Unset, the
 # router's own address above.
 # opnsense_bootstrap_address: 192.0.2.2
+# The LAN's DHCP, served by the router's Dnsmasq through just deploy router,
+# with a host entry for every machine this repo knows, named under
+# lan.internal: the cluster's nodes, the NAS and the Proxmox host at their
+# addresses here, Home Assistant by its name. Unset, the router's DHCP is left
+# as it is. While ISC's DHCP serves the LAN, give its range: the first run
+# takes the LAN over with just deploy router -e opnsense_dhcp_takeover=true
+# (scripts/runbooks/opnsense.md, section 8).
+# router_dhcp_range: 192.0.2.50-192.0.2.150
+# The LAN MACs of the NAS and the Proxmox host, for their reservations.
+# truenas_mac: "<mac>"
+# proxmox_mac: "<mac>"
 
 # --------------------------------------------------------------- Kubernetes ---
 # No cluster? Delete this whole section. With no node addresses the Kubernetes
@@ -201,8 +212,10 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # 0600 (k8s/README-secrets.md). A test host's copy names its own key, never the
 # home cluster's (scripts/runbooks/talos.md).
 # sops_age_key_file: ~/.config/sops/age/homeserver.agekey
-# The apps answer at <app>.<domain>; point a wildcard DNS record for
-# *.<domain> at kubernetes_lb_traefik_ip.
+# The apps answer at <app>.<domain>, through a wildcard DNS record for
+# *.<domain> at kubernetes_lb_traefik_ip, which just deploy router keeps on
+# an OPNsense router; another router needs it by hand. Not the router's own
+# domain.
 # kubernetes_domain: homeserver.internal
 # The clients Traefik serves: one IPv4 range, your LAN's or, with VLANs, your
 # own devices'. Leave it unset on a new cluster: Traefik then answers everyone
@@ -246,10 +259,11 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # covers it (scripts/runbooks/haos.md). The owner's password is the vault's
 # vault_haos_owner_password (just vault).
 #
-# Its MAC, chosen by you and reserved in the router's DHCP before the first run,
-# with the hostname homeassistant: locally administered, in lower case, its
-# second hex digit 2, 6, a or e, and not a cluster node's. Replace <mac>; a
-# placeholder left here is refused.
+# Its MAC, chosen by you, which the router's DHCP knows as homeassistant (the
+# router section's router_dhcp_range does it; without it, reserve the name by
+# hand): locally administered, in lower case, its second hex digit 2, 6, a or
+# e, and not a cluster node's. Replace <mac>; a placeholder left here is
+# refused.
 haos_mac: "<mac>"
 # USB devices passed through, such as a Zigbee or Z-Wave stick: by the
 # vendor:product id lsusb on the Proxmox host shows, which follows the stick to
