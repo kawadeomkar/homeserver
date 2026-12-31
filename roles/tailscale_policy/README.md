@@ -186,7 +186,9 @@ machine, records in `tailscale_policy_status_state` what `just status` says on t
 three calls, then `tailscale_policy_status`, which says whether the tailnet holds the render, how many changes the next
 run writes, or why it refuses, when this setup last wrote it (the newest backup's name, a failed write's `.pending` left
 out, and none from a directory whose `setup` file names another setup), and whether the lock is on; without the client,
-that the policy is rendered only, and where. It never fails and keeps neither the policy, its logins nor the token.
+that the policy is rendered only, and where, unless that directory's `setup` file names another setup: its policy is
+that setup's, never this one's to paste, so the state is the role's refusal of the directory. It never fails and keeps
+neither the policy, its logins nor the token.
 
 ## Variables
 
@@ -296,10 +298,10 @@ backups, and refused before any call when given the first's directory; a lock wi
 run changing nothing; and no call at all without the client. The secret and the tokens never reach the output.
 `tests/integration/test_status.py` reads the policy through `just status`'s play against the same fake, refused, taken
 over, matching and saved since, with three reads each and nothing written, names another setup's policy by its hash,
-never its address, and says when the policy was last written after a write that failed, and nothing of it from a
-directory another setup's file names. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the
-shared values both roles read, and that `proxmox.yml` stops at this play's refusal of such a route, before the host's
-play starts.
+never its address, never offers another setup's policy to paste, and says when the policy was last written after a write
+that failed, and nothing of it from a directory another setup's file names. `tests/policy/test_roles.py` checks
+`tailscale_settings_error`'s refusals, the shared values both roles read, and that `proxmox.yml` stops at this play's
+refusal of such a route, before the host's play starts.
 
 ## Reference
 

@@ -420,7 +420,8 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | [tailscale_policy_backups](vars/main.yml#L15)   | str | `{{ tailscale_policy_home }}/backups` |    
 | [tailscale_policy_claim](vars/main.yml#L18)   | str | `{{ tailscale_policy_home }}/setup` |    
 | [tailscale_policy_claimed](vars/main.yml#L19)   | str | `<multiline value: folded_strip>` |    
-| [tailscale_policy_writes](vars/main.yml#L23)   | str | `<multiline value: folded_strip>` |    
+| [tailscale_policy_claim_error](vars/main.yml#L24)   | str | `<multiline value: folded_strip>` |    
+| [tailscale_policy_writes](vars/main.yml#L30)   | str | `<multiline value: folded_strip>` |    
 
 
 ### Tasks

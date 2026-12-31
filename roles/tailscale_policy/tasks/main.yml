@@ -27,11 +27,8 @@
       {%- elif _dir == _repo or _dir.startswith(_repo ~ '/') -%}
       {%-   set out = out + ['tailscale_policy_dir must be outside the repository: the policy holds the LAN\'s '
                              ~ "addresses and your login, and a commit would publish them."] -%}
-      {%- elif tailscale_policy_claimed not in ['', tailscale_policy_proxmox_address | string | trim] -%}
-      {%-   set out = out + ['tailscale_policy_dir, ' ~ tailscale_policy_dir | to_json ~ ', is another setup\'s: its '
-                             ~ 'setup file names another Proxmox host than proxmox_address, and the policy and backups '
-                             ~ 'there are that setup\'s. Leave tailscale_policy_dir out of local.yml, for this '
-                             ~ 'setup\'s own directory, or give it one no other setup uses. Nothing was written.'] -%}
+      {%- elif tailscale_policy_claim_error -%}
+      {%-   set out = out + [tailscale_policy_claim_error ~ ' Nothing was written.'] -%}
       {%- endif -%}
       {%- set id = tailscale_policy_client_id | string | trim -%}
       {%- if (id | length > 0) != (tailscale_policy_client_secret | string | length > 0) -%}

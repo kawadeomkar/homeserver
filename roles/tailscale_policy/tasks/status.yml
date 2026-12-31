@@ -6,12 +6,15 @@
 # read: the state says the policy is rendered only, for the owner to paste. Every task that holds the secret, the
 # token or the policy is no_log, since uri does not mask headers.
 
+# The path as local.yml gives it, ~ and all, which reads shorter than the path it expands to. A directory another
+# setup's file claims holds that setup's policy, never this one's to paste: the state says local.yml does not render,
+# with the role's refusal, as the write's state leaves out that directory's backups.
 - name: status | Say the policy is rendered only
   ansible.builtin.set_fact:
-    tailscale_policy_status_state:
-      state: render
-      # As local.yml gives it, ~ and all, which reads shorter than the path it expands to.
-      path: "{{ tailscale_policy_dir | string | trim | regex_replace('/+$', '') }}/policy.hujson"
+    tailscale_policy_status_state: >-
+      {{ {'state': 'invalid', 'why': tailscale_policy_claim_error} if tailscale_policy_claim_error else
+         {'state': 'render',
+          'path': (tailscale_policy_dir | string | trim | regex_replace('/+$', '')) ~ '/policy.hujson'} }}
   when: not tailscale_policy_writes
 
 - name: status | Read the tailnet's policy and its lock

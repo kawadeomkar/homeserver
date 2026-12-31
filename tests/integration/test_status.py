@@ -1427,6 +1427,50 @@ def test_another_setup_s_policy_is_named_by_its_hash_never_its_address(tree, tmp
         api.stop()
 
 
+def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path):
+    """Two setups given one tailscale_policy_dir, neither with the policy client: the first claims the directory, the
+    second's tailnet.yml is refused there, and the second's just status says its local.yml does not render, with the
+    role's refusal, never that the policy there, the first setup's, is this one's to paste."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    env = environment(tree, state, **tailscale_environment(tailscale))
+    env["PATH"] = env["PATH"].replace(
+        str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+    )
+    shared = tmp_path / "shared-policy"
+    given = {
+        "tailscale_advertise_routes": [ROUTE],
+        "tailscale_login": "owner@example.com",
+        "tailscale_policy_dir": str(shared),
+    }
+    run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
+
+    def tailnet(**more):
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
+        cmd += ["-e", extra_vars(tree, **given, **more)]
+        return subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    proc = tailnet(proxmox_address="192.0.2.31")
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
+    assert "setup=192.0.2.31 " in (shared / "policy.hujson").read_text(), "the other setup's policy is there"
+    proc = tailnet()
+    assert proc.returncode != 0 and "is another setup's" in proc.stdout, proc.stdout[-3000:]
+
+    cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
+    cmd += ["-e", extra_vars(tree, **given)]
+    proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    found = report_of(tree)["tailscale"]["policy"]
+    line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+    assert "to paste" not in line and "path" not in found, (line, found)
+    assert found["state"] == "invalid" and "is another setup's" in found["why"], found
+    assert "does not render from local.yml" in line, line
+    said = [line for line in proc.stdout.splitlines() if "tailscale_policy_dir" in line or "another setup" in line]
+    assert said and not any("192.0.2.31" in line for line in said), said
+
+
 # What just status may call on the NAS, reads alone: roles/truenas's status entry point, truenas_info with its status
 # option, whose one pool.snapshot.query reads the enabled Time Machine shares' snapshots together, by name alone, and
 # whose last reads, the disks' temperatures, the NFS clients and the PCs' backup files, may each fail without the NAS
