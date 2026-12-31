@@ -1,0 +1,44 @@
+---
+# The LAN's DHCP, which roles/opnsense keeps on the router's Dnsmasq once local.yml gives router_dhcp_range
+# (scripts/runbooks/opnsense.md, section 8): the pool, the domain the machines' names are under (router_dhcp_domain,
+# group_vars/all/lan.yml), and a host entry for each machine this repo knows. The cluster's
+# nodes, the NAS and the Proxmox host get the addresses local.yml gives them, at their MACs; Home Assistant gets its
+# name and an address from the pool. The NAS's and the Proxmox host's names are the ones their entries had when they
+# were made by hand, so nothing that resolves them changes. Without a range, null: the router's DHCP is left as it is.
+# group_vars/all/router.yml's guard checks every value read here.
+opnsense_dhcp: >-
+  {%- set pool = router_dhcp_range | default('', true) | string | trim -%}
+  {%- set hosts = [] -%}
+  {%- if kubernetes_present | bool -%}
+  {%-   for node in kubernetes_nodes -%}
+  {%-     set _ = hosts.append({'name': node.name,
+                                'mac': kubernetes_node_macs[node.name] | string | trim | lower,
+                                'address': kubernetes_node_addresses[node.name] | string | trim,
+                                'description': "the cluster's "
+                                               ~ ('control plane' if node.role == 'controlplane' else node.role)}) -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {%- if haos_present | bool -%}
+  {%-   set _ = hosts.append({'name': 'homeassistant', 'mac': haos_mac | string | trim | lower, 'address': '',
+                            'description': 'Home Assistant'}) -%}
+  {%- endif -%}
+  {%- if nas_present | bool and truenas_mac | default('', true) -%}
+  {%-   set _ = hosts.append({'name': 'truenas', 'mac': truenas_mac | string | trim | lower, 'address': nas_address,
+                            'description': 'the NAS'}) -%}
+  {%- endif -%}
+  {%- if proxmox_mac | default('', true) -%}
+  {%-   set _ = hosts.append({'name': 'pve', 'mac': proxmox_mac | string | trim | lower,
+                            'address': proxmox_address | string | trim, 'description': 'the Proxmox host'}) -%}
+  {%- endif -%}
+  {{ {'interface': router_dhcp_interface,
+      'range_start': pool.split('-') | first | trim,
+      'range_end': pool.split('-') | last | trim,
+      'domain': router_dhcp_domain | string | trim | lower,
+      'lease_time': router_dhcp_lease_time,
+      'host_lease_time': router_dhcp_host_lease_time,
+      'hosts': hosts} if pool else none }}
+# The interface the pool is on, as OPNsense names it, and how long leases last: a day from the pool, a week for a
+# machine with its own entry, so a router outage shorter than that leaves every machine its address.
+router_dhcp_interface: lan
+router_dhcp_lease_time: 86400
+router_dhcp_host_lease_time: 604800

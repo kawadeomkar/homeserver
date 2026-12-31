@@ -6,6 +6,8 @@
   hosts: proxmox
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/lan.yml
+    - ../../group_vars/all/router.yml
     - ../../group_vars/all/storage.yml
     - ../../group_vars/all/tailscale.yml
     - ../../group_vars/all/timemachine.yml
@@ -18,5 +20,6 @@
     FAKE_TAILSCALE_SOURCES_DIR: "{{ proxmox_tailscale_sources_dir }}"
     FAKE_TAILSCALE_SYSTEMD_DIR: "{{ proxmox_tailscale_systemd_dir }}"
     FAKE_TAILSCALE_GUARD_FILE: "{{ proxmox_tailscale_guard_file }}"
+    FAKE_TAILSCALE_DEFAULTS_FILE: "{{ proxmox_tailscale_defaults_file }}"
   roles:
     - role: proxmox_tailscale

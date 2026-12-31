@@ -68,13 +68,29 @@ def group_vars(groups):
     return found
 
 
+def task_names(tasks):
+    """The variables a play's own tasks read: their templates, and their conditionals (when, an assert's that), which
+    are templates without the braces."""
+    names = set()
+    for task in tasks or []:
+        names |= template_names(task)
+        bare = [task.get(key) for key in ("when", "failed_when", "changed_when")]
+        bare += [(task.get(name) or {}).get("that") for name in ("assert", "ansible.builtin.assert")]
+        for condition in bare:
+            for item in condition if isinstance(condition, list) else [condition]:
+                if isinstance(item, str):
+                    names |= template_names("{{ " + item + " }}")
+    return names
+
+
 # How Ansible reaches a group: a stand-in reaches a fake instead, with a connection of its own.
 CONNECTION = "connection.yml"
 
 
 def test_each_stand_in_loads_the_group_vars_its_roles_read():
     """A stand-in that loads the repo's group_vars loads each file that sets an option of a role it runs, unless the
-    play gives that option itself, and each file a value it loads reads in turn. A play with no vars_files runs on
+    play gives that option itself, or that its pre-tasks read (the guards it asserts), and each file a value it loads
+    reads in turn. A play with no vars_files runs on
     variables of its own (truenas_defaults.yml, truenas_smb.yml, proxmox_local.yml) and is left alone.
 
     A file that also sets a variable the play's own vars give cannot be loaded at all: vars_files outranks a play's
@@ -90,7 +106,7 @@ def test_each_stand_in_loads_the_group_vars_its_roles_read():
             loaded = {str((path.parent / file).resolve().relative_to(ROOT)) for file in files}
             given = play.get("vars") or {}
             known = group_vars(re.split(r"[:,]", play["hosts"]))
-            wanted = template_names(given)
+            wanted = template_names(given) | task_names(play.get("pre_tasks"))
             for role, entry, role_vars in roles_run(play):
                 wanted |= (options(role, entry) - set(given) - set(role_vars)) | template_names(role_vars)
             seen, needed = set(), {}

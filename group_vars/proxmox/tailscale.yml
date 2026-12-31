@@ -62,3 +62,7 @@ proxmox_tailscale_guard_allow_from: >-
   {%-   endfor -%}
   {%- endfor -%}
   {{ out }}
+# The port the router's rule for direct tailnet connections names (group_vars/router/nat.yml), while the router keeps
+# one (tailscale_direct_present, group_vars/all/router.yml): the host's play and just status say when tailscaled
+# listens on another. 0, no rule, nothing to check.
+proxmox_tailscale_port: "{{ tailscale_port | int if tailscale_direct_present is true else 0 }}"

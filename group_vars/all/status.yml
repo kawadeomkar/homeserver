@@ -8,6 +8,7 @@ status_setup:
   nas: "{{ nas_present }}"
   cluster: "{{ kubernetes_present }}"
   home_assistant: "{{ haos_present }}"
+  router: "{{ router_present }}"
 # Each with what makes it and what starts it, which the report suggests while it is missing or stopped, and whether
 # its guest agent reports its filesystems: Home Assistant's does; Talos's lists none, so the nodes' memory and disks
 # come from the cluster instead (node). Home Assistant is an app too, at haos_url or else the address its guest
@@ -65,7 +66,8 @@ status_nas_known_clients: >-
   {%-   set _ = out.append({'key': node.value | string | trim, 'value': node.key}) -%}
   {%- endfor -%}
   {{ out | items2dict }}
-# The admin pages the report lists: the Proxmox host's, the NAS's, and the cluster's two APIs, on the control plane.
+# The admin pages the report lists: the Proxmox host's, the NAS's, the router's (on the port its API answers on, when
+# local.yml gives another than 443), and the cluster's two APIs, on the control plane.
 # The Proxmox host's own page is its Tailscale node's too, which the report also gives at the host's tailnet name.
 status_admin: >-
   {%- set out = [] -%}
@@ -75,6 +77,11 @@ status_admin: >-
   {%- endif -%}
   {%- if nas_present and nas_address -%}
   {%-   set _ = out.append({'name': 'TrueNAS', 'url': 'https://' ~ nas_address}) -%}
+  {%- endif -%}
+  {%- if router_present -%}
+  {%-   set port = opnsense_api_port | default(443, true) | int -%}
+  {%-   set _ = out.append({'name': 'OPNsense', 'url': 'https://' ~ opnsense_address | trim
+                                                   ~ ('' if port == 443 else ':' ~ port)}) -%}
   {%- endif -%}
   {%- if kubernetes_present -%}
   {%-   set cp = kubernetes_node_addresses[(kubernetes_nodes | selectattr('role', 'equalto', 'controlplane')
@@ -119,6 +126,21 @@ status_commands:
   nas_clients: >-
     who holds the address, from the router's DHCP leases; just deploy truenas puts every share's hosts back as
     group_vars/nas/truenas.yml has them
+  router: just deploy router
+  router_privileges: just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true
+  router_update: >-
+    the router's firmware page, from home at a quiet time, since an upgrade reboots it (scripts/runbooks/opnsense.md,
+    section 3)
+  router_release: >-
+    the role's tests against the new series, then add it to opnsense_tested_series in roles/opnsense's defaults
+    (scripts/runbooks/opnsense.md, section 3)
+  router_dhcp: >-
+    the takeover: just check router -e opnsense_dhcp_takeover=true, then just deploy router -e
+    opnsense_dhcp_takeover=true (scripts/runbooks/opnsense.md, section 8)
+  router_backup: >-
+    just deploy router -e opnsense_restore=latest puts the newest backup back on it; just deploy router -e
+    opnsense_backup_accept=true keeps its configuration as the newest backup instead
+  inventory: add its group from inventory.example to inventory
   time_machine: on the Mac, Time Machine's settings and its last backup's error (scripts/runbooks/timemachine.md)
   time_machine_quota: >-
     a larger quota_gib in local.yml and just deploy truenas, or fewer weeks of weekly snapshots

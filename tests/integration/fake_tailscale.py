@@ -9,7 +9,8 @@ does not exist, and otherwise offers Tailscale's two packages; nftables is offer
 `install` installs what is missing and upgrades what the lists offer newer, unless `--no-upgrade`; `-s` only
 reports, with the simulation's `Inst` lines, and a real install prints dpkg's `Unpacking` lines. A package apt does
 not know fails with exit status 100, as the real one does. Installing `tailscale` enables and starts tailscaled, and
-upgrading it restarts tailscaled, as the package's scripts do.
+upgrading it restarts tailscaled, as the package's scripts do; installing it writes its environment file,
+$FAKE_TAILSCALE_DEFAULTS_FILE when that is set, with PORT="41641" as the package does, and never over one that is there.
 
 tailscale follows Tailscale 1.104 on Linux: `status --json` shaped as 1.104.2 prints it on a Proxmox host, with
 `BackendState`, the tailnet's MagicDNS suffix and name (for a personal tailnet, its owner's login), another device in
@@ -17,9 +18,12 @@ tailscale follows Tailscale 1.104 on Linux: `status --json` shaped as 1.104.2 pr
 `KeyExpiry` when empty, as the real one does; `get --json`, keyed by `tailscale set`'s flag names,
 with `advertise-routes` a comma-separated string as captured from a real client (1.102); `up`, which takes its key only
 as `--auth-key=file:<path>` here, and refuses, like the real one, a change of settings that does not mention every
-non-default one; `set`, with only the flags the real one takes (no `--advertise-tags`); `serve status --json`; and
+non-default one; `set`, with only the flags the real one takes (no `--advertise-tags`); `serve status --json`;
 `dns status --json`, as this machine's own Tailscale (1.102) prints it, with the state's `split_dns` as its split DNS
-routes. `nft list table` prints the table as the role wrote it, which differs from nft's own listing only in spacing.
+routes. Each peer carries the fields of how the node reaches it (`Active`, `CurAddr`, `Relay`, `PeerRelay`), as
+1.104.7 printed them on a Proxmox host behind OPNsense on 2026-12-30, the default one online and idle, and the state's
+`peers` adds more. `nft list table` prints the table as the role wrote it, which differs from nft's own
+listing only in spacing.
 Routes are approved when the state's `auto_approve` is set, standing for the policy's auto-approver. `ip link show`
 finds tailscaled's interface while tailscaled runs, named by the state's `tun` as tailscaled's --tun flag names it:
 tailscale0 by default, none with userspace-networking.
@@ -84,6 +88,9 @@ PEER_ADDRESSES = [".".join(["100", "64", "0", "21"]), ":".join(["fd7a", "115c", 
 # What the tailnet's name is for a personal tailnet: its owner's login, which just status must never show.
 TAILNET_NAME = "owner@example.com"
 DEBIAN = {"nftables": "1.1.3-1"}
+# What the package writes to /etc/default/tailscaled, which its unit reads.
+DEFAULTS_FILE = '# Set the port to listen on for incoming VPN packets.\nPORT="41641"\n\n'
+DEFAULTS_FILE += '# Extra flags you might want to pass to tailscaled.\nFLAGS=""\n'
 
 
 def fresh_state():
@@ -100,6 +107,7 @@ def fresh_state():
         "serve": {},
         "health": [],
         "split_dns": {},
+        "peers": [],
         "restarts": 0,
         "mutations": 0,
         "calls": [],
@@ -192,6 +200,9 @@ def apt_get(state, args):
             packages["installed"].update(changes)
             state["mutations"] += 1
             if "tailscale" in changes:
+                defaults = os.environ.get("FAKE_TAILSCALE_DEFAULTS_FILE")
+                if defaults and not Path(defaults).exists():
+                    Path(defaults).write_text(DEFAULTS_FILE)
                 tailscaled = state["units"].setdefault("tailscaled.service", {"enabled": False, "active": False})
                 if tailscaled["active"]:
                     state["restarts"] += 1
@@ -355,6 +366,7 @@ def status(state):
         "TailscaleIPs": NODE_ADDRESSES if running else [],
         "AllowedIPs": [a + ("/128" if ":" in a else "/32") for a in NODE_ADDRESSES] if running else [],
         "Online": running,
+        "Relay": "sfo" if running else "",
     }
     if node["tags"]:
         self["Tags"] = node["tags"]
@@ -371,7 +383,12 @@ def status(state):
         "TailscaleIPs": PEER_ADDRESSES,
         "UserID": 7,
         "Online": True,
+        "Active": False,
+        "CurAddr": "",
+        "Relay": "sfo",
+        "PeerRelay": "",
     }
+    peers = {"nodekey:peer": peer} | {f"nodekey:peer{i}": peer | more for i, more in enumerate(state["peers"], 2)}
     return {
         "Version": "1.104.1-t0example-g0example",
         "TUN": state["tun"] == "tailscale0",
@@ -382,7 +399,7 @@ def status(state):
         "Health": state["health"],
         "MagicDNSSuffix": SUFFIX,
         "CurrentTailnet": {"Name": TAILNET_NAME, "MagicDNSSuffix": SUFFIX, "MagicDNSEnabled": True},
-        "Peer": {"nodekey:peer": peer} if running else {},
+        "Peer": peers if running else {},
         "User": {"7": {"ID": 7, "LoginName": TAILNET_NAME, "DisplayName": "Owner"}} if running else {},
     }
 

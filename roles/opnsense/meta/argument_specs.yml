@@ -8,7 +8,11 @@ argument_specs:
       - With opnsense_backup_dir, it backs up the router's configuration when it changed, encrypted in OPNsense's own
         format, and refuses a router that does not descend from the newest backup.
       - With opnsense_restore, and only then, it restores a backup through the web UI, onto the router as it is known
-        or onto a fresh install, which reboots into it.
+        or onto a fresh install, which reboots into it, then installs the plugins the backup lists that it lacks.
+      - It proves its API user holds the privileges its stages need, and with opnsense_grant_privileges grants them as
+        root.
+      - With opnsense_dns_records, it keeps the router's DNS records among Unbound's host overrides; with
+        opnsense_dhcp, the LAN's DHCP on Dnsmasq, taking it over from ISC's DHCP once with opnsense_dhcp_takeover.
       - Nothing, neither the key pair nor a password, goes to a server presenting another certificate than the pinned
         one.
     options:
@@ -48,6 +52,13 @@ argument_specs:
         type: str
         default: "26.7.2"
         description: The oldest release the role runs against; an older router fails the run.
+      opnsense_tested_series:
+        type: list
+        elements: str
+        default: ["26.7"]
+        description: >-
+          The release series the role was tested on; on another, the DNS records', the DHCP's and the NAT's stages
+          refuse, and the backups still run.
       opnsense_backup_dir:
         type: str
         default: ""
@@ -89,8 +100,188 @@ argument_specs:
       opnsense_restore_wait:
         type: int
         default: 900
-        description: Seconds to wait for the router to come back on its address after a restore.
+        description: >-
+          Seconds to wait for the router to come back on its address after a restore, and after the reboot that
+          starts ISC's DHCP once its plugin is installed.
       opnsense_restore_poll:
         type: int
         default: 15
         description: Seconds between the questions while waiting.
+      opnsense_service_wait:
+        type: int
+        default: 30
+        description: Seconds to wait for a service the role restarts to run again before putting its change back.
+      opnsense_dns_records:
+        type: list
+        elements: dict
+        required: false
+        description:
+          - The router's DNS records this role keeps among Unbound's host overrides, marked as its own by opnsense_owner.
+          - A hostname of "*" is every name under the domain, the domain included.
+          - Unset (null), the role leaves Unbound alone; an empty list deletes its own records.
+        options:
+          hostname:
+            type: str
+            required: true
+            description: The host's name, or "*".
+          domain:
+            type: str
+            required: true
+            description: The domain the name is under.
+          address:
+            type: str
+            required: true
+            description: Its IPv4 or IPv6 address.
+          description:
+            type: str
+            default: ""
+            description: What it is for, written after the owner's mark.
+      opnsense_owner:
+        type: str
+        default: homeserver
+        description: What marks the router's objects as this role's own, at the start of their description.
+      opnsense_dhcp:
+        type: dict
+        required: false
+        description:
+          - The LAN's DHCP this role keeps on the router's Dnsmasq, its objects marked as its own by opnsense_owner, and
+            Unbound's forwards of its domain and reverse zone to Dnsmasq.
+          - Unset (null), the role leaves the router's DHCP alone, and refuses a router whose Dnsmasq holds its objects.
+        options:
+          interface:
+            type: str
+            required: true
+            description: The interface the pool is on, as OPNsense names it (lan).
+          range_start:
+            type: str
+            required: true
+            description: The pool's first address.
+          range_end:
+            type: str
+            required: true
+            description: The pool's last address, in the same /24.
+          domain:
+            type: str
+            required: true
+            description: The domain the machines' names are under.
+          lease_time:
+            type: int
+            required: true
+            description: The pool's leases, in seconds.
+          host_lease_time:
+            type: int
+            required: true
+            description: The leases of a machine with its own entry, in seconds.
+          hosts:
+            type: list
+            elements: dict
+            required: true
+            description: The machines Dnsmasq knows by their MAC.
+            options:
+              name:
+                type: str
+                required: true
+                description: Its name, under the domain.
+              mac:
+                type: str
+                required: true
+                description: Its MAC.
+              address:
+                type: str
+                default: ""
+                description: The address reserved for it; empty, it gets its name and an address from the pool.
+              description:
+                type: str
+                default: ""
+                description: What it is, written after the owner's mark.
+      opnsense_dhcp_takeover:
+        type: bool
+        default: false
+        description:
+          - For one run, take the LAN's DHCP over from ISC's as opnsense_gui_user, the router backed up first.
+      opnsense_tailscale_direct:
+        type: bool
+        default: false
+        description:
+          - Keep one source NAT rule of the role's own for direct tailnet connections, with Endpoint Independent on.
+          - Off, or without opnsense_tailscale_address, the role's rule is turned off when there is one.
+      opnsense_tailscale_address:
+        type: str
+        default: ""
+        description: The LAN address of the Tailscale node the rule is for; empty, the role keeps no rule.
+      opnsense_tailscale_port:
+        type: int
+        default: 41641
+        description: The UDP port that node's tailscaled listens on, the rule's source port.
+      opnsense_wan_interface:
+        type: str
+        default: wan
+        description: The WAN interface the rule translates on, as OPNsense names it.
+      opnsense_nat_min_version:
+        type: str
+        default: "26.7.2"
+        description: The first release whose source NAT has Endpoint Independent; an older router keeps no rule.
+      opnsense_nat_load_manual_rules:
+        type: bool
+        default: false
+        description:
+          - For one run, set Hybrid from Automatic though the router holds other enabled manual source NAT rules, which
+            Hybrid loads too; without it the run names them and refuses.
+      opnsense_grant_privileges:
+        type: bool
+        default: false
+        description:
+          - For one run, grant the role's API user the privileges its stages need and lacks, as opnsense_gui_user.
+  status:
+    short_description: Read the router's state and health for just status, with GETs alone, changing nothing
+    description:
+      - Runs opnsense_status and records the result in opnsense_status, for roles/status to report. Reads the
+        firmware information, the router's time, memory and disks, Unbound's service and, with opnsense_dhcp,
+        Dnsmasq's service and the leases of its hosts, and the configuration history's revisions against the newest
+        backup in opnsense_backup_dir. Starts no update check.
+      - Never fails. A router that does not answer, refuses the key or presents another certificate than
+        opnsense_api_cert_sha256 pins leaves opnsense_status without an api_host, with why in its msg, and the key goes
+        to no other server. A read refused for a privilege the key's user lacks leaves its part out and names the
+        privilege, which a run of the main entry point with opnsense_grant_privileges grants.
+    options:
+      opnsense_api_host:
+        type: str
+        default: ""
+        description: The router's address.
+      opnsense_api_port:
+        type: int
+        default: 443
+        description: HTTPS port of the router's web server.
+      opnsense_api_key:
+        type: str
+        default: ""
+        no_log: true
+        description: The key of the API key pair. Keep it in an ansible-vault file.
+      opnsense_api_secret:
+        type: str
+        default: ""
+        no_log: true
+        description: The secret of the API key pair. Keep it in an ansible-vault file.
+      opnsense_validate_certs:
+        type: bool
+        default: false
+        description: Verify the router's certificate against the controller's trusted authorities.
+      opnsense_api_cert_sha256:
+        type: str
+        default: ""
+        description: >-
+          SHA-256 fingerprint of the router's certificate; the key and secret go only to that server. Required while
+          opnsense_validate_certs is off.
+      opnsense_api_timeout:
+        type: int
+        default: 60
+        description: Seconds to wait for the connection and for each answer; the status read waits 10 at most.
+      opnsense_dhcp:
+        type: dict
+        description: >-
+          The LAN's DHCP as the main entry point takes it; its hosts' leases are read, by their MACs. Null, Dnsmasq is
+          not read.
+      opnsense_backup_dir:
+        type: str
+        default: ""
+        description: Where the router's configuration is backed up; empty, no backup is compared.

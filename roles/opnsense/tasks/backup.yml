@@ -19,7 +19,7 @@
       by {{ opnsense_backup_state.router.username }}), whose history lacks the newest backup,
       {{ opnsense_backup_state.newest }}: it was restored or reinstalled since, or it has made more revisions than it
       keeps. Nothing was backed up. To put the newest backup back on it: just deploy router -e opnsense_restore=latest.
-      To keep the router's configuration as the newest backup instead: just deploy router -e
+      To keep the router's configuration as the newest backup instead: just deploy router --tags opnsense_backup -e
       opnsense_backup_accept=true.
     quiet: true
 

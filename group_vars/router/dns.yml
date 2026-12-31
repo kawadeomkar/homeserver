@@ -1,0 +1,11 @@
+---
+# The router's DNS records, which roles/opnsense keeps among Unbound's host overrides (scripts/runbooks/opnsense.md,
+# section 7): with a cluster, every name under the apps' domain, the domain itself included, answers with Traefik's
+# address, where each app's Ingress is; without one, none, which deletes a record a cluster left. Home Assistant keeps
+# the name its DHCP reservation gives it in the router's own domain, which must differ from the apps'.
+opnsense_dns_records: >-
+  {{ [{'hostname': '*',
+       'domain': kubernetes_domain | default(kubernetes_domain_default, true) | string | trim | lower,
+       'address': kubernetes_lb_traefik_ip | string | trim,
+       'description': "the apps' domain, to Traefik"}]
+     if kubernetes_present | bool and kubernetes_lb_traefik_ip | default('', true) | string | trim else [] }}
