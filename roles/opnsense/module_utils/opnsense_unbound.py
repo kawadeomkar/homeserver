@@ -9,7 +9,8 @@ the domain's own `local-data` (src/etc/inc/plugins.inc.d/unbound.inc, unbound_ad
 under the domain, and the domain itself, answers with its address. Unbound refuses to start with a zone declared twice
 or with a name inside a redirect zone, and then answers nothing on the LAN. The same function declares the router's
 own domain as a zone, and writes the router's own name under it, or under the domain ISC's DHCP gives an interface
-it serves. So a wildcard for either domain is refused before anything is written, and so is one for a domain that
+it serves; and Unbound forwards the domain Dnsmasq's DHCP gives to Dnsmasq, where a wildcard would answer in its
+place. So a wildcard for any of those domains is refused before anything is written, and so is one for a domain that
 holds another override or an alias of one: search_host_override lists an override's aliases under its `_children`,
 an alias without a hostname or a domain taking its override's.
 """
@@ -168,8 +169,9 @@ def conflicts(rows, wanted, owner, router_domains):
         if zone in domains:
             problems.append(
                 f"{zone} is the router's own domain or a DHCP domain, under which Unbound already answers for the "
-                "router's own name: a wildcard for it would stop Unbound. Give the apps another domain "
-                "(kubernetes_domain in group_vars/all/local.yml)."
+                "router's own name, or which it forwards to Dnsmasq for the LAN's machines: a wildcard for it would "
+                "stop Unbound, or answer in their place. Give the apps another domain (kubernetes_domain in "
+                "group_vars/all/local.yml)."
             )
         for row in rows:
             if str(row.get("enabled", "1")) != "1":

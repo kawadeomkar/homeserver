@@ -1,18 +1,24 @@
 """A stateful stand-in for OPNsense 26.7's HTTPS API and the one web UI page roles/opnsense uses, for the role tests.
 
 It serves what roles/opnsense calls, in the shapes OPNsense's source gives them (opnsense/core stable/26.7:
-FirmwareController::infoAction; BackupController's backups and download; www/diag_backup.php's restore, behind the
-login form of www/authgui.inc and the CSRF check of www/csrf.inc), and answers anything else 404, so an unexpected call
-fails the test. The API takes the key pair as HTTP basic authentication, and a wrong one is answered 401; the web UI
-takes root's password through the login form, and refuses any POST without the session's CSRF token, 403. An uploaded
-configuration is decrypted with the openssl command, as the router decrypts it, so the role's encryption is proven
-against openssl itself. Every request is logged with whether it carried credentials, so a test can prove none reached
-a server whose certificate was not the pinned one.
+FirmwareController's info, remove, syncPlugins and upgradestatus; BackupController's backups and download; Unbound's
+host overrides, query forwards and service; Dnsmasq's settings, hosts, ranges, service and leases (Dnsmasq.php's
+validations); the auth module's API keys and privileges; SystemController's reboot; and opnsense/plugins' os-isc-dhcp
+service and leases; www/diag_backup.php's restore, behind the login form of www/authgui.inc and the CSRF check of
+www/csrf.inc), and answers anything else 404, so an unexpected call fails the test. The API takes the key pair as HTTP
+basic authentication, and a wrong one is answered 401; the key's user reaches only the modules its privileges name
+(each module's ACL.xml), 403 otherwise. The web UI takes root's password through the login form, and refuses any POST
+without the session's CSRF token, 403; root's session may call the API too, each POST carrying the token as
+X-CSRFToken (ApiControllerBase), as roles/opnsense does for what no privilege grants: ISC's service, the reboot, the API
+keys and the privileges. An uploaded configuration is decrypted with the openssl command, as the router decrypts it, so
+the role's encryption is proven against openssl itself. Every request is logged with whether it carried credentials,
+so a test can prove none reached a server whose certificate was not the pinned one.
 
 Two ports stand for the router's two addresses: --port, its own, where the router as it is known answers with the
 pinned certificate, and --bootstrap-port, where a fresh install answers with a certificate of its own. While the
 state says the router is fresh, its own address drops every connection; once a restore has rebooted it, the
-bootstrap address does, and the own address drops connections for `reboot_seconds` first.
+bootstrap address does, and the own address drops connections for `reboot_seconds` first, as after a reboot the API
+asks for.
 
 State lives in a JSON file that is re-read for every request, so a test can change it between runs.
 
@@ -36,6 +42,7 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -68,33 +75,166 @@ HOST_FIELDS = (
     "description",
 )
 UNBOUND = "/api/unbound/settings/"
+DNSMASQ = "/api/dnsmasq/settings/"
+FIRMWARE = "/api/core/firmware/"
+ISC = "/api/dhcpv4/"
 LOCK = threading.Lock()
+# The API key's user, another user and a group, by the uuids the auth model keys them by.
+KEY_USER = ("homeserver", "8a1c5d2e-0000-4000-8000-00000000c0de")
+OTHER_USER = ("backups", "8a1c5d2e-0000-4000-8000-0000000000b2")
+ADMINS = ("admins", "1999")
+# Each module's privilege, by the start of the paths its ACL.xml lets in. ISC's service, the auth module and anything
+# else name none the key holds: only root's session reaches them.
+ACL = (
+    ("/api/core/firmware/", "page-system-firmware-manualupdate"),
+    ("/api/core/backup/", "page-diagnostics-configurationhistory"),
+    ("/api/unbound/", "page-services-unbound"),
+    ("/api/dnsmasq/", "page-services-dnsforwarder"),
+)
+# The fields of Dnsmasq's hosts and ranges and of Unbound's forwards, as the models name them, with their defaults.
+DNSMASQ_HOST = {"host": "", "domain": "", "local": "0", "ip": "", "cnames": "", "client_id": "", "hwaddr": ""}
+DNSMASQ_HOST |= {"lease_time": "", "ignore": "0", "set_tag": "", "descr": "", "comments": "", "aliases": ""}
+DNSMASQ_RANGE = {"interface": "", "set_tag": "", "start_addr": "", "end_addr": "", "subnet_mask": "", "constructor": ""}
+DNSMASQ_RANGE |= {"mode": "", "prefix_len": "", "lease_time": "", "domain_type": "range", "domain": "", "nosync": "0"}
+DNSMASQ_RANGE |= {"ra_mode": "", "ra_priority": "", "ra_mtu": "", "ra_interval": "", "ra_router_lifetime": ""}
+DNSMASQ_RANGE |= {"description": ""}
+DOT = {"enabled": "1", "type": "forward", "domain": "", "server": "", "port": "", "verify": ""}
+DOT |= {"forward_tcp_upstream": "0", "forward_first": "0", "description": ""}
+DNSMASQ_GENERAL = {"enable": "0", "port": "", "interface": "", "no_resolv": "0"}
+DNSMASQ_DHCP = {
+    "fqdn": "0",
+    "domain": "",
+    "local": "0",
+    "authoritative": "0",
+    "default_fw_rules": "1",
+    "host_ping": "0",
+}
+INTERFACES = {"lan": "LAN", "wan": "WAN"}
 
 
-def config(hostname, revision_time, description, marker="", domain=DOMAIN, dhcp_domains=(), hosts=()):
-    """A configuration file as the router keeps it, small, its revision stamped as Config::save() stamps it: the
-    router's domain, its DHCP domains and Unbound's host overrides, which the role reads."""
-    dhcp = "".join(f"    <lan{i}><domain>{d}</domain></lan{i}>\n" for i, d in enumerate(dhcp_domains))
+def fields_xml(fields):
+    return "".join(f"<{k}>{html.escape(str(v))}</{k}>" for k, v in fields.items())
+
+
+def element(tag, fields, attrs=""):
+    return f"<{tag}{attrs}>{fields_xml(fields)}</{tag}>"
+
+
+def config(hostname, revision_time, description, marker="", state=None):
+    """A configuration file as the router keeps it, small, its revision stamped as Config::save() stamps it: what the
+    role reads of it (the router's domain, ISC's DHCP per interface, the plugins it lists, Kea's switch, Unbound's host
+    overrides and forwards, Dnsmasq), from the router's state, so a restore brings the state back from it."""
+    state = state or initial_view()
+    isc = state.get("isc", {})
+    dhcp = "".join(f"    <lan{i}><domain>{d}</domain></lan{i}>\n" for i, d in enumerate(state.get("dhcp_domains", [])))
+    for name, given in isc.get("serves", {}).items():
+        dhcp += (
+            f"    <{name}><enable>1</enable><range><from>{given['from']}</from><to>{given['to']}</to></range>"
+            f"<domain>{given.get('domain', '')}</domain></{name}>\n"
+        )
+    unbound = state.get("unbound", {})
     overrides = "".join(
-        f'      <host uuid="{h["uuid"]}">'
-        + "".join(f"<{k}>{html.escape(str(h[k]))}</{k}>" for k in HOST_FIELDS)
-        + "</host>\n"
-        for h in hosts
+        "      " + element("host", {k: h[k] for k in HOST_FIELDS}, f' uuid="{h["uuid"]}"') + "\n"
+        for h in unbound.get("hosts", [])
     )
+    dots = "".join(
+        "      " + element("dot", {k: d[k] for k in DOT}, f' uuid="{d["uuid"]}"') + "\n"
+        for d in unbound.get("dots", [])
+    )
+    dnsmasq = state.get("dnsmasq") or initial_dnsmasq()
+    general = {k: dnsmasq["settings"][k] for k in DNSMASQ_GENERAL}
+    hosts = "".join(
+        "    " + element("hosts", {k: h[k] for k in DNSMASQ_HOST}, f' uuid="{h["uuid"]}"') + "\n"
+        for h in dnsmasq["hosts"]
+    )
+    ranges = "".join(
+        "    " + element("dhcp_ranges", {k: r[k] for k in DNSMASQ_RANGE}, f' uuid="{r["uuid"]}"') + "\n"
+        for r in dnsmasq["ranges"]
+    )
+    plugins = ",".join(state.get("configured", []))
+    kea = "1" if state.get("kea") else "0"
     return (
         '<?xml version="1.0"?>\n<opnsense>\n  <revision>\n'
         f"    <username>root@192.0.2.5</username>\n    <time>{revision_time}</time>\n"
         f"    <description>{html.escape(description)}</description>\n  </revision>\n"
-        f"  <system>\n    <hostname>{hostname}</hostname>\n    <domain>{domain}</domain>\n"
-        f"    <marker>{marker}</marker>\n  </system>\n"
+        f"  <system>\n    <hostname>{hostname}</hostname>\n    <domain>{state.get('domain', DOMAIN)}</domain>\n"
+        f"    <marker>{marker}</marker>\n    <firmware><plugins>{plugins}</plugins></firmware>\n  </system>\n"
         f"  <dhcpd>\n{dhcp}  </dhcpd>\n"
+        f'  <dnsmasq version="1.0.9">\n    {fields_xml(general)}\n'
+        f"    {element('dhcp', dnsmasq['settings']['dhcp'])}\n{hosts}{ranges}  </dnsmasq>\n"
         f"  <OPNsense>\n    <unboundplus>\n      <general><enabled>1</enabled></general>\n    <hosts>\n{overrides}"
-        "    </hosts>\n    </unboundplus>\n  </OPNsense>\n"
+        f"    </hosts>\n    <dots>\n{dots}    </dots>\n    </unboundplus>\n"
+        f"    <Kea><dhcp4><general><enabled>{kea}</enabled></general></dhcp4></Kea>\n  </OPNsense>\n"
         f"  <users><user><name>homeserver</name><password>{CONFIG_SECRET}</password></user></users>\n</opnsense>\n"
     )
 
 
-def revision(content_host, seconds, description, marker="", **content):
+def parse_config(content):
+    """What config() wrote, read back from a configuration file: the parts of the state a restore replaces. None
+    when it holds none of them (a file of another shape)."""
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        return None
+    if root.find("./dnsmasq") is None:
+        return None
+    serves, dhcp_domains = {}, []
+    for node in root.findall("./dhcpd/*"):
+        if node.find("enable") is not None:
+            serves[node.tag] = {
+                "from": node.findtext("range/from") or "",
+                "to": node.findtext("range/to") or "",
+                "domain": node.findtext("domain") or "",
+            }
+        elif node.findtext("domain"):
+            dhcp_domains.append(node.findtext("domain"))
+
+    def rows(path, fields):
+        return [{"uuid": n.get("uuid")} | {k: n.findtext(k) or "" for k in fields} for n in root.findall(path)]
+
+    settings = {k: root.findtext(f"./dnsmasq/{k}") or "" for k in DNSMASQ_GENERAL}
+    settings["dhcp"] = {k: root.findtext(f"./dnsmasq/dhcp/{k}") or "" for k in DNSMASQ_DHCP}
+    plugins = [p for p in (root.findtext("./system/firmware/plugins") or "").split(",") if p]
+    return {
+        "domain": root.findtext("./system/domain") or DOMAIN,
+        "dhcp_domains": dhcp_domains,
+        "serves": serves,
+        "configured": plugins,
+        "kea": root.findtext("./OPNsense/Kea/dhcp4/general/enabled") == "1",
+        "hosts": rows("./OPNsense/unboundplus/hosts/host", HOST_FIELDS),
+        "dots": rows("./OPNsense/unboundplus/dots/dot", DOT),
+        "dnsmasq": {
+            "settings": settings,
+            "hosts": rows("./dnsmasq/hosts", DNSMASQ_HOST),
+            "ranges": rows("./dnsmasq/dhcp_ranges", DNSMASQ_RANGE),
+        },
+    }
+
+
+def hosts_file(state):
+    """/var/etc/dnsmasq-hosts as OPNsense 26.7 writes it from Dnsmasq's hosts (_dnsmasq_add_host_entries in
+    plugins.inc.d/dnsmasq.inc, aliases left out): a line for each address of a named host, "address name.domain name"
+    with a domain and "address name" without. dnsmasq answers a reverse lookup with a line's first name."""
+    lines = []
+    for host in state["dnsmasq"]["hosts"]:
+        for address in filter(None, str(host.get("ip") or "").split(",")):
+            if address.startswith("::") or not host.get("host") or host["host"] == "*":
+                continue
+            names = f"{host['host']}.{host['domain']} {host['host']}" if host.get("domain") else host["host"]
+            lines.append(f"{address}\t{names}\n")
+    return "".join(lines)
+
+
+def initial_dnsmasq():
+    return {"settings": DNSMASQ_GENERAL | {"dhcp": dict(DNSMASQ_DHCP)}, "hosts": [], "ranges": []}
+
+
+def initial_view():
+    """What a configuration holds before the state does: the factory's."""
+    return {"domain": DOMAIN, "configured": [], "isc": {"serves": {}}, "dnsmasq": initial_dnsmasq()}
+
+
+def revision(content_host, seconds, description, marker="", state=None):
     """A history entry: the id Config::backup() names the file by, the revision time it stamps (%0.2f) and the file."""
     revision_time = f"{seconds:0.2f}"
     return {
@@ -102,15 +242,17 @@ def revision(content_host, seconds, description, marker="", **content):
         "time": revision_time,
         "description": description,
         "username": "root@192.0.2.5",
-        "content": config(content_host, revision_time, description, marker, **content),
+        "content": config(content_host, revision_time, description, marker, state),
     }
 
 
 def initial_state(version=RELEASE, plugins=("os-isc-dhcp",), revisions=3):
-    """A router as it is known, on `version` with `plugins`, a few revisions in its history, the newest last."""
+    """A router as it is known, on `version` with `plugins`, a few revisions in its history, the newest last. ISC's
+    DHCP is installed but serves no interface, and Dnsmasq is off: a test that wants ISC serving the LAN says so
+    (isc_serves)."""
     sets = version.split("_", 1)[0]
     start = time.time() - 3600
-    return {
+    state = {
         "version": version,
         "series": ".".join(version.split(".")[:2]),
         "packages": {"base": sets, "kernel": sets, "opnsense": version, "php83": "8.3.36", "unbound": "1.24.1"},
@@ -118,53 +260,93 @@ def initial_state(version=RELEASE, plugins=("os-isc-dhcp",), revisions=3):
         # A plugin the router offers but has not installed, which the role must not report.
         "available": {"os-tailscale": "1.4", "os-ddclient": "1.29"},
         "fresh": False,
-        "history": [
-            revision("router", start + 60 * i, f"/system_general.php made changes {i}") for i in range(revisions)
-        ],
+        "history": [],
         "root_password": ROOT_PASSWORD,
         "interface_mismatch": False,
         "reboot_seconds": 1,
         "down_until": 0,
-        "restores": [],
+        # The reboots asked for through the API (SystemController::rebootAction); ignore_reboot: it answers ok and
+        # stays up.
+        "reboots": 0,
+        "ignore_reboot": False,
         # drop_after: a path (a prefix of one); once a request for it has been answered, every request is dropped
         # (dropping) until a test clears both, as when the router or the controller goes away half way through a run.
         "drop_after": "",
         "dropping": False,
+        "restores": [],
         "domain": DOMAIN,
         "dhcp_domains": [],
-        # Unbound's host overrides and their aliases as saved, and the overrides as the running Unbound serves them
-        # (the last apply that started it; None while it is stopped). privileged: the key's user has "Services:
-        # Unbound"; readonly: it has "Deny config write"; fail_starts: how many applies to come Unbound fails to start
-        # after.
+        # Unbound's host overrides and their aliases as saved, and the overrides and query forwards as the running
+        # Unbound serves them (the last apply that started it; None while it is stopped). privileged: the key's user
+        # has "Services: Unbound"; readonly: it has "Deny config write"; fail_starts: how many applies to come Unbound
+        # fails to start after; refuse_forward: a domain whose forward it refuses to add or set, so a write fails after
+        # others.
         "unbound": {
             "hosts": [],
             "aliases": [],
+            "dots": [],
             "running": [],
+            "running_dots": [],
             "applies": 0,
-            "privileged": True,
             "readonly": False,
             "fail_starts": 0,
+            "refuse_forward": "",
+        },
+        # The plugins system.firmware.plugins lists, which firmware/info marks configured and syncPlugins installs.
+        "configured": list(plugins),
+        "kea": False,
+        # ISC's DHCP: the interfaces its configuration enables, each {from, to, domain}; whether dhcpd runs; its leases
+        # ({address, mac, state, hostname, if}); fail_stop: it does not stop when asked; prepared: whether its chroot,
+        # /var/dhcpd, is there. The plugin's dhcp and local hooks make it, which a boot runs and its service's start
+        # does not, so a start finds it only after a boot with the plugin installed; pkg's removal leaves it.
+        "isc": {"serves": {}, "running": False, "leases": [], "fail_stop": False, "prepared": "os-isc-dhcp" in plugins},
+        # Dnsmasq: its settings, hosts and ranges as saved; whether it runs; fail_starts: how many restarts to come it
+        # fails; the MACs of the LAN's machines, which it leases an address to while it serves DHCP.
+        "dnsmasq": initial_dnsmasq() | {"running": False, "applies": 0, "fail_starts": 0, "clients": []},
+        # Firmware jobs: the log upgradestatus reads; the job under way; locked: another job holds the lock, so a new
+        # one never starts; fail: a job ("REMOVE", "SYNC") whose pkg commands fail, though it logs ***DONE***.
+        "firmware": {"log": "", "job": None, "locked": False, "fail": ""},
+        # Each privilege's holders: user uuids and group ids (the auth model's Priv). The key's user holds every one
+        # the role may need; another user and a group hold some too, which a grant must keep.
+        "privileges": {
+            priv: {
+                "users": [KEY_USER[1]] + ([OTHER_USER[1]] if "configurationhistory" in priv else []),
+                "groups": [ADMINS[1]],
+            }
+            for _, priv in ACL
         },
     }
+    state["history"] = [
+        revision("router", start + 60 * i, f"/system_general.php made changes {i}", state=state)
+        for i in range(revisions)
+    ]
+    return state
+
+
+def isc_serves(state, interface="lan", start="192.0.2.100", end="192.0.2.199", domain=""):
+    """ISC's DHCP serving an interface with that range, running, as a saved revision."""
+    state["isc"]["serves"][interface] = {"from": start, "to": end, "domain": domain}
+    state["isc"]["running"] = True
+    return save_revision(state, "/services_dhcp.php made changes")
+
+
+def holds(state, privilege, user=KEY_USER):
+    return user[1] in state["privileges"][privilege]["users"]
 
 
 def fresh_state(**more):
-    """A freshly installed router: no API key, root's password from the installer, a factory configuration."""
-    state = initial_state(**more)
+    """A freshly installed router: no API key, root's password from the installer, a factory configuration, and no
+    os-isc-dhcp, which 26.7's installer leaves out (the lab router's factory image, 2026-12-29)."""
+    state = initial_state(**({"plugins": ()} | more))
     state["fresh"] = True
     state["history"] = [revision("OPNsense", time.time() - 60, "Factory configuration")]
     return state
 
 
 def save_revision(state, description, marker=""):
-    """A change made on the router: a new revision, as any save in the web UI makes one."""
+    """A change made on the router: a new revision of its state, as any save in the web UI or the API makes one."""
     seconds = max(float(h["id"][7:-4]) for h in state["history"]) + 1
-    content = {
-        "domain": state.get("domain", DOMAIN),
-        "dhcp_domains": state.get("dhcp_domains", []),
-        "hosts": state.get("unbound", {}).get("hosts", []),
-    }
-    state["history"].append(revision("router", seconds, description, marker, **content))
+    state["history"].append(revision("router", seconds, description, marker, state=state))
     return state
 
 
@@ -235,13 +417,114 @@ def unbound_starts(state):
     return len(zones) == len(set(zones)) and state["domain"] not in zones and not beneath
 
 
+def dnsmasq_host_problems(host, others):
+    """Dnsmasq.php's checks of a host: a DHCP host (one with a MAC or client id) needs a name or an address, takes one
+    IPv4 address, no wildcard name, and no address another DHCP host has."""
+    problems = {}
+    if host["hwaddr"] or host["client_id"]:
+        addresses = [a for a in host["ip"].split(",") if a]
+        taken = {a for other in others if other["hwaddr"] or other["client_id"] for a in other["ip"].split(",") if a}
+        for address in addresses:
+            if address in taken:
+                problems["host.ip"] = f"'{address}' is already used in another DHCP host entry."
+        if len([a for a in addresses if ":" not in a]) > 1:
+            problems["host.ip"] = "For IPv4 dhcp reservations, only a single address is allowed."
+        if not host["host"] and not addresses:
+            text = "At least a hostname or IP address must be provided for DHCP reservations."
+            problems |= {"host.host": text, "host.ip": text}
+        if host["host"] == "*":
+            problems["host.host"] = "Wildcard entries are not allowed for DHCP reservations."
+    elif not host["host"] or not host["ip"]:
+        text = "Both hostname and IP address are required for host overrides."
+        problems |= {"host.host": text, "host.ip": text}
+    return problems
+
+
+def dnsmasq_range_problems(entry, others):
+    """Dnsmasq.php's checks of a range that the role's could meet."""
+    problems = {}
+    if entry["domain"] and entry["domain_type"] == "interface" and not entry["interface"]:
+        problems["range.domain_type"] = "A domain of type 'Interface' requires an interface to be selected."
+    if not entry["end_addr"] and entry["mode"] != "static":
+        problems["range.end_addr"] = "End address may only be left empty for static ipv4 ranges."
+    return problems
+
+
+def dnsmasq_leases(state):
+    """What Dnsmasq leases the LAN's machines: a host entry's address at its MAC, else the next address of the pool."""
+    dnsmasq = state["dnsmasq"]
+    pool = next(iter(dnsmasq["ranges"]), None)
+    taken = {h["ip"] for h in dnsmasq["hosts"] if h["ip"]}
+    free = []
+    if pool:
+        first, last = ipaddress.IPv4Address(pool["start_addr"]), ipaddress.IPv4Address(pool["end_addr"])
+        free = [
+            str(ipaddress.IPv4Address(n))
+            for n in range(int(first), int(last) + 1)
+            if str(ipaddress.IPv4Address(n)) not in taken
+        ]
+    rows = []
+    for mac in dnsmasq["clients"]:
+        host = next((h for h in dnsmasq["hosts"] if mac in h["hwaddr"].split(",")), None)
+        address = host["ip"] if host and host["ip"] else (free.pop(0) if free else "")
+        if address:
+            rows.append(
+                {
+                    "expire": int(time.time()) + 86400,
+                    "hwaddr": mac,
+                    "iaid": "",
+                    "address": address,
+                    "hostname": host["host"] if host else "*",
+                    "client_id": "",
+                    "if": "igc1",
+                    "if_descr": "LAN",
+                    "mac_info": "",
+                    "lease_type": "ipv4",
+                }
+            )
+    return rows
+
+
+def apply_config(state, content):
+    """A restored configuration replaces what the state keeps of one; the plugins installed stay, as pkg keeps them.
+    Then the services start as the router's boot starts them (boot)."""
+    parsed = parse_config(content)
+    if parsed is None:
+        return
+    state["domain"], state["dhcp_domains"] = parsed["domain"], parsed["dhcp_domains"]
+    state["configured"], state["kea"] = parsed["configured"], parsed["kea"]
+    state["isc"]["serves"] = parsed["serves"]
+    state["unbound"]["hosts"], state["unbound"]["dots"] = parsed["hosts"], parsed["dots"]
+    state["dnsmasq"].update(parsed["dnsmasq"])
+    boot(state)
+
+
+def boot(state):
+    """What the router's boot starts: ISC's DHCP where installed and enabled, once its dhcp hook has made the chroot;
+    Dnsmasq when enabled and dhcpd leaves it the DHCP port; Unbound when its overrides let it."""
+    isc = state["isc"]
+    isc["prepared"] = isc["prepared"] or "os-isc-dhcp" in state["plugins"]
+    isc["running"] = "os-isc-dhcp" in state["plugins"] and bool(isc["serves"])
+    dnsmasq = state["dnsmasq"]
+    dnsmasq["running"] = dnsmasq["settings"]["enable"] == "1" and not (state["isc"]["running"] and dnsmasq["ranges"])
+    start_unbound(state, unbound_starts(state))
+
+
+def start_unbound(state, started):
+    """Unbound as an apply or a boot leaves it: serving the saved overrides and forwards, or stopped."""
+    unbound = state["unbound"]
+    unbound["running"] = [dict(h) for h in unbound["hosts"]] if started else None
+    unbound["running_dots"] = [dict(d) for d in unbound["dots"]] if started else None
+
+
 def running(state):
     """The newest history entry, which is the running configuration."""
     return max(state["history"], key=lambda h: float(h["id"][7:-4]))
 
 
-def entry(name, version, installed, repository="OPNsense"):
-    """A row of firmware/info's package or plugin list: every value a string, as the PHP builds it."""
+def entry(name, version, installed, repository="OPNsense", configured=None):
+    """A row of firmware/info's package or plugin list: every value a string, as the PHP builds it. A plugin is
+    configured when system.firmware.plugins lists it, installed or not."""
     return {
         "name": name,
         "version": version,
@@ -255,7 +538,7 @@ def entry(name, version, installed, repository="OPNsense"):
         "provided": "1",
         "installed": "1" if installed else "0",
         "path": f"{repository}/opnsense/{name}",
-        "configured": "1" if installed else "0",
+        "configured": "1" if (installed if configured is None else configured) else "0",
     }
 
 
@@ -263,8 +546,15 @@ def firmware_info(state):
     packages = [entry(n, v, True) for n, v in state["packages"].items()]
     packages += [entry(n, v, True) for n, v in state["plugins"].items()]
     packages += [entry(n, v, False) for n, v in state["available"].items()]
-    plugins = [entry(n, v, True) | {"tier": "2"} for n, v in state["plugins"].items()]
-    plugins += [entry(n, v, False) | {"tier": "3"} for n, v in state["available"].items()]
+    configured = state.get("configured", list(state["plugins"]))
+    plugins = [entry(n, v, True, configured=n in configured) | {"tier": "2"} for n, v in state["plugins"].items()]
+    plugins += [entry(n, v, False, configured=n in configured) | {"tier": "3"} for n, v in state["available"].items()]
+    # A plugin the configuration lists that is neither installed nor offered: listed, not installed (infoAction).
+    plugins += [
+        entry(n, "1.0", False, configured=True) | {"tier": "2"}
+        for n in configured
+        if n not in state["plugins"] and n not in state["available"]
+    ]
     return {
         "product_id": "opnsense",
         "product_version": state["version"],
@@ -439,12 +729,35 @@ def handler(state_path, call_log, sessions, address):
                     self.save(after)
 
         def api(self, state, body=b""):
+            """ApiControllerBase's authentication: the key pair, or a logged-in web session, whose POSTs must carry
+            its CSRF token as X-CSRFToken. The key's user reaches only what its privileges name; root reaches all."""
             authorization = self.headers.get("Authorization")
-            self.log(credentials=authorization is not None)
-            if state["fresh"] or authorization != expected:
+            cookie = self.headers.get("Cookie") or ""
+            sid = dict(p.strip().split("=", 1) for p in cookie.split(";") if "=" in p).get("PHPSESSID")
+            session = sessions.get(sid) if authorization is None else None
+            root = authorization is None and bool(session and session["user"])
+            bad_token = root and self.command != "GET" and self.headers.get("X-CSRFToken") != session["token"]
+            self.log(credentials=authorization is not None or root, **({"csrf": False} if bad_token else {}))
+            forbidden = json.dumps({"status": 403, "message": "Forbidden"})
+            if state["fresh"] or (authorization != expected and not root):
                 self.send(401, json.dumps({"status": 401, "message": "Authentication Failed"}))
                 return
-            if self.command == "GET" and self.path == "/api/core/firmware/info":
+            if bad_token:
+                self.send(403, forbidden)
+                return
+            if not root:
+                privilege = next((priv for start, priv in ACL if self.path.startswith(start)), None)
+                if privilege is None or not holds(state, privilege):
+                    self.send(403, forbidden)
+                    return
+                if state["unbound"]["readonly"] and self.command == "POST" and "/service/" not in self.path:
+                    # Config::save() refuses for a user with user-config-readonly, which 26.7 enforces on the API.
+                    denied = "User homeserver denied for write access (user-config-readonly set)"
+                    self.send(500, json.dumps({"errorMessage": denied, "errorTitle": "General access"}))
+                    return
+            if self.path.startswith(FIRMWARE):
+                self.firmware(state)
+            elif self.command == "GET" and self.path == "/api/core/firmware/info":
                 self.send(200, json.dumps(firmware_info(state)))
             elif self.command == "GET" and self.path == "/api/core/backup/backups/this":
                 self.send(200, json.dumps(backups(state)))
@@ -455,16 +768,82 @@ def handler(state_path, call_log, sessions, address):
                 self.send(200, found["content"] if found else b"", "application/octet-stream")
             elif self.path.startswith("/api/unbound/"):
                 self.unbound(state, body)
+            elif self.path.startswith("/api/dnsmasq/"):
+                self.dnsmasq(state, body)
+            elif self.path.startswith(ISC) and "os-isc-dhcp" in state["plugins"]:
+                self.isc(state)
+            elif self.path.startswith("/api/auth/"):
+                self.auth(state, body)
+            elif self.command == "POST" and self.path == "/api/core/system/reboot":
+                # rebootAction answers, then configd reboots the router, which boots as a restore's reboot does.
+                state["reboots"] += 1
+                if not state["ignore_reboot"]:
+                    boot(state)
+                    state["down_until"] = time.time() + state["reboot_seconds"]
+                self.done(state, {"status": "ok"})
             else:
-                self.send(404, json.dumps({"errorMessage": "Endpoint not found", "errorTitle": "Error"}))
+                self.not_found()
+
+        def not_found(self):
+            self.send(404, json.dumps({"errorMessage": "Endpoint not found", "errorTitle": "Error"}))
+
+        def done(self, state, answer):
+            with LOCK:
+                self.save(state)
+            self.send(200, json.dumps(answer))
+
+        def firmware(self, state):
+            """FirmwareController: info, the probe's running, and the jobs remove and syncPlugins, which configd
+            starts in the background under flock -n (launcher.sh), so the answer comes first; upgradestatus reads
+            their log, which starts ***GOT REQUEST TO <job>*** and ends ***DONE*** whether pkg worked or not."""
+            jobs = state["firmware"]
+            path = self.path.split("?", 1)[0]
+            if self.command == "GET" and path == FIRMWARE + "info":
+                self.send(200, json.dumps(firmware_info(state)))
+            elif self.command == "GET" and path == FIRMWARE + "running":
+                self.send(200, json.dumps({"status": "busy" if jobs["job"] else "ready"}))
+            elif self.command == "POST" and (path.startswith(FIRMWARE + "remove/") or path == FIRMWARE + "syncPlugins"):
+                if not jobs["locked"]:
+                    request = "SYNC" if path.endswith("syncPlugins") else "REMOVE"
+                    jobs["job"] = {"request": request, "package": path.rsplit("/", 1)[-1], "polls": 1}
+                    jobs["log"] = f"***GOT REQUEST TO {request}***\n"
+                self.done(state, {"status": "ok", "msg_uuid": str(uuid.uuid4())})
+            elif self.command == "GET" and path == FIRMWARE + "upgradestatus":
+                job = jobs["job"]
+                if job and job["polls"] > 0:
+                    job["polls"] -= 1
+                    jobs["log"] += "Updating OPNsense repository catalogue...\n"
+                elif job:
+                    self.finish(state, job)
+                    jobs["job"] = None
+                    jobs["log"] += "***DONE***\n"
+                log = jobs["log"]
+                status = "error" if not log else "done" if "***DONE***" in log else "running"
+                self.done(state, {"status": status, "log": log})
+            else:
+                self.not_found()
+
+        def finish(self, state, job):
+            """What a job's pkg commands leave: remove.sh's pkg remove and register.php remove, which drops the
+            plugin from system.firmware.plugins; sync.sh's install of every listed plugin not installed."""
+            if state["firmware"]["fail"] == job["request"]:
+                state["firmware"]["log"] += "pkg: an error occurred\n"
+                return
+            if job["request"] == "REMOVE":
+                state["plugins"].pop(job["package"], None)
+                state["configured"] = [p for p in state["configured"] if p != job["package"]]
+                save_revision(state, f"Plugin {job['package']} removed")
+            else:
+                for name in state["configured"]:
+                    state["plugins"].setdefault(name, "1.0")
 
         def unbound(self, state, body):
             """Unbound's host overrides and its apply, as 26.7's SettingsController and ServiceController answer."""
             unbound = state["unbound"]
-            if not unbound["privileged"]:
-                self.send(403, json.dumps({"status": 403, "message": "Forbidden"}))
-                return
             path = self.path.split("?", 1)[0]
+            if "_forward" in path:
+                self.forwards(state, path, body)
+                return
             if path == UNBOUND + "search_host_override":
                 # searchHostOverrideAction: each override's aliases under its _children, as copies of the override
                 # with the alias's uuid, enabled, hostname, domain and description.
@@ -486,12 +865,7 @@ def handler(state_path, call_log, sessions, address):
                 self.send(200, json.dumps({"status": status, "widget": {}}))
                 return
             if self.command != "POST":
-                self.send(404, json.dumps({"errorMessage": "Endpoint not found", "errorTitle": "Error"}))
-                return
-            if unbound["readonly"] and path != "/api/unbound/service/reconfigure":
-                # Config::save() refuses for a user with user-config-readonly, which 26.7 enforces on the API.
-                denied = "User homeserver denied for write access (user-config-readonly set)"
-                self.send(500, json.dumps({"errorMessage": denied, "errorTitle": "General access"}))
+                self.not_found()
                 return
             given = json.loads(body or b"{}").get("host") or {}
             target = path.rsplit("/", 1)[-1]
@@ -522,14 +896,230 @@ def handler(state_path, call_log, sessions, address):
                 # Stop, then start: what runs after is the saved overrides, or nothing when Unbound refused them. The
                 # answer is ok either way: unbound.inc starts Unbound in the background, and pluginctl -c exits 0.
                 unbound["applies"] += 1
-                started = unbound_starts(state)
-                unbound["running"] = [dict(h) for h in unbound["hosts"]] if started else None
+                start_unbound(state, unbound_starts(state))
                 answer = {"status": "ok"}
+            elif path == "/api/unbound/service/stop":
+                start_unbound(state, False)
+                answer = {"response": ""}
             else:
                 answer = {"result": "failed"}
-            with LOCK:
-                self.save(state)
-            self.send(200, json.dumps(answer))
+            self.done(state, answer)
+
+        def forwards(self, state, path, body):
+            """Unbound's query forwards: its "dots" of type forward. searchForwardAction lists those alone, and the add
+            and set actions force the type (SettingsController); the model wants a domain and a server address."""
+            dots = state["unbound"]["dots"]
+            target = path.rsplit("/", 1)[-1]
+            found = next((d for d in dots if d["uuid"] == target), None)
+            given = {k: str(v) for k, v in (json.loads(body or b"{}").get("dot") or {}).items() if k in DOT}
+            if self.command == "GET" and path == UNBOUND + "search_forward":
+                rows = [d for d in dots if d["type"] == "forward"]
+                self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+                return
+            if self.command == "GET" and path.startswith(UNBOUND + "get_forward/"):
+                # getForwardAction: one forward, every field, or an empty list for an unknown uuid.
+                self.send(200, json.dumps({"dot": {k: v for k, v in found.items() if k != "uuid"}} if found else []))
+                return
+            if self.command != "POST":
+                self.not_found()
+                return
+            if path == UNBOUND + "add_forward" or (path.startswith(UNBOUND + "set_forward/") and found):
+                dot = (found or {"uuid": str(uuid.uuid4())} | DOT) | given | {"type": "forward"}
+                problems = {}
+                if not re.fullmatch(
+                    r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?", dot["domain"], re.I
+                ):
+                    problems["dot.domain"] = "A valid domain must be specified."
+                try:
+                    ipaddress.ip_address(dot["server"])
+                except ValueError:
+                    problems["dot.server"] = "A valid IP address must be specified."
+                if dot["port"] and not dot["port"].isdigit():
+                    problems["dot.port"] = "Please specify a valid port number."
+                if dot["domain"] == state["unbound"]["refuse_forward"]:
+                    problems["dot.domain"] = "A forward the test refuses."
+                if problems:
+                    self.done(state, {"result": "failed", "validations": problems})
+                    return
+                if found:
+                    found.update(dot)
+                else:
+                    dots.append(dot)
+                save_revision(state, f"{path} made changes")
+                self.done(state, {"result": "saved"} | ({} if found else {"uuid": dot["uuid"]}))
+            elif path.startswith(UNBOUND + "del_forward/"):
+                if found:
+                    dots.remove(found)
+                    save_revision(state, f"{path} made changes")
+                self.done(state, {"result": "deleted" if found else "not found"})
+            else:
+                self.done(state, {"result": "failed"})
+
+        def dnsmasq(self, state, body):
+            """Dnsmasq's settings, hosts, ranges, service and leases, as 26.7's controllers answer and Dnsmasq.php
+            validates: an address in two DHCP hosts, a DHCP host with neither name nor address, a range whose domain
+            type is interface without one, and port 53 while Unbound holds it."""
+            dnsmasq = state["dnsmasq"]
+            path = self.path.split("?", 1)[0]
+            settings = dnsmasq["settings"]
+            if self.command == "GET" and path == DNSMASQ + "get":
+                shown = {k: v for k, v in settings.items() if k not in ("dhcp", "interface")}
+                chosen = settings["interface"].split(",")
+                shown["interface"] = {k: {"value": v, "selected": int(k in chosen)} for k, v in INTERFACES.items()}
+                shown["dhcp"] = settings["dhcp"] | {"%domain": state["domain"]}
+                self.send(200, json.dumps({"dnsmasq": shown}))
+                return
+            kinds = {"host": ("hosts", DNSMASQ_HOST), "range": ("ranges", DNSMASQ_RANGE)}
+            for kind, (where, _) in kinds.items():
+                if self.command == "GET" and path == DNSMASQ + f"search_{kind}":
+                    rows = dnsmasq[where]
+                    self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+                    return
+                if self.command == "GET" and path.startswith(DNSMASQ + f"get_{kind}/"):
+                    # get<Kind>Action: one object, every field, or an empty list for an unknown uuid.
+                    found = next((r for r in dnsmasq[where] if r["uuid"] == path.rsplit("/", 1)[-1]), None)
+                    self.send(200, json.dumps({kind: {k: v for k, v in found.items() if k != "uuid"}} if found else []))
+                    return
+            if self.command == "GET" and path == "/api/dnsmasq/service/status":
+                # statusAction asks rc.d first: a dnsmasq that runs is running whatever its enable says.
+                status = "running" if dnsmasq["running"] else "stopped" if settings["enable"] == "1" else "disabled"
+                self.send(200, json.dumps({"status": status, "widget": {}}))
+                return
+            if self.command == "GET" and path == "/api/dnsmasq/leases/search":
+                rows = dnsmasq_leases(state) if dnsmasq["running"] else []
+                self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+                return
+            if self.command != "POST":
+                self.not_found()
+                return
+            given = json.loads(body or b"{}")
+            if path == DNSMASQ + "set":
+                changed = given.get("dnsmasq") or {}
+                after = settings | {k: str(v) for k, v in changed.items() if k in DNSMASQ_GENERAL}
+                after["dhcp"] = settings["dhcp"] | {
+                    k: str(v) for k, v in (changed.get("dhcp") or {}).items() if k in DNSMASQ_DHCP
+                }
+                if after["enable"] == "1" and after["port"] in ("", "53"):
+                    self.done(
+                        state,
+                        {
+                            "result": "failed",
+                            "validations": {"dnsmasq.port": "Unbound is currently using this port."},
+                        },
+                    )
+                    return
+                dnsmasq["settings"] = after
+                save_revision(state, "/api/dnsmasq/settings/set made changes")
+                self.done(state, {"result": "saved"})
+                return
+            if path == "/api/dnsmasq/service/stop":
+                # stopAction runs rc.d's stop whatever the enable says.
+                dnsmasq["running"] = False
+                self.done(state, {"response": ""})
+                return
+            if path == "/api/dnsmasq/service/reconfigure":
+                # Stop, then start when enabled: dnsmasq does not start while dhcpd holds the DHCP port, nor while
+                # fail_starts says so. The answer is ok either way (pluginctl -s exits 0).
+                dnsmasq["applies"] += 1
+                dnsmasq["running"] = False
+                if settings["enable"] == "1":
+                    if dnsmasq["fail_starts"] > 0:
+                        dnsmasq["fail_starts"] -= 1
+                    elif not (state["isc"]["running"] and dnsmasq["ranges"]):
+                        dnsmasq["running"] = True
+                self.done(state, {"status": "ok"})
+                return
+            for kind, (where, fields) in kinds.items():
+                rows = dnsmasq[where]
+                target = path.rsplit("/", 1)[-1]
+                found = next((r for r in rows if r["uuid"] == target), None)
+                if path == DNSMASQ + f"add_{kind}" or (path.startswith(DNSMASQ + f"set_{kind}/") and found):
+                    values = {
+                        k: ",".join(v) if isinstance(v, list) else str(v) for k, v in (given.get(kind) or {}).items()
+                    }
+                    item = (found or {"uuid": str(uuid.uuid4())} | fields) | {
+                        k: v for k, v in values.items() if k in fields
+                    }
+                    others = [r for r in rows if r["uuid"] != item["uuid"]]
+                    problems = (dnsmasq_host_problems if kind == "host" else dnsmasq_range_problems)(item, others)
+                    if problems:
+                        self.done(state, {"result": "failed", "validations": problems})
+                        return
+                    if found:
+                        found.update(item)
+                    else:
+                        rows.append(item)
+                    save_revision(state, f"{path} made changes")
+                    self.done(state, {"result": "saved"} | ({} if found else {"uuid": item["uuid"]}))
+                    return
+                if path.startswith(DNSMASQ + f"del_{kind}/"):
+                    if found:
+                        rows.remove(found)
+                        save_revision(state, f"{path} made changes")
+                    self.done(state, {"result": "deleted" if found else "not found"})
+                    return
+            self.done(state, {"result": "failed"})
+
+        def isc(self, state):
+            """os-isc-dhcp's ServiceController and LeasesController: reached only by root's session (its ACL.xml
+            names no privilege the key holds), and gone once the plugin is removed. serviceEnabled reads whether
+            any interface is enabled, so start and reconfigure run dhcpd only then."""
+            isc = state["isc"]
+            path = self.path.split("?", 1)[0]
+            if self.command == "GET" and path == ISC + "service/status":
+                status = "running" if isc["running"] else "stopped" if isc["serves"] else "disabled"
+                self.send(200, json.dumps({"status": status, "widget": {}}))
+            elif self.command == "GET" and path == ISC + "leases/searchLease":
+                rows = isc["leases"]
+                self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+            elif self.command == "POST" and path == ISC + "service/stop":
+                isc["running"] = isc["running"] and isc["fail_stop"]
+                self.done(state, {"response": "OK"})
+            elif self.command == "POST" and path in (ISC + "service/start", ISC + "service/reconfigure"):
+                # dhcpd_dhcp4_configure() writes its configuration into the chroot without making it: with none,
+                # dhcpd exits at once ("Can't open /etc/dhcpd.conf").
+                isc["running"] = bool(isc["serves"]) and isc["prepared"]
+                self.done(state, {"status": "ok"} if path.endswith("reconfigure") else {"response": "OK"})
+            else:
+                self.not_found()
+
+        def auth(self, state, body):
+            """The auth module, root's alone: the API keys (UserController::searchApiKeyAction) and the privileges
+            (PrivController), whose set_item replaces a privilege's holders with the uuids and group ids given."""
+            path = self.path.split("?", 1)[0]
+            users = dict([KEY_USER[::-1], OTHER_USER[::-1]])
+            if self.command == "GET" and path == "/api/auth/user/search_api_key":
+                rows = [
+                    {"username": KEY_USER[0], "key": API_KEY, "id": "1", "created": "2026-11-09", "descr": "the role"},
+                    {
+                        "username": OTHER_USER[0],
+                        "key": "another-users-key",
+                        "id": "2",
+                        "created": "2026-11-09",
+                        "descr": "",
+                    },
+                ]
+                self.send(200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(rows), "current": 1}))
+                return
+            privilege = path.rsplit("/", 1)[-1]
+            if privilege not in state["privileges"]:
+                self.not_found()
+                return
+            held = state["privileges"][privilege]
+            if self.command == "GET" and path.startswith("/api/auth/priv/get_item/"):
+                shown = {
+                    "users": {u: {"value": n, "selected": int(u in held["users"])} for u, n in users.items()},
+                    "groups": {ADMINS[1]: {"value": ADMINS[0], "selected": int(ADMINS[1] in held["groups"])}},
+                }
+                self.send(200, json.dumps({"priv": {"id": privilege} | shown}))
+            elif self.command == "POST" and path.startswith("/api/auth/priv/set_item/"):
+                given = json.loads(body or b"{}").get("priv") or {}
+                held["users"] = [u for u in str(given.get("users") or "").split(",") if u in users]
+                held["groups"] = [g for g in str(given.get("groups") or "").split(",") if g == ADMINS[1]]
+                save_revision(state, f"{path} made changes")
+                self.done(state, {"result": "saved"})
+            else:
+                self.not_found()
 
         def web(self, state, body):
             sid, session = self.session()
@@ -615,6 +1205,7 @@ def handler(state_path, call_log, sessions, address):
                     if reboot:
                         said[0] += " Postponing reboot."
                     reboot = False
+                apply_config(state, data)
                 if fields.get("flush_history"):
                     # system flush config_history, then write_config('System restore flushed local history').
                     seconds = time.time()

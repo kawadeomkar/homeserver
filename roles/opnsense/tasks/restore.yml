@@ -5,7 +5,13 @@
 # restored when it already runs the backup. Anything else is a fresh install at opnsense_bootstrap_host, whose own new
 # certificate must be pinned first (-e opnsense_bootstrap_cert_sha256): without it the run prints the fingerprint and
 # stops, having sent nothing. The router reboots into the backup, which brings back its address, its certificate and
-# the API user and key; the run waits for its API there, and the backup stage after this one backs the result up.
+# the API user and key; the run waits for its API there, installs the plugins the backup lists that the router lacks
+# (os-isc-dhcp, after the DHCP takeover removed it) and starts ISC's DHCP when the backup enables it, and the backup
+# stage after this one backs the result up. A restore never removes a plugin, so a backup from after the takeover,
+# which lists no os-isc-dhcp but still enables ISC, is refused onto a router that has the plugin back, and so is a
+# backup holding the role's DHCP objects when the router has the plugin or the backup lists it. A restore of the
+# backup the DHCP takeover's record names deletes the record, and every restore deletes the record of restarts a DHCP
+# run was cut off before, since the reboot made them.
 
 - name: restore | List the backups
   ansible.builtin.find:
@@ -25,6 +31,22 @@
       There is no backup {{ opnsense_restore }} in {{ opnsense_backup_dir }}: name one of its config-<time>.xml files,
       or latest for the newest.
     quiet: true
+
+# The DHCP takeover's record (library/opnsense_dhcp.py) names the backup taken before its first run: a restore refused
+# for putting the role's objects beside os-isc-dhcp names it, and once the router runs it, restored now or already,
+# the record has done its work and the next takeover is a first attempt. A restore of any other leaves it, so the next
+# takeover still names the right one.
+- name: restore | Read the DHCP takeover's record
+  ansible.builtin.slurp:
+    src: "{{ opnsense_backup_dir | expanduser }}/takeover.json"
+  register: _opnsense_takeover
+  failed_when: false
+
+- name: restore | Note the backup the DHCP takeover's record names
+  ansible.builtin.set_fact:
+    _opnsense_takeover_backup: >-
+      {{ _opnsense_takeover.content | default('') | b64decode | regex_findall('"backup": "([^"]+)"') | first
+      | default('') }}
 
 # failed_when: false clears the result's failed, so whether it answered is whether it said its version.
 - name: restore | Ask the router at its address whether it is the one known
@@ -59,6 +81,9 @@
         gui_password: "{{ opnsense_gui_password }}"
         backup_file: "{{ opnsense_restore_file }}"
         backup_password: "{{ opnsense_backup_password }}"
+        router_plugins: "{{ _opnsense_known.plugins | map(attribute='name') | list }}"
+        owner: "{{ opnsense_owner }}"
+        fallback: "{{ _opnsense_takeover_backup }}"
       register: _opnsense_restored_known
       when: _opnsense_before.router.id != opnsense_restore_file | basename
 
@@ -96,6 +121,8 @@
         gui_password: "{{ opnsense_gui_password }}"
         backup_file: "{{ opnsense_restore_file }}"
         backup_password: "{{ opnsense_backup_password }}"
+        owner: "{{ opnsense_owner }}"
+        fallback: "{{ _opnsense_takeover_backup }}"
       register: _opnsense_restored_fresh
 
 - name: restore | Note what was restored
@@ -112,13 +139,25 @@
       interfaces a device, then 6) Reboot, and run just deploy router again (scripts/runbooks/opnsense.md, section 6).
     quiet: true
 
+# The plugins step starts ISC only after it installed os-isc-dhcp, and reboots the router once more when ISC does not
+# start then, which a dry run cannot know: it says it may. A fresh install has no plugins.
 - name: restore | Say what a real run would restore
   ansible.builtin.debug:
     msg: >-
       Would restore {{ opnsense_restore_file | basename }} (made on {{ _opnsense_restore_result.backup_version
       | default('?') }}) onto the router at {{ opnsense_api_host if _opnsense_restored_known is not skipped
-      else _opnsense_fresh_host }}, which then reboots into it: the web UI login and the backup's password were
-      checked, and nothing was uploaded.
+      else _opnsense_fresh_host }}, which then reboots into it, and install the plugins it lists that the router lacks
+      ({{ _opnsense_restore_result.plugins | default([]) | join(', ') or 'it lists none' }}){{
+      (", then start ISC's DHCP, which it enables on " ~ _opnsense_restore_result.isc_serves | join(', ')
+      ~ ", and reboot the router once more if ISC does not start then, since ISC's DHCP starts only once the router "
+      ~ "has booted with its plugin installed") if _opnsense_isc_install else '' }}: the web UI login and the backup's
+      password were checked, and nothing was uploaded.
+  vars:
+    _opnsense_isc_install: >-
+      {{ 'os-isc-dhcp' in _opnsense_restore_result.plugins | default([])
+      and _opnsense_restore_result.isc_serves | default([]) | length > 0
+      and 'os-isc-dhcp' not in ((_opnsense_known.plugins | default([]) | map(attribute='name') | list)
+      if _opnsense_restored_known is not skipped else []) }}
   when: _opnsense_restore_result.would_restore | default(false)
 
 # A dry run stops here: what follows reads the router the restore would have made.
@@ -137,6 +176,39 @@
 - name: restore | Remember that the router runs a restored configuration
   ansible.builtin.set_fact:
     opnsense_restored: "{{ _opnsense_restore_result.restored | default(false) }}"
+
+- name: restore | Install the plugins the restored configuration lists that the router lacks
+  opnsense_plugins:  # noqa: args
+    gui_user: "{{ opnsense_gui_user }}"
+    gui_password: "{{ opnsense_gui_password }}"
+    service_wait: "{{ opnsense_service_wait }}"
+    reboot_wait: "{{ opnsense_restore_wait }}"
+    reboot_poll: "{{ opnsense_restore_poll }}"
+  register: _opnsense_plugins
+  when: opnsense_restored | bool
+
+- name: restore | Say which plugins were installed
+  ansible.builtin.debug:
+    msg: >-
+      Installed {{ _opnsense_plugins.installed | join(', ') }}, which the restored configuration lists{{
+      ", and started ISC's DHCP, which it enables" if _opnsense_plugins.isc_started else '' }}{{
+      ", after rebooting the router, since ISC's DHCP starts only once the router has booted with its plugin installed"
+      if _opnsense_plugins.rebooted else '' }}.
+  when: opnsense_restored | bool and _opnsense_plugins.changed
+
+- name: restore | Delete the DHCP takeover's record, whose backup the router now runs
+  ansible.builtin.file:
+    path: "{{ opnsense_backup_dir | expanduser }}/takeover.json"
+    state: absent
+  when: _opnsense_takeover_backup == opnsense_restore_file | basename
+
+# A DHCP run cut off before it restarted Dnsmasq or Unbound leaves restart.json, so the next run restarts them with
+# what is saved. The router rebooted into the backup, which started every service with what it saved.
+- name: restore | Delete an interrupted DHCP run's record of the restarts it left, which the reboot made
+  ansible.builtin.file:
+    path: "{{ opnsense_backup_dir | expanduser }}/restart.json"
+    state: absent
+  when: opnsense_restored | bool
 
 # A DNS run cut off before it restarted Unbound leaves dns-restart.json, so the next run restarts it with what is saved.
 # The router rebooted into the backup, which started Unbound with what it saved.

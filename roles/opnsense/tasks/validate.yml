@@ -45,4 +45,20 @@
                                ~ opnsense_gui_user ~ ' (vault_opnsense_root_password): the API cannot upload a '
                                ~ 'configuration, so the restore logs in to the web UI.') -%}
       {%- endif -%}
+      {%- set asked = [] -%}
+      {%- if opnsense_grant_privileges | bool -%}{%- set _ = asked.append('opnsense_grant_privileges') -%}{%- endif -%}
+      {%- if opnsense_dhcp_takeover | bool -%}{%- set _ = asked.append('opnsense_dhcp_takeover') -%}{%- endif -%}
+      {%- if asked and not opnsense_gui_password -%}
+      {%-   set _ = out.append(asked | join(' and ') ~ (' need' if asked | length > 1 else ' needs')
+                               ~ ' opnsense_gui_password, the web UI password of '
+                               ~ opnsense_gui_user ~ ' (vault_opnsense_root_password): no API privilege may do it.') -%}
+      {%- endif -%}
+      {%- if opnsense_dhcp_takeover | bool and opnsense_dhcp is none -%}
+      {%-   set _ = out.append("opnsense_dhcp_takeover hands the LAN's DHCP to Dnsmasq, but opnsense_dhcp is not set: "
+                               ~ "give ISC's range in group_vars/all/local.yml as router_dhcp_range.") -%}
+      {%- endif -%}
+      {%- if opnsense_dhcp_takeover | bool and not opnsense_backup_dir -%}
+      {%-   set _ = out.append('opnsense_dhcp_takeover backs the router up first, as its fallback, but '
+                               ~ 'opnsense_backup_dir names no directory for the backups.') -%}
+      {%- endif -%}
       {{ out }}

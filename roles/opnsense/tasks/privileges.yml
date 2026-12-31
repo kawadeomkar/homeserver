@@ -1,0 +1,60 @@
+---
+# The privileges the stages this run reaches need, proven through the API key (library/opnsense_privileges.py): the
+# router answers 403 to a page its user may not read. A missing one stops the run before any stage changes anything,
+# unless -e opnsense_grant_privileges=true, which grants it as root through the web UI, keeping every other holder. A
+# stage counts when its settings ask for it and the run's tags reach it (just deploy router --tags opnsense_backup
+# needs no DHCP privilege); --tags opnsense_privileges reaches every stage the settings ask for, and runs no stage, so
+# just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true grants what the setup needs and
+# changes nothing else. A run that restored a backup leaves the DHCP stage out, as it does. A grant writes the auth
+# model through the web UI, so it is refused on a series the role was not tested on, before anything is written. A dry
+# run cannot read what the user may not read until the grant, so one that would grant ends the role there.
+
+- name: privileges | Refuse a grant on a release series the role was not tested on
+  ansible.builtin.assert:
+    that: opnsense_state.series in opnsense_tested_series
+    fail_msg: >-
+      The router runs OPNsense {{ opnsense_state.version }}, of the {{ opnsense_state.series }} series, and the role
+      grants privileges only on a series it was tested on ({{ opnsense_tested_series | join(', ') }}): an API that
+      changed between series could leave the API user's privileges wrong. Nothing was changed. Once the role's tests
+      pass against the new series, add it to opnsense_tested_series (scripts/runbooks/opnsense.md, section 3).
+    quiet: true
+  when: opnsense_grant_privileges | bool
+
+- name: privileges | Prove the API user holds the privileges this run needs
+  opnsense_privileges:  # noqa: args
+    stages: >-
+      {%- set out = ['connect'] -%}
+      {%- for stage, tag, asked in [('backup', 'opnsense_backup', opnsense_backup_dir | length > 0),
+                                    ('dns', 'opnsense_dns', opnsense_dns_records is not none),
+                                    ('dhcp', 'opnsense_dhcp', opnsense_dhcp is not none
+                                                              and not opnsense_restored | default(false) | bool)] -%}
+      {%-   set reached = ['all', 'opnsense_privileges', tag] | intersect(ansible_run_tags) | length > 0 -%}
+      {%-   if asked and reached and tag not in ansible_skip_tags -%}
+      {%-     set _ = out.append(stage) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+    grant: "{{ opnsense_grant_privileges | bool }}"
+    gui_user: "{{ opnsense_gui_user }}"
+    gui_password: "{{ opnsense_gui_password if opnsense_grant_privileges | bool else '' }}"
+  register: opnsense_privileges_state
+
+- name: privileges | Say what was granted
+  ansible.builtin.debug:
+    msg: >-
+      {{ ('Would grant ' if ansible_check_mode else 'Granted ') ~ opnsense_privileges_state.user ~ ' '
+         ~ opnsense_privileges_state.granted | join(', ') ~ ', keeping every other holder.' }}
+  when: opnsense_privileges_state.granted | length > 0
+
+- name: privileges | Say why a dry run that would grant ends here
+  ansible.builtin.debug:
+    msg: >-
+      The dry run ends here: the API user cannot read what it lacks until the grant, so the stages that need it
+      cannot say what they would do. Grant first, which changes nothing else: just deploy router --tags
+      opnsense_privileges -e opnsense_grant_privileges=true; then run this dry run again without
+      opnsense_grant_privileges.
+  when: ansible_check_mode and opnsense_privileges_state.granted | length > 0
+
+- name: privileges | End a dry run that would grant
+  ansible.builtin.meta: end_role
+  when: ansible_check_mode and opnsense_privileges_state.granted | length > 0

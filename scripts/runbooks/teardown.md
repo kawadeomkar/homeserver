@@ -82,9 +82,9 @@ The two snapshot tasks of `persistent/proxmox/vm` are the VM storage's, not the 
 
 ## 5. The router
 
-Remove the nodes' DHCP reservations from OPNsense, and free MetalLB's block. With the router in `local.yml`, the
-wildcard DNS record for `*.<domain>` goes at the next `just deploy router` once the cluster's settings are gone from
-`local.yml`; otherwise delete it from Services > Unbound DNS > Overrides by hand.
+Free MetalLB's block. With the router in `local.yml`, the next `just deploy router` once the cluster's settings are
+gone from `local.yml` deletes the wildcard DNS record for `*.<domain>` and, with `router_dhcp_range`, the nodes' DHCP
+host entries. Without the router in `local.yml`, both are the router's own, removed by hand.
 
 ## 6. Check
 

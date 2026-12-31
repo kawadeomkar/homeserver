@@ -172,18 +172,21 @@ class Revisions:
 
 CONFIG = (
     b"<opnsense><system><domain>{own}</domain></system>"
-    b"<dhcpd><lan><domain>lan.example</domain></lan><opt1><enable>1</enable></opt1></dhcpd></opnsense>"
+    b"<dhcpd><lan><domain>lan.example</domain></lan><opt1><enable>1</enable></opt1></dhcpd>"
+    b"<dnsmasq><dhcp><domain>dnsmasq.example</domain></dhcp><dhcp_ranges><domain>range.example</domain></dhcp_ranges>"
+    b"<dhcp_ranges><domain/></dhcp_ranges></dnsmasq></opnsense>"
 )
 
 
 def test_the_router_domains_are_its_own_and_its_dhcp_ones_from_its_newest_revision():
-    """The router's own domain and each DHCP interface's domain that is set, from the revision with the newest time,
-    whatever the order the history lists them in."""
+    """The router's own domain, ISC's domain of each interface that has one, and Dnsmasq's and its ranges', which
+    Unbound forwards to Dnsmasq once the role keeps the LAN's DHCP, from the revision with the newest time, whatever
+    the order the history lists them in."""
     api = Revisions(
         {"new": CONFIG.replace(b"{own}", b"example.internal"), "old": CONFIG.replace(b"{own}", b"old.internal")},
         times={"new": "1798540000.1", "old": "1798530000.1"},
     )
-    assert hosts.router_domains(api) == ["example.internal", "lan.example"]
+    assert hosts.router_domains(api) == ["example.internal", "lan.example", "dnsmasq.example", "range.example"]
     bare = Revisions({"only": b"<opnsense><system><hostname>r</hostname></system></opnsense>"})
     assert hosts.router_domains(bare) == []
 

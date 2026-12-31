@@ -8,7 +8,11 @@ argument_specs:
       - With opnsense_backup_dir, it backs up the router's configuration when it changed, encrypted in OPNsense's own
         format, and refuses a router that does not descend from the newest backup.
       - With opnsense_restore, and only then, it restores a backup through the web UI, onto the router as it is known
-        or onto a fresh install, which reboots into it.
+        or onto a fresh install, which reboots into it, then installs the plugins the backup lists that it lacks.
+      - It proves its API user holds the privileges its stages need, and with opnsense_grant_privileges grants them as
+        root.
+      - With opnsense_dns_records, it keeps the router's DNS records among Unbound's host overrides; with
+        opnsense_dhcp, the LAN's DHCP on Dnsmasq, taking it over from ISC's DHCP once with opnsense_dhcp_takeover.
       - Nothing, neither the key pair nor a password, goes to a server presenting another certificate than the pinned
         one.
     options:
@@ -48,6 +52,13 @@ argument_specs:
         type: str
         default: "26.7.2"
         description: The oldest release the role runs against; an older router fails the run.
+      opnsense_tested_series:
+        type: list
+        elements: str
+        default: ["26.7"]
+        description: >-
+          The release series the role was tested on; on another, the DNS records' and the DHCP's stages refuse, and
+          the backups still run.
       opnsense_backup_dir:
         type: str
         default: ""
@@ -89,7 +100,9 @@ argument_specs:
       opnsense_restore_wait:
         type: int
         default: 900
-        description: Seconds to wait for the router to come back on its address after a restore.
+        description: >-
+          Seconds to wait for the router to come back on its address after a restore, and after the reboot that
+          starts ISC's DHCP once its plugin is installed.
       opnsense_restore_poll:
         type: int
         default: 15
@@ -127,3 +140,67 @@ argument_specs:
         type: str
         default: homeserver
         description: What marks the router's objects as this role's own, at the start of their description.
+      opnsense_dhcp:
+        type: dict
+        required: false
+        description:
+          - The LAN's DHCP this role keeps on the router's Dnsmasq, its objects marked as its own by opnsense_owner, and
+            Unbound's forwards of its domain and reverse zone to Dnsmasq.
+          - Unset (null), the role leaves the router's DHCP alone, and refuses a router whose Dnsmasq holds its objects.
+        options:
+          interface:
+            type: str
+            required: true
+            description: The interface the pool is on, as OPNsense names it (lan).
+          range_start:
+            type: str
+            required: true
+            description: The pool's first address.
+          range_end:
+            type: str
+            required: true
+            description: The pool's last address, in the same /24.
+          domain:
+            type: str
+            required: true
+            description: The domain the machines' names are under.
+          lease_time:
+            type: int
+            required: true
+            description: The pool's leases, in seconds.
+          host_lease_time:
+            type: int
+            required: true
+            description: The leases of a machine with its own entry, in seconds.
+          hosts:
+            type: list
+            elements: dict
+            required: true
+            description: The machines Dnsmasq knows by their MAC.
+            options:
+              name:
+                type: str
+                required: true
+                description: Its name, under the domain.
+              mac:
+                type: str
+                required: true
+                description: Its MAC.
+              address:
+                type: str
+                default: ""
+                description: The address reserved for it; empty, it gets its name and an address from the pool.
+              description:
+                type: str
+                default: ""
+                description: What it is, written after the owner's mark.
+      opnsense_dhcp_takeover:
+        type: bool
+        default: false
+        description:
+          - For one run, take the LAN's DHCP over from ISC's as opnsense_gui_user, the router backed up first.
+      opnsense_grant_privileges:
+        type: bool
+        default: false
+        description:
+          - For one run, grant the role's API user the privileges its stages need and lacks, as opnsense_gui_user.

@@ -107,7 +107,13 @@ records:
 import xml.etree.ElementTree as ET
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client, service_status
+from ansible.module_utils.opnsense_api import (
+    OPNsenseError,
+    api_argument_spec,
+    newest_revision,
+    open_client,
+    service_status,
+)
 from ansible.module_utils.opnsense_record import RecordError, forget, load, write
 from ansible.module_utils.opnsense_unbound import (
     FIELDS,
@@ -134,17 +140,17 @@ OWED = {"restart": ["Unbound"]}
 
 
 def router_domains(api):
-    """The router's own domain and its DHCP domains, from its newest configuration revision."""
-    history = api.get("/api/core/backup/backups/this").get("items") or []
-    newest = max(history, key=lambda h: float(h.get("time") or 0), default=None)
-    if newest is None:
-        raise OPNsenseError("the router lists no configuration revision (api/core/backup/backups/this)")
+    """The router's own domain and its DHCP domains (ISC's, and Dnsmasq's and its ranges', which Unbound forwards to
+    Dnsmasq when the role keeps the LAN's DHCP), from its newest configuration revision."""
+    revision, content = newest_revision(api)
     try:
-        config = ET.fromstring(api.download(f"/api/core/backup/download/this/{newest['id']}"))
+        config = ET.fromstring(content)
     except ET.ParseError as exc:
-        raise OPNsenseError(f"the router's revision {newest['id']} is no configuration: {exc}") from exc
+        raise OPNsenseError(f"the router's revision {revision} is no configuration: {exc}") from exc
     found = [config.findtext("./system/domain") or ""]
     found += [element.findtext("domain") or "" for element in config.findall("./dhcpd/*")]
+    found.append(config.findtext("./dnsmasq/dhcp/domain") or "")
+    found += [element.findtext("domain") or "" for element in config.findall("./dnsmasq/dhcp_ranges")]
     return [domain for domain in found if domain]
 
 
