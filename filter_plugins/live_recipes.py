@@ -139,7 +139,15 @@ RECIPES = (
     Recipe(
         name="deploy",
         check_name="check",
-        playbooks=("site.yml", "truenas.yml", "proxmox.yml", "homeassistant.yml", "kubernetes.yml", "router.yml"),
+        playbooks=(
+            "site.yml",
+            "truenas.yml",
+            "tailnet.yml",
+            "proxmox.yml",
+            "homeassistant.yml",
+            "kubernetes.yml",
+            "router.yml",
+        ),
         stages=(
             Stage(
                 "NAS",
@@ -149,6 +157,13 @@ RECIPES = (
                     Step("connect", files=("truenas/tasks/validate.yml", "truenas/tasks/connect.yml")),
                     *(Step(label, files=(f"truenas/tasks/{name}.yml",)) for label, name in NAS_STEPS),
                 ),
+            ),
+            # proxmox.yml's first play, imported from tailnet.yml, which is its file.
+            Stage(
+                "tailnet policy",
+                plays=("tailnet.yml",),
+                absent="Say why the tailnet's policy is skipped",
+                steps=(Step("policy", roles=("tailscale_policy",)),),
             ),
             Stage(
                 "Proxmox host",

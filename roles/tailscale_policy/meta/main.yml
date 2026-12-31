@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  author: homeserver contributors
+  namespace: homeserver
+  role_name: tailscale_policy
+  description: Render the tailnet's whole policy, the Proxmox host's entries and then the user's own, for the admin console
+  # The repo has no licence file; the role is not published.
+  license: none
+  min_ansible_version: "2.21"
+  platforms:
+    - name: MacOSX
+      versions:
+        - all
+    - name: GenericLinux
+      versions:
+        - all
+dependencies: []

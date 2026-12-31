@@ -8,6 +8,7 @@ source =
     roles/proxmox_vm/filter_plugins
     roles/talos/filter_plugins
     roles/haos_onboard/filter_plugins
+    roles/tailscale_policy/filter_plugins
 branch = true
 
 [report]

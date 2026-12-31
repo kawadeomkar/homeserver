@@ -3,23 +3,25 @@
 # group_vars/all/local.yml sets tailscale_enabled or lists the LAN's prefix in tailscale_advertise_routes. With
 # tailscale_enabled alone, the host joins the tailnet as a device of its own, reachable at its tailnet address. With
 # routes, it is also the LAN's subnet router: every VM on its bridge, the NAS and the router answer from the tailnet
-# without Tailscale of their own. The tailnet's policy, the route's approval and split DNS are set by hand in
-# Tailscale's admin console: scripts/runbooks/tailscale.md. With neither, nothing is installed.
+# without Tailscale of their own. tailnet.yml, which proxmox.yml runs first, renders the tailnet's policy, whose
+# auto-approver approves the route (roles/tailscale_policy); split DNS is set by hand in Tailscale's admin console
+# (scripts/runbooks/tailscale.md). With neither, nothing is installed. What the policy reads too is worked out in
+# group_vars/all/tailscale.yml, since the policy's play runs on this machine and sees no file of this group's.
 
 # On with tailscale_enabled, or, without it, whenever local.yml lists routes. tailscale_enabled: false with routes is
 # refused, as a contradiction.
-proxmox_tailscale_enabled: "{{ tailscale_enabled | default(tailscale_advertise_routes | default([], true) | length > 0) }}"
+proxmox_tailscale_enabled: "{{ tailscale_on }}"
 # The LAN's prefixes, IPv4 in CIDR form. None, the host joins the tailnet alone and forwards nothing from it.
-proxmox_tailscale_advertise_routes: "{{ tailscale_advertise_routes | default([], true) }}"
+proxmox_tailscale_advertise_routes: "{{ tailscale_routes }}"
 # Each advertised one bit wider than the LAN's own (192.0.2.0/24 as 192.0.2.0/23): a Mac at home, whose own route to
 # the LAN is then the more specific, sends LAN traffic straight there rather than through the tunnel, its Time Machine
 # backup included. An equal route would tie, which Tailscale's documentation leaves to each system. Linux routes the
 # tailnet's routes first, whatever their length (scripts/runbooks/tailscale.md, section 8). The guard
 # still lets tailnet clients reach the LAN's prefix alone, never the rest of the wider one. The tailnet policy's
-# auto-approver names the wider prefix (scripts/runbooks/tailscale.md).
-proxmox_tailscale_advertise_wider: 1
+# auto-approver names the wider prefix (roles/tailscale_policy).
+proxmox_tailscale_advertise_wider: "{{ tailscale_routes_wider }}"
 # The tag the host joins with. A tagged node's key never expires, and the tailnet's policy grants by tag.
-proxmox_tailscale_tags: [tag:homeserver]
+proxmox_tailscale_tags: ["{{ tailscale_host_tag }}"]
 # A one-off auth key, spent at the first login and read only while the host is logged out.
 proxmox_tailscale_auth_key: "{{ vault_tailscale_auth_key | default('', true) }}"
 # Kept on every run with `tailscale set`, by its flag names. A subnet router must not route its own LAN back through
@@ -44,7 +46,7 @@ proxmox_tailscale_upgrade: false
 # other NFS server the storages mount is guarded too. Without a NAS, none.
 proxmox_tailscale_guard_hosts: >-
   {{ (proxmox_storage_nfs | map(attribute='server', default=proxmox_storage_nfs_server) | list
-      + [truenas_static_address | default('', true), truenas_bootstrap_address | default('', true)])
+      + tailscale_nas_addresses)
      | map('string') | map('trim') | map('split', '/') | map('first') | select | unique | list }}
 proxmox_tailscale_guard_allow: [tcp/443]
 # What one tailnet client alone may also reach on a guarded host: each Mac that backs up to the NAS over the tailnet
@@ -54,10 +56,8 @@ proxmox_tailscale_guard_allow: [tcp/443]
 # tailnet client from SMB. A retired Mac, or none, lets nothing through.
 proxmox_tailscale_guard_allow_from: >-
   {%- set out = [] -%}
-  {%- set nas = [truenas_static_address | default('', true), truenas_bootstrap_address | default('', true)]
-                | map('string') | map('trim') | map('split', '/') | map('first') | select | unique | list -%}
   {%- for mac in timemachine_tailnet -%}
-  {%-   for host in nas -%}
+  {%-   for host in tailscale_nas_addresses -%}
   {%-     set _ = out.append({'source': mac.address, 'host': host, 'port': 'tcp/445'}) -%}
   {%-   endfor -%}
   {%- endfor -%}

@@ -10,6 +10,12 @@
 # address stops the play, as in truenas.yml, and so does an incomplete Kubernetes or Home Assistant section, since
 # the backup covers the cluster's VMs and Home Assistant's, or Time Machine section, since Tailscale's guard lets a
 # Mac that backs up over the tailnet through to the NAS.
+# The tailnet's policy comes first (tailnet.yml, on this machine): the tailnet must hold its auto-approver before the
+# host advertises a route, which a later approver does not approve, and its grant for a Mac before the guard lets the
+# Mac through.
+- name: Render the tailnet's policy
+  ansible.builtin.import_playbook: tailnet.yml
+
 - name: Configure the Proxmox host's packages and VM storage
   hosts: proxmox
   gather_facts: false

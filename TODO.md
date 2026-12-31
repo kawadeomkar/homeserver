@@ -150,8 +150,8 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
 - [ ] Pick a quota for `claude-on-proxmox-ephemeral` (`quota` on its `vm_storage_consumers` entry, in bytes or
       with a binary suffix such as `200G`); the parent's 1 TiB applies meanwhile
 - [ ] Turn on remote access through the host's Tailscale (`scripts/runbooks/tailscale.md`):
-      - the tailnet's policy first, its allow-all rule deleted and its tests passing (with routes, the NAS limited
-        to tcp/443);
+      - the tailnet's policy first: `tailscale_login` in `local.yml`, `just check tailnet`, and the file it writes
+        pasted into the admin console in place of the allow-all policy, its tests passing;
       - with routes, split DNS;
       - two-factor for `root@pam`;
       - a one-off tagged key in the vault, and `tailscale_enabled` (and, for the subnet router,
@@ -166,14 +166,6 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
       `Conflicts=`, which only systemd's documentation vouches for: `systemctl start nftables` must stop tailscaled
       before the flush (`journalctl -u tailscaled -u nftables -n 20` shows tailscaled stopping first); then
       `systemctl stop nftables`, and `just deploy proxmox` brings the guard and tailscaled back
-- [ ] A `just` recipe that prints the tailnet's policy for this setup as JSON, to copy and paste into the admin
-      console's Access controls: section 1 of `scripts/runbooks/tailscale.md` rendered from `local.yml` (the LAN's
-      prefix from `tailscale_advertise_routes`, the NAS's addresses, the Proxmox host's, the tag from
-      `proxmox_tailscale_tags`), with or without a NAS, and its `tests` with the owner's login (asked for, or a
-      `local.yml` setting). The console saves the whole policy at once, so the output says which sections to merge
-      into a policy that already has others, such as another project's tags and grants (`claude-on-proxmox`'s
-      `tag:claude-vm`), rather than replace it. The runbook's section 1 then points at the target instead of its
-      placeholder JSON
 
 ## Bringing the apps up
 

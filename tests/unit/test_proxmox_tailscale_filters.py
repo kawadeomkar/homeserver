@@ -297,6 +297,16 @@ def test_routes_advertised_wider_than_given():
     assert pt.wider(ROUTE, 1) == pt.wider(None, 1) == []
 
 
+def test_a_route_is_taken_only_in_cidr_form_as_ipaddress_writes_it():
+    """A bare address, a netmask, a blank, a trailing newline, a leading zero or host bits: tailscale set refuses a
+    prefix with host bits, and the rest would reach the policy's auto-approver as some other network. IPv6 routes have
+    a sentence of their own. roles/tailscale_policy refuses the same (test_tailscale_policy_filters.py)."""
+    netmask = "192.0.2.0/" + ".".join(["255"] * 3 + ["0"])
+    wrong = ["192.0.2.20", netmask, " 192.0.2.0/24", "192.0.2.0/24\n", "192.0.2.0/024", "192.0.2.5/24"]
+    assert pt.malformed_routes([ROUTE, *wrong, "2001:db8::/32", "198.51.100.0/25"]) == wrong
+    assert pt.malformed_routes(ROUTE) == pt.malformed_routes(None) == []
+
+
 def test_a_node_that_advertises_wider_than_its_guard_forwards():
     """Advertised one bit wider, the node's routes are the wider prefix, which the guard's table never holds: it keeps
     to the LAN's own."""

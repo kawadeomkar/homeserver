@@ -136,7 +136,7 @@ chain drops by default, and the tailnet's traffic to the node and Tailscale's ow
 | Variable | Default | Meaning |
 |---|---|---|
 | `proxmox_tailscale_enabled` | `false` | Run Tailscale on the node; false, the role does nothing; true without routes, the node joins the tailnet alone |
-| `proxmox_tailscale_advertise_routes` | `[]` | The LAN prefixes to advertise, IPv4, in CIDR form, which need `proxmox_tailscale_enabled`; empty, the node forwards nothing from the tailnet |
+| `proxmox_tailscale_advertise_routes` | `[]` | The LAN prefixes to advertise, IPv4, in CIDR form with no host bits set (`tailscale set` refuses those), which need `proxmox_tailscale_enabled`; empty, the node forwards nothing from the tailnet. `roles/tailscale_policy`, which runs first in `proxmox.yml`, refuses the same routes |
 | `proxmox_tailscale_advertise_wider` | `0` | How many bits wider than given each route is advertised (`192.0.2.0/24`, one bit wider, is `192.0.2.0/23`), at most its prefix length; the guard still forwards to the routes as given alone |
 | `proxmox_tailscale_tags` | `[]` | The tags the node joins with, each `tag:<name>`; at least one once enabled, since an untagged node's key expires |
 | `proxmox_tailscale_auth_key` | `""` | A one-off auth key, read only while the node is logged out (`no_log`) |
@@ -194,16 +194,20 @@ subnet routes included. In this repo, `scripts/runbooks/tailscale.md` says how.
 `proxmox.yml` runs the role second, on the Proxmox host over the same root SSH as the other Proxmox roles. It comes
 after `roles/proxmox_apt`, since a fresh host installs nothing until the enterprise repositories are off (its refresh
 of the package lists fails with 401 until then), and before `roles/proxmox_storage`, whose refusals must not hold
-remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/all/local.yml` and the vault:
+remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/all/local.yml` and the vault, through
+`group_vars/all/tailscale.yml`, which works out what `roles/tailscale_policy` reads too (the switch, the routes, the
+wider bits, the tag and the NAS's addresses): that role renders the tailnet's policy on the controller, in
+`tailnet.yml`, `proxmox.yml`'s first play, and sees no file of the host's groups.
 
 - **The switch.** `proxmox_tailscale_enabled` is `local.yml`'s `tailscale_enabled` or, without it, whether
   `tailscale_advertise_routes` lists a route, so routes alone turn Tailscale on. `tailscale_enabled: false` with
   routes is refused, as a contradiction. With neither, the role runs no command and nothing is installed.
 - **The routes** are `tailscale_advertise_routes`, the LAN's prefix: every VM on the host's bridge, the NAS and the
   router then answer from the tailnet without Tailscale of their own. With `tailscale_enabled` alone, the host joins
-  the tailnet as a device of its own. The host advertises each one bit wider (`proxmox_tailscale_advertise_wider: 1`),
-  which the tailnet policy's auto-approver names: a Mac at home with Tailscale on, backing up to the NAS among other
-  things, then reaches the LAN by its own, more specific route, rather than through the host. With the LAN's own
+  the tailnet as a device of its own. The host advertises each one bit wider (`tailscale_routes_wider: 1`), which the
+  tailnet policy's auto-approver names (`roles/tailscale_policy` renders it from the same value): a Mac at home with
+  Tailscale on, backing up to the NAS among other things, then reaches the LAN by its own, more specific route,
+  rather than through the host. With the LAN's own
   prefix the two routes would tie, and Tailscale's documentation does not say which one a device takes. Linux is not
   steered at all: tailscaled's policy routing reads the tailnet's routes before the main table, whatever their length
   (its rule seen from a real tailscaled 1.106 in a network namespace on a testing VM, the route put in its table by
@@ -250,8 +254,8 @@ remote access back. `group_vars/proxmox/tailscale.yml` sets it from `group_vars/
 **Why the NAS needs the guard.** The subnet router masquerades every tailnet client to the Proxmox host's address,
 which is exactly the address the NAS exports the VM disks and backups to, with root kept as root. Two controls keep
 tailnet clients to the NAS's web UI, and a Mac given a tailnet address to its SMB besides, each enough alone: the
-tailnet policy's grants, kept by hand in the admin console (`scripts/runbooks/tailscale.md`), and this role's
-fail-closed guard. Both are allow-lists, because the NAS's mountd,
+tailnet policy's grants, which `roles/tailscale_policy` renders for the owner to paste into the admin console
+(`scripts/runbooks/tailscale.md`, section 1), and this role's fail-closed guard. Both are allow-lists, because the NAS's mountd,
 statd and lock manager use random ports, so a list of NFS ports to block would miss them. A proxy on the host itself
 connects from the trusted address, unseen by the guard (What it cannot see, under The guard): Tailscale Serve with a
 non-local target, `ssh -L`, SDN Simple-zone SNAT, or `tailscaled` with `TS_DEBUG_NETSTACK_SUBNETS=1`.
@@ -271,7 +275,9 @@ URL serving a fake signing key, and the addresses RFC 5737's, so nothing reaches
 
 From a fresh host, a dry run changes nothing and says what it would do; the first run installs Tailscale, loads the
 guard, turns on forwarding and logs the node in, in that order; a second run and a dry run after it change nothing;
-drift is corrected by one run and left alone by the next. The tests also cover a node stopped by hand, brought back up
+drift is corrected by one run and left alone by the next. `tests/unit/test_proxmox_tailscale_filters.py` holds the
+routes `proxmox_tailscale_malformed_routes` refuses (a bare address, a netmask, a blank, a leading zero, host bits),
+and `tests/unit/test_tailscale_policy_filters.py` that the policy's role refuses the same. The tests also cover a node stopped by hand, brought back up
 without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused; the key
 never reaching an argument list or Ansible's output; the signing key never fetched again once it is on the node, by a
 run or a dry run (asked for on every run, it made each dry run on the real host report a change); an upgrade installed

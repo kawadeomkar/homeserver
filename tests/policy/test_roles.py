@@ -196,8 +196,11 @@ def test_module_attributes_match_ansible_module(path):
 # local.yml.example without its Kubernetes section, and the line that turns on remote access through Tailscale,
 # which it leaves commented.
 EXAMPLE_LOCAL_YML = example_without_kubernetes()
-TAILSCALE_LOCAL_YML = "tailscale_advertise_routes: [192.0.2.0/24]\n"
+TAILSCALE_LOCAL_YML = "tailscale_advertise_routes: [192.0.2.0/24]\ntailscale_login: you@example.com\n"
 TAILSCALE_CHECK = "TASK [proxmox_tailscale : Check the role's inputs]"
+# The tailnet's policy, which proxmox.yml renders first, on localhost, with Tailscale on; without, its play says why.
+POLICY_CHECK = "TASK [tailscale_policy : Check the role's inputs]"
+POLICY_SKIPPED = "no tailnet policy to render"
 
 
 def argspec_pass(tree, playbook="site.yml", *extra):
@@ -228,14 +231,16 @@ NO_BACKUP = "are not backed up, because this setup has no NAS"
 @pytest.mark.parametrize(
     ("local_yml", "extra", "validations", "present", "absent"),
     [
-        pytest.param(None, CLUSTER_ARGS, 11, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP], id="nas-cluster-haos"),
-        pytest.param(EXAMPLE_LOCAL_YML, (), 7, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP], id="nas"),
+        pytest.param(
+            None, CLUSTER_ARGS, 11, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP, POLICY_CHECK], id="nas-cluster-haos"
+        ),
+        pytest.param(EXAMPLE_LOCAL_YML, (), 7, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP, POLICY_CHECK], id="nas"),
         pytest.param(
             EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML,
             (),
-            7,
-            [NAS_PLAY_RUNS[0], TAILSCALE_CHECK],
-            [NO_BACKUP],
+            8,
+            [NAS_PLAY_RUNS[0], TAILSCALE_CHECK, POLICY_CHECK],
+            [NO_BACKUP, POLICY_SKIPPED],
             id="nas-tailscale",
         ),
         pytest.param(
@@ -260,9 +265,9 @@ NO_BACKUP = "are not backed up, because this setup has no NAS"
         pytest.param(
             PROXMOX_ONLY_LOCAL_YML + TAILSCALE_LOCAL_YML,
             (),
-            6,
-            [NAS_PLAY_ENDS[0], TAILSCALE_CHECK],
-            ["TASK [truenas :", NO_BACKUP],
+            7,
+            [NAS_PLAY_ENDS[0], TAILSCALE_CHECK, POLICY_CHECK],
+            ["TASK [truenas :", NO_BACKUP, POLICY_SKIPPED],
             id="proxmox-only-tailscale",
         ),
         pytest.param(
@@ -2133,6 +2138,14 @@ def test_inventory_without_the_router_group(tmp_path, local_yml, refused):
         assert "add [router] and opnsense to inventory" in out, out[-3000:]
 
 
+def test_tailnet_test_playbook_runs_the_real_plays_roles():
+    """tests/integration/tailnet.yml runs tailnet.yml's role with tailnet.yml's pre-tasks, so the integration tests
+    run what just deploy tailnet, and proxmox.yml's first play, do."""
+    (real,) = yaml.safe_load((ROOT / "tailnet.yml").read_text())
+    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "tailnet.yml").read_text())
+    assert test["roles"] == real["roles"] and test["pre_tasks"] == real["pre_tasks"]
+
+
 def test_router_test_playbook_runs_the_real_plays_roles():
     """tests/integration/router.yml runs router.yml's role with router.yml's pre-tasks, so the integration tests run
     what just deploy router does."""
@@ -2489,6 +2502,9 @@ def test_tailscale_guard_follows_the_setup(tmp_path, local_yml, guarded):
     tree = example_tree(tmp_path, local_yml)
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_hosts") == guarded
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_advertise_routes") == ["192.0.2.0/24"]
+    # The policy, rendered on localhost, which sees group_vars/all alone, keeps tailnet clients from the same NAS.
+    assert resolve_on(tree, "localhost", "tailscale_policy_nas") == guarded
+    assert resolve_on(tree, "localhost", "tailscale_policy_routes") == ["192.0.2.0/24"]
 
 
 @pytest.mark.parametrize(
@@ -2510,10 +2526,16 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
 @pytest.mark.parametrize(
     ("given", "refusal"),
     [
+        # tailnet.yml, proxmox.yml's first play, refuses local.yml's setting before the role reads it.
         pytest.param(
             {"tailscale_enabled": "false"},
-            'proxmox_tailscale_enabled must be true or false, not "false"',
+            'tailscale_enabled in group_vars/all/local.yml must be true or false, not "false"',
             id="enabled-string",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_enabled": "false"},
+            'proxmox_tailscale_enabled must be true or false, not "false"',
+            id="role-enabled-string",
         ),
         pytest.param(
             {"tailscale_enabled": False},
@@ -2525,20 +2547,27 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
             "proxmox_tailscale_tags must name at least one tag",
             id="no-tag-without-routes",
         ),
+        # Given to the role itself: local.yml's routes are refused first by the policy's play (below).
         pytest.param(
-            {"tailscale_advertise_routes": "192.0.2.0/24"},
+            {"proxmox_tailscale_advertise_routes": "192.0.2.0/24"},
             "proxmox_tailscale_advertise_routes must be a list, not a string.",
             id="routes-string",
         ),
         pytest.param(
-            {"tailscale_advertise_routes": ["2001:db8::/32"]},
+            {"proxmox_tailscale_advertise_routes": ["2001:db8::/32"]},
             "IPv6 routes are not advertised",
             id="routes-ipv6",
         ),
         pytest.param(
-            {"tailscale_advertise_routes": ["192.0.2.0"]},
+            {"proxmox_tailscale_advertise_routes": ["192.0.2.0"]},
             "proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form",
             id="routes-not-cidr",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_routes": ["192.0.2.5/24"]},
+            "proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form (network/prefix length), with no host "
+            'bits set; these are not: "192.0.2.5/24".',
+            id="routes-host-bits",
         ),
         pytest.param(
             {"proxmox_tailscale_tags": []},
@@ -2626,6 +2655,116 @@ def test_tailscale_settings_are_checked(tmp_path, given, refusal):
     rc, out = argspec_pass(tree, "proxmox.yml", "-e", json.dumps(given))
     assert rc != 0, out[-3000:]
     assert refusal in out, out[-3000:]
+
+
+def test_tailnet_play_passes_its_checks(tmp_path):
+    """With Tailscale on, tailnet.yml's role validates its arguments and renders the policy, here without writing it;
+    without Tailscale the play says why and ends before the role."""
+    rc, out = argspec_pass(example_tree(tmp_path / "on", EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML), "tailnet.yml")
+    assert rc == 0 and out.count("Validating arguments against arg spec 'main'") == 1, out[-3000:]
+    assert POLICY_CHECK in out and POLICY_SKIPPED not in out, out[-3000:]
+    rc, out = argspec_pass(example_tree(tmp_path / "off", EXAMPLE_LOCAL_YML), "tailnet.yml")
+    assert rc == 0 and POLICY_SKIPPED in out and POLICY_CHECK not in out, out[-3000:]
+
+
+def test_local_yml_s_routes_are_refused_first_by_the_policy_s_play(tmp_path):
+    """Every route the host's play refuses, the policy's play, proxmox.yml's first, refuses first: a policy is never
+    rendered, or written to the tailnet, for a route the host cannot advertise."""
+    netmask = "192.0.2.0/" + ".".join(["255"] * 3 + ["0"])
+    routes = ["192.0.2.20", netmask, " 192.0.2.0/24", "192.0.2.0/024", "192.0.2.5/24"]
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML)
+    rc, out = argspec_pass(tree, "proxmox.yml", "-e", json.dumps({"tailscale_advertise_routes": routes}))
+    assert rc != 0 and POLICY_CHECK in out, out[-3000:]
+    assert "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form" in out, out[-3000:]
+    assert all(json.dumps(route).replace('"', '\\"') in out for route in routes), out[-3000:]
+    assert TAILSCALE_CHECK not in out, "the host's play never starts"
+
+
+@pytest.mark.parametrize(
+    ("tailscale", "given", "refusal"),
+    [
+        pytest.param(
+            True,
+            {"tailscale_login": ""},
+            "Tailscale is on, but group_vars/all/local.yml gives no tailscale_login",
+            id="no-login",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_login": "you at example.com"},
+            "tailscale_login in group_vars/all/local.yml must be your Tailscale login",
+            id="login",
+        ),
+        pytest.param(
+            False,
+            {"tailscale_login": "you@example.com"},
+            "sets tailscale_login but neither tailscale_enabled nor tailscale_advertise_routes, so Tailscale is off",
+            id="login-without-tailscale",
+        ),
+        pytest.param(
+            False,
+            {"tailscale_policy_extra": {"groups": {}}},
+            "sets tailscale_policy_extra but neither tailscale_enabled nor tailscale_advertise_routes",
+            id="extra-without-tailscale",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": "192.0.2.0/24"},
+            'tailscale_policy_routes must be a list, not "192.0.2.0/24".',
+            id="routes-string",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": ["2001:db8::/32"]},
+            "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form",
+            id="routes-ipv6",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": ["192.0.2.0"]},
+            "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form, with no host bits set (192.0.2.0/24); "
+            'these are not: "192.0.2.0".',
+            id="routes-not-cidr",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_extra": {"TagOwners": {"tag:homeserver": []}}},
+            "tailscale_policy_extra names TagOwners, which Tailscale may read as tagOwners",
+            id="extra-in-another-case",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_extra": {"tagOwners": {"tag:homeserver": []}}},
+            "tailscale_policy_extra sets tagOwners tag:homeserver, which the project's entries set to",
+            id="extra-replaces-the-base",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_dir": "policy"},
+            "tailscale_policy_dir must be an absolute path, or begin with ~/",
+            id="relative-dir",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_dir": "{{ playbook_dir }}/.policy"},
+            "tailscale_policy_dir must be outside the repository",
+            id="dir-in-the-repository",
+        ),
+    ],
+)
+def test_tailnet_settings_are_checked(tmp_path, tailscale, given, refusal):
+    """Each setting the policy cannot use stops tailnet.yml, and so proxmox.yml, with its own sentence, before
+    anything is written."""
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + (TAILSCALE_LOCAL_YML if tailscale else ""))
+    rc, out = argspec_pass(tree, "tailnet.yml", "-e", json.dumps(given))
+    assert rc != 0 and refusal in out, out[-3000:]
+
+
+def test_tailscale_turned_off_keeps_its_login(tmp_path):
+    """tailscale_enabled: false turns Tailscale off on purpose, so the login it keeps is no misspelling."""
+    given = {"tailscale_enabled": False, "tailscale_advertise_routes": [], "tailscale_login": "you@example.com"}
+    rc, out = argspec_pass(example_tree(tmp_path, EXAMPLE_LOCAL_YML), "tailnet.yml", "-e", json.dumps(given))
+    assert rc == 0 and POLICY_SKIPPED in out and "tailscale_enabled is false in" in out, out[-3000:]
 
 
 # ------------------------------------------------------------------------------------------ Home Assistant ---

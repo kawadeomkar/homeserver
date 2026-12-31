@@ -41,7 +41,7 @@ just vault                        # edit the secrets; just vault new: what is mi
 just lint                         # every linter, each a type: lock yaml ansible python docs github manifests charts talos (k8s: the last three)
 just test                         # every test, each a type: unit policy gitleaks idempotence; --pytest-args='-m cluster --shard 1/2' for more
 just fix                          # write what lint can fix: python (ruff), docs (every role's REFERENCE.md, written by docsible)
-just check truenas                # dry run with --diff of one playbook (truenas proxmox router homeassistant kubernetes); just deploy <playbook> applies it
+just check truenas                # dry run with --diff of one playbook (truenas tailnet proxmox router homeassistant kubernetes); just deploy <playbook> applies it
 just check / just deploy          # every playbook in order, the NAS first (site.yml, which leaves the router out); name site to pass anything with it (just check site --tags truenas_nfs)
 just talos-upgrade                # move the running cluster to the pins: etcd snapshot, nodes, Kubernetes; --check shows the plan; just etcd-snapshot takes a snapshot alone
 just suspend                      # every app to zero, Flux told to leave it, then Home Assistant's VM shut down; just resume brings them back; --only, --all (the cluster's VMs too), --check
@@ -77,13 +77,14 @@ playbook, since Ansible skips a link to a missing file without a word.
 
 ## Architecture
 
-Thirteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
+Fourteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
 
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
 | `opnsense` | the router through its API: its release checked, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
+| `tailscale_policy` | the tailnet's whole policy, the host's entries and the user's own, rendered on the controller for the console | write to the tailnet, print the policy, write inside the repo |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
 | `proxmox_storage` | the NFS storages (`pvesm`), the boot delay and the wait for them at boot | remove a storage |
 | `proxmox_backup` | the nightly vzdump job | delete a job |
@@ -103,10 +104,9 @@ role's files, its group_vars or its tests.
 its declaration in `filter_plugins/live_recipes.py` changed.
 
 **Configuration.** Role defaults change nothing; everything that describes these machines is in tracked group_vars,
-whose comments say what each file holds, apart from addresses and serials, in the git-ignored
-`group_vars/all/local.yml`. `group_vars/all/` is read alphabetically and the last file wins, so a tracked file there
-only reads `local.yml`'s settings. A host sees only its own groups' files, so whatever two plays read lives in
-`group_vars/all/`.
+whose comments say what each file holds, apart from addresses and serials, in the git-ignored `group_vars/all/local.yml`.
+`group_vars/all/` is read alphabetically and the last file wins, so a tracked file there only reads `local.yml`'s
+settings. A host sees only its own groups' files, so whatever two plays read lives in `group_vars/all/`.
 
 **The switches.** `nas_present` (a NAS address in `local.yml`), `kubernetes_present` (node addresses), `router_present`
 (`opnsense_address`), `haos_present` (`haos_mac`) and every other `*_present` are worked out, never set: each playbook's

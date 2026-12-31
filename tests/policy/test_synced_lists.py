@@ -118,12 +118,18 @@ def test_the_rebuild_runbook_names_every_role_site_yml_runs():
     roles/<role>, in its machine's section, with what it restores and what it needs first (CLAUDE.md, Conventions)."""
     text = REBUILD.read_text()
     missing = []
-    for entry in load(ROOT / "site.yml"):
-        playbook = entry["ansible.builtin.import_playbook"]
-        for play in load(ROOT / playbook):
-            for role, _, _ in roles_run(play):
-                if not re.search(rf"`roles/{role}`", text) and f"{role} ({playbook})" not in missing:
-                    missing.append(f"{role} ({playbook})")
+
+    def plays(playbook):
+        """(the playbook a play is written in, the play) for every play a run of playbook goes through, an imported
+        playbook's (tailnet.yml, which proxmox.yml imports) where it is imported."""
+        for entry in load(ROOT / playbook):
+            target = entry.get("ansible.builtin.import_playbook")
+            yield from plays(target) if target else [(playbook, entry)]
+
+    for playbook, play in plays("site.yml"):
+        for role, _, _ in roles_run(play):
+            if not re.search(rf"`roles/{role}`", text) and f"{role} ({playbook})" not in missing:
+                missing.append(f"{role} ({playbook})")
     assert missing == [], (
         "scripts/runbooks/REBUILD.md never names these roles as `roles/<role>`: say in the section of the machine "
         "each runs on what it restores and what it needs before it can run: " + ", ".join(missing)
