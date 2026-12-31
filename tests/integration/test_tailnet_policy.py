@@ -556,8 +556,12 @@ def test_a_dry_run_given_no_command_records_none(api, tmp_path):
 
 
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
-    rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
+    """A secret Tailscale refuses, and a read it rate-limits, each stop the run with what Tailscale said. The wrong
+    secret, as the right one (written()), never reaches the output, nor the NEXT STEPS record the output holds."""
+    wrong = "wrong-secret-sentinel"
+    rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret=wrong)
     assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]
+    assert wrong not in out, "the secret given is never printed, refused or not"
     api.change(answers={"GET /api/v2/tailnet/-/acl": [429, {"message": "rate limit exceeded"}]})
     rc, _, out = written(api, tmp_path)
     assert rc != 0 and "Tailscale is limiting this client's calls (429)" in out, out[-3000:]
