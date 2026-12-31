@@ -1,10 +1,10 @@
 """A live region at the bottom of a terminal, for a stdout callback: drawn in place, with Display's output above it.
 
 Every live output draws with it: `just status`'s live lines (callback_plugins/homeserver_status.py) and, from the
-live engine on, every playbook run. Ported from claude-on-proxmox's filter_plugins/live_region.py (commit 64c413a),
-where it was proven over its every live output; the two projects stay independent, so a fix there is compared by
-hand. Loaded by path as homeserver_live_region, as a callback loads a filter; it has no filters of its own, since a
-module in callback_plugins/ that is no callback is warned about on every run.
+live engine on, every playbook run. It began as claude-on-proxmox's filter_plugins/live_region.py (commit 64c413a),
+proven there over its every live output, and has changed since; the two projects stay independent, so a fix there is
+carried over by hand. Loaded by path as homeserver_live_region, as a callback loads a filter; it has no filters of its
+own, since a module in callback_plugins/ that is no callback is warned about on every run.
 
 What it does, once started:
 
@@ -89,25 +89,19 @@ def _background(fd):
 
 
 class LiveRegion:
-    """The region. frame(cols, rows, glyph) returns its lines; route(kwargs) returns display()'s keyword arguments;
-    more says the lines a frame taller than the screen leaves out, {} their number."""
+    """The region. frame(cols, rows, glyph) returns its lines; route(kwargs) returns display()'s keyword arguments."""
 
-    def __init__(
-        self, display, frame=None, route=None, stream=None, more="⋮ {} more lines", on_prompt=None, on_fault=None
-    ):
+    def __init__(self, display, frame=None, route=None, stream=None, on_fault=None):
         self._display = display
         self._frame = frame
         self._route = route
-        self._on_prompt = on_prompt  # told True as a prompt takes the screen, False once it is answered
         self._on_fault = on_fault  # told the error when a frame cannot be drawn
-        self._more = more
         self._stream = stream or sys.stdout
         self._pid = os.getpid()
         self._drawn = 0
         self._size = None
         self._resized = False
         self._tick = 0
-        self._paused = False
         self._started = False
         self._stop = threading.Event()
         self._thread = None
@@ -157,7 +151,7 @@ class LiveRegion:
     def redraw(self):
         """Draw the frame again, in place. A no-op while stopped, paused for a prompt, settling after one, or without
         a frame."""
-        if not self._frame or self._stop.is_set() or self._paused or not self._started:
+        if not self._frame or self._stop.is_set() or self.prompting or not self._started:
             return
         if time.monotonic() < self._settle:
             return
@@ -185,7 +179,7 @@ class LiveRegion:
             # A frame taller than the screen keeps its top and its last line; a screen too small has none at all -
             # a terminal that reports 0 rows, a pseudo-terminal nobody gave a size, among them.
             if lines and len(lines) > limit:
-                lines = [*lines[: limit - 2], self._more.format(len(lines) - limit + 1)[: cols - 1], lines[-1]]
+                lines = [*lines[: limit - 2], f"⋮ {len(lines) - limit + 1} more lines"[: cols - 1], lines[-1]]
             with self._uninterrupted():
                 up = f"\x1b[{self._drawn - 1}A" if self._drawn > 1 else ""
                 self._write(SYNC_ON + up + "\r" + "\x1b[K\n".join(lines) + "\x1b[K\x1b[J" + SYNC_OFF)
@@ -262,18 +256,12 @@ class LiveRegion:
                 # The prompt prints through display() or input(), and goes to the screen whatever the route says.
                 with display._lock:
                     self._erase()
-                    self._paused = True
                     self.prompting = True
                     self._quiet(False)
-                if self._on_prompt is not None:
-                    self._on_prompt(True)
                 try:
                     return original(*args, **kwargs)
                 finally:
-                    if self._on_prompt is not None:
-                        self._on_prompt(False)
                     with display._lock:
-                        self._paused = False
                         self.prompting = False
                         if self._frame and not self._stop.is_set():
                             self._quiet(True)
@@ -319,63 +307,24 @@ class LiveRegion:
                 self._quiet(False)
 
 
-class Output:
-    """What every live output does around its region, whatever it draws: whether to draw at all, the region, and its
-    own words printed coloured to the screen and plain to the log.
+class Output(LiveRegion):
+    """The region of a run, and the run's own words printed coloured to the screen and plain to the log.
 
-    live says whether there is a region (can_draw(), unless the caller decided: a run piped is drawn as lines);
-    color whether the screen gets the palette (the caller's ANSIBLE_NOCOLOR). With to_log, everything Display prints
-    goes to the log alone - the stream a drawn run replaces - but what is printed inside say(), and anything on
-    stderr, which still reaches the screen."""
+    live says whether anything is drawn (a run piped is drawn as lines); color whether the screen gets the palette (the
+    caller's ANSIBLE_NOCOLOR). Everything Display prints goes to the log alone - the stream a drawn run replaces - but
+    what is printed inside say(), and anything on stderr, which still reaches the screen."""
 
-    def __init__(
-        self,
-        display,
-        frame=None,
-        live=None,
-        color=False,
-        to_log=False,
-        more="⋮ {} more lines",
-        on_prompt=None,
-        on_fault=None,
-    ):
+    def __init__(self, display, frame, live, color=False, on_fault=None):
+        super().__init__(display, frame=frame if live else None, route=self._to_log, on_fault=on_fault)
         self.display = display
-        self.live = can_draw() if live is None else live
-        self.color = bool(color) and self.live
+        self.color = bool(color) and live
         self._speaking = threading.local()
-        self.region = LiveRegion(
-            display,
-            frame=frame if self.live else None,
-            route=self._route if to_log else None,
-            more=more,
-            on_prompt=on_prompt,
-            on_fault=on_fault,
-        )
-
-    # --- the region's life, as LiveRegion's --------------------------------------------------------------------
-    def start(self):
-        self.region.start()
-
-    def redraw(self):
-        self.region.redraw()
-
-    def spin(self):
-        self.region.spin()
-
-    def finish(self):
-        self.region.finish()
-
-    def title(self, text):
-        self.region.title(text)
-
-    def bell(self):
-        self.region.bell()
 
     def release(self):
         """The region gone and nothing routed any more: what prints from now on goes where Display sends it, for a
         run that stops drawing half way."""
-        self.region.finish()
-        self.region._route = None
+        self.finish()
+        self._route = None
 
     # --- the output's own words --------------------------------------------------------------------------------
     @contextlib.contextmanager
@@ -388,7 +337,7 @@ class Output:
         finally:
             self._speaking.on = previous
 
-    def _route(self, kwargs):
+    def _to_log(self, kwargs):
         if getattr(self._speaking, "on", False) or kwargs.get("stderr"):
             return kwargs
         return {**kwargs, "log_only": True}

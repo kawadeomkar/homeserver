@@ -189,7 +189,6 @@ class Commands:
             frame=self._frame,
             live=True,
             color=not C.ANSIBLE_NOCOLOR,
-            to_log=True,
             on_fault=self._fault,
         )
         self.color = self.out.color
