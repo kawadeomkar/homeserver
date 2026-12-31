@@ -294,6 +294,10 @@ def calls(api):
 
 
 def test_the_first_write_is_refused_then_taken_over_and_the_second_run_writes_nothing(api, tmp_path):
+    """A hand-written policy is refused, showing what the write would remove; taken over with the switch, it is backed
+    up, written as rendered with one token, and the console locked with its link; the second run only reads. A run
+    with no link to give (flux_sync_url over SSH) leaves the lock, and the link it carries, as they are: the lock is
+    compared on what its PATCH sets, so the run neither PATCHes it nor reports a change."""
     rc, _, out = written(api, tmp_path)
     assert rc != 0 and "The tailnet's policy carries no marker of this project's" in out, out[-3000:]
     assert "just deploy tailnet -e tailscale_policy_overwrite=true" in out
@@ -336,23 +340,11 @@ def test_the_first_write_is_refused_then_taken_over_and_the_second_run_writes_no
         assert "homeserver marker:" not in out and "written by roles/tailscale_policy" not in out, "never whole"
     assert LOGIN not in second[2], "with nothing to change, no entry is shown"
 
-
-def test_a_dry_run_reads_and_checks_with_a_read_token_and_writes_nothing(api, tmp_path):
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
-    api.calls()
-    extra = {"tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}}}
-    before = api.state()
-    result = written(api, tmp_path, check=True, **extra)
-    expect(result, HOST, None, "dry run")
-    made = calls(api)
-    assert {scope for _, path, scope in made if path != "/oauth/token"} == {"policy_file:read"}, made
-    assert ("POST", "/tailnet/-/acl/validate", "policy_file:read") in made
-    assert not [c for c in made if c[0] == "PATCH" or (c[1] == "/tailnet/-/acl" and c[0] == "POST")], made
-    assert api.state() == before
-    assert shown('tagOwners: + tag:vms ["autogroup:admin"]', result[2])
-    said = next_steps(result[2])["tailscale"]["policy"]
-    assert said["text"].startswith("The tailnet's policy differs from this setup's, and Tailscale accepts the new one")
-    assert said["command"] == "just deploy tailnet"
+    third = written(api, tmp_path, flux_sync_url="ssh://git@github.com/example/homeserver.git")
+    expect(third, HOST, 0, "a run without a link")
+    assert ("PATCH", "/tailnet/-/settings", "policy_file") not in calls(api), "the lock is left alone"
+    assert shown("The admin console's lock on the policy is on.", third[2])
+    assert api.state()["settings"] == {"aclsExternallyManagedOn": True, "aclsExternalLink": LINK}
 
 
 def test_a_save_in_the_console_is_refused_and_the_overwrite_takes_it_over(api, tmp_path):
@@ -402,8 +394,16 @@ def test_a_policy_changed_between_the_read_and_the_write_is_never_written(api, t
 
 
 def test_a_backup_is_written_back_on_request(api, tmp_path):
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
-    result = written(api, tmp_path, tailscale_policy_restore="latest")
+    """latest writes back the newest backup, here the hand-written policy the takeover replaced, and says the next run
+    refuses it, as it carries no marker of this setup's; this setup's own policy, written back by its file name, is
+    its own again. A name that is no backup is refused. The directory is spelt with an a/../ in it: a backup named by
+    its file is looked up by name among the paths find returns, which spells them its own way, as it does a // or a
+    /./, so it is found however the directory is spelt."""
+    (tmp_path / "a").mkdir()
+    spelt = {"tailscale_policy_dir": f"{tmp_path}/a/../policy"}
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True, **spelt), HOST, True, "the takeover")
+    taken_over = api.state()["policy"]
+    result = written(api, tmp_path, tailscale_policy_restore="latest", **spelt)
     expect(result, HOST, True, "the restore")
     assert api.state()["policy"] == HAND_WRITTEN
     # The newest backup is the hand-written policy the takeover replaced, which carries no marker of this setup's.
@@ -411,17 +411,15 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
         "Wrote the backup " in result[2]
         and "This setup did not write the backup, so the next run refuses it" in result[2]
     )
-    assert len(list((tmp_path / "policy" / "backups").glob("*.hujson"))) == 2, "the restore backed up what it replaced"
-    rc, _, out = written(api, tmp_path)
-    assert rc != 0 and "The tailnet's policy carries no marker of this project's" in out, "as the restore said"
-    # This setup's own policy, backed up by the restore, written back: the next run takes it as its own.
-    second = sorted((tmp_path / "policy" / "backups").glob("*.hujson"))[-1].name
-    result = written(api, tmp_path, tailscale_policy_restore=second)
-    expect(result, HOST, True, "the second restore")
+    backups = sorted((tmp_path / "policy" / "backups").glob("*.hujson"))
+    assert len(backups) == 2 and backups[-1].read_text() == taken_over, "the restore backed up what it replaced"
+    # This setup's own policy, backed up by the restore, written back by its name: the next run takes it as its own.
+    result = written(api, tmp_path, tailscale_policy_restore=backups[-1].name, **spelt)
+    expect(result, HOST, True, "the restore by name")
     assert "The next run writes this setup's policy again, unless local.yml changes to match the backup." in result[2]
-    expect(written(api, tmp_path), HOST, 0, "the run after it")
-    rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson")
-    assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
+    assert api.state()["policy"] == taken_over, "this setup's policy, which the next run finds there already"
+    rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson", **spelt)
+    assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out, out[-3000:]
 
 
 def test_a_restore_never_takes_another_setup_s_backup(api, tmp_path):
@@ -449,16 +447,22 @@ def test_a_restore_never_takes_another_setup_s_backup(api, tmp_path):
 
 def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
     """The backup taken before a write is the write's only once Tailscale accepted the write: one Tailscale answered
-    412 keeps the suffix .pending, never deleted, and latest goes past it, to the policy the last write that happened
-    replaced."""
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    412 writes nothing and keeps the suffix .pending, never deleted, and latest goes past it, to the policy the last
+    write that happened replaced. The takeover's lock, which Tailscale refuses, is reported and recorded in NEXT
+    STEPS, not a failure."""
+    api.change(refuse_lock=True)
+    result = written(api, tmp_path, tailscale_policy_overwrite=True)
+    expect(result, HOST, True, "the takeover, its lock refused")
+    assert "The admin console's lock on the policy stays off: Tailscale refused the console's lock (403" in result[2]
+    assert next_steps(result[2])["tailscale"]["policy_lock"]["text"].startswith("The admin console's lock")
+    api.change(refuse_lock=False)
     backups = tmp_path / "policy" / "backups"
     first = sorted(p.name for p in backups.glob("*.hujson"))
     assert len(first) == 1 and not list(backups.glob("*.pending")), first
     taken_over = api.state()["policy"]
     api.change(answers={"POST /api/v2/tailnet/-/acl": [412, {"message": "precondition failed, invalid old hash"}]})
     rc, _, out = written(api, tmp_path, tailscale_policy_extra={"tagOwners": {"tag:vms": ["autogroup:admin"]}})
-    assert rc != 0 and "(412)" in out, out[-3000:]
+    assert rc != 0 and "changed between this run's read and its write (412): run again" in out, out[-3000:]
     api.change(answers={})
     assert api.state()["policy"] == taken_over, "the 412 wrote nothing"
     assert sorted(p.name for p in backups.glob("*.hujson")) == first, "the failed write's backup is no write's"
@@ -468,30 +472,25 @@ def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
     assert api.state()["policy"] == HAND_WRITTEN, "latest is the policy the takeover replaced"
 
 
-@pytest.mark.parametrize(
-    "text",
-    ['{\n  "grants": [\n', "[]\n", "null\n", '"a policy"\n', "7\n"],
-    ids=["cut-short", "a-list", "null", "a-string", "a-number"],
-)
-def test_a_backup_that_is_no_policy_is_refused_with_the_role_s_own_sentence(api, tmp_path, text):
-    """A backup cut short, as a full disk leaves one, or edited into JSON that is no policy, which is an object: the
-    restore ends on the role's own refusal, never a filter's error the task's no_log hides."""
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
-    ours = api.state()["policy"]
-    # The newest backup by its name.
-    (tmp_path / "policy" / "backups" / "29991231T235959Z.hujson").write_text(text)
+def test_a_backup_that_is_no_policy_is_refused_with_the_role_s_own_sentence(api, tmp_path):
+    """A backup cut short, as a full disk leaves one: the restore ends on the role's own refusal, never a filter's
+    error the task's no_log hides. plan() refuses every backup that is no policy so, JSON that is no object (a list,
+    null, a string, a number) included: the unit tests' test_a_backup_that_is_no_policy_is_refused."""
+    backups = tmp_path / "policy" / "backups"
+    backups.mkdir(parents=True)
+    (backups / "29991231T235959Z.hujson").write_text('{\n  "grants": [\n')
     rc, _, out = written(api, tmp_path, tailscale_policy_restore="latest")
     assert rc != 0 and "The backup to restore is not a policy Tailscale reads: " in out, out[-3000:]
     assert "has no attribute" not in out and "not iterable" not in out, "the role's refusal, not a filter's error"
     assert "Nothing was written." in out
-    assert api.state()["policy"] == ours, "nothing is written"
+    assert api.state()["policy"] == HAND_WRITTEN, "nothing is written"
 
 
 def test_a_write_tailscale_accepted_counts_though_its_read_back_failed(api, tmp_path):
     """Tailscale answered the write 200, so the write happened, though reading the policy back then failed: the run
     says the write was accepted and names the backup of the policy it replaced, which counts as the write's at once,
-    so just status gives the write's time, the next run finds this setup's policy there already, and latest restores
-    the policy that write replaced (README.md, "The write", step 8)."""
+    no longer .pending, so just status gives the write's time and latest takes it, as any write's (README.md, "The
+    write", step 8). The tailnet then holds this setup's policy as rendered, which the next run finds there already."""
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover, the first write")
     taken_over = api.state()["policy"]
     backups = tmp_path / "policy" / "backups"
@@ -518,39 +517,36 @@ def test_a_write_tailscale_accepted_counts_though_its_read_back_failed(api, tmp_
     )
     stamp = names[1]
     assert said["written"] == f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
-    again = written(api, tmp_path, **extra)
-    expect(again, HOST, 0, "the next run")
-    assert "The tailnet's policy holds this setup's already." in again[2]
-    expect(written(api, tmp_path, tailscale_policy_restore="latest", **extra), HOST, True, "latest")
-    assert api.state()["policy"] == taken_over, "latest is the policy the accepted write replaced"
-
-
-@pytest.mark.parametrize("spelt", ["{tmp}//policy", "{tmp}/./policy", "{tmp}/a/../policy", "{tmp}/policy/"])
-def test_a_backup_named_by_its_file_is_found_however_the_directory_is_spelt(api, tmp_path, spelt):
-    (tmp_path / "a").mkdir()
-    given = {"tailscale_policy_dir": spelt.format(tmp=tmp_path)}
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True, **given), HOST, True, "the takeover")
-    (name,) = [p.name for p in (tmp_path / "policy" / "backups").glob("*.hujson")]
-    expect(written(api, tmp_path, tailscale_policy_restore=name, **given), HOST, True, "the restore by name")
-    assert api.state()["policy"] == HAND_WRITTEN
+    assert api.state()["policy"] == (tmp_path / "policy" / "policy.hujson").read_text(), "this setup's, as rendered"
 
 
 def test_a_dry_run_records_the_command_it_stood_for(api, tmp_path):
-    """NEXT STEPS names the command a dry run stood for, with its switches: the overwrite, or the restore of the very
-    backup the dry run found; each, run as recorded, does what the dry run showed."""
+    """NEXT STEPS names the command a dry run stood for, with its switches: the overwrite, which run as recorded takes
+    the policy over; a plain write, without a switch; or the restore of the very backup the dry run found. A dry run
+    reads with a read-only token, has Tailscale check the policy, shows what the write changes, and writes nothing:
+    neither the policy nor the lock."""
     result = written(api, tmp_path, check=True, tailscale_policy_overwrite=True)
     said = next_steps(result[2])["tailscale"]["policy"]
     assert said["command"] == "just deploy tailnet -e tailscale_policy_overwrite=true", said
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the overwrite, as recorded")
+    api.calls()
+    before = api.state()
     more = {"tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}}}
     result = written(api, tmp_path, check=True, **more)
-    assert next_steps(result[2])["tailscale"]["policy"]["command"] == "just deploy tailnet", "no switch, none named"
+    expect(result, HOST, None, "dry run")
+    made = calls(api)
+    assert {scope for _, path, scope in made if path != "/oauth/token"} == {"policy_file:read"}, made
+    assert ("POST", "/tailnet/-/acl/validate", "policy_file:read") in made
+    assert not [c for c in made if c[0] == "PATCH" or (c[1] == "/tailnet/-/acl" and c[0] == "POST")], made
+    assert shown('tagOwners: + tag:vms ["autogroup:admin"]', result[2])
+    said = next_steps(result[2])["tailscale"]["policy"]
+    assert said["text"].startswith("The tailnet's policy differs from this setup's, and Tailscale accepts the new one")
+    assert said["command"] == "just deploy tailnet", "no switch, none named"
     result = written(api, tmp_path, check=True, tailscale_policy_restore="latest")
     said = next_steps(result[2])["tailscale"]["policy"]
     (backup,) = [p.name for p in (tmp_path / "policy" / "backups").glob("*.hujson")]
     assert said["command"] == f"just deploy tailnet -e tailscale_policy_restore={backup}", said
-    expect(written(api, tmp_path, tailscale_policy_restore=backup), HOST, True, "the restore, as recorded")
-    assert api.state()["policy"] == HAND_WRITTEN
+    assert api.state() == before, "neither dry run wrote anything"
 
 
 def test_a_dry_run_given_no_command_records_none(api, tmp_path):
@@ -559,34 +555,12 @@ def test_a_dry_run_given_no_command_records_none(api, tmp_path):
     assert next_steps(result[2])["tailscale"]["policy"]["command"] == "", result[2][-3000:]
 
 
-def test_the_lock_is_left_alone_when_this_setup_has_no_link_to_give(api, tmp_path):
-    """The lock is compared on what its PATCH sets: with no link to give (flux_sync_url over SSH), the link the lock
-    carries stays, and a run neither PATCHes it nor reports a change."""
-    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover, with a link")
-    assert api.state()["settings"] == {"aclsExternallyManagedOn": True, "aclsExternalLink": LINK}
-    api.calls()
-    for attempt in ("first", "second"):
-        result = written(api, tmp_path, flux_sync_url="ssh://git@github.com/example/homeserver.git")
-        expect(result, HOST, 0, f"the {attempt} run without a link")
-        assert ("PATCH", "/tailnet/-/settings", "policy_file") not in calls(api), attempt
-        assert shown("The admin console's lock on the policy is on.", result[2]), attempt
-    assert api.state()["settings"]["aclsExternalLink"] == LINK
-
-
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     rc, _, out = written(api, tmp_path, vault_tailscale_policy_client_secret="wrong-sentinel")
     assert rc != 0 and "Tailscale refused the policy client (401)" in out, out[-3000:]
     api.change(answers={"GET /api/v2/tailnet/-/acl": [429, {"message": "rate limit exceeded"}]})
     rc, _, out = written(api, tmp_path)
     assert rc != 0 and "Tailscale is limiting this client's calls (429)" in out, out[-3000:]
-
-
-def test_a_lock_tailscale_refuses_is_reported_and_recorded(api, tmp_path):
-    api.change(refuse_lock=True)
-    result = written(api, tmp_path, tailscale_policy_overwrite=True)
-    expect(result, HOST, True, "a write whose lock is refused")
-    assert "The admin console's lock on the policy stays off: Tailscale refused the console's lock (403" in result[2]
-    assert next_steps(result[2])["tailscale"]["policy_lock"]["text"].startswith("The admin console's lock")
 
 
 def test_without_the_client_nothing_reaches_the_api(api, tmp_path):

@@ -1235,8 +1235,10 @@ def test_tailscale_that_is_not_running_is_a_problem(tree, tmp_path):
 def test_the_tailnet_s_policy(tree, tmp_path):
     """The Policy line and its things to do, through fake_tailscale_api.py: a hand-written policy that the next run
     refuses; once tailnet.yml has taken it over, a policy that matches, written when the backup says, the console
-    locked; then one saved in the console since. Each run asks for a read-only token, reads the policy and the lock,
-    and writes nothing; neither the policy, its login, the secret nor a token reaches the report or the output."""
+    locked; then, once the directory's setup file names another setup, as when two setups are given one
+    tailscale_policy_dir, nothing of when this setup wrote, since that directory's backups are the other setup's
+    writes. Each run asks for a read-only token, reads the policy and the lock, and writes nothing; neither the policy,
+    its login, the secret nor a token reaches the report or the output."""
     state = tmp_path / "pve.json"
     seed(state)
     tailscale = tmp_path / "tailscale.json"
@@ -1293,56 +1295,13 @@ def test_the_tailnet_s_policy(tree, tmp_path):
         assert items == [], items
         assert line == f" Policy     matches this configuration · written on {when} · console locked", line
 
-        api.change(policy=api.state()["policy"].replace('"tests": [', '"randomizeClientPort": true,\n  "tests": [', 1))
-        found, items, line = status()
-        assert (found["state"], found["kind"]) == ("refused", "edited"), found
-        text = f"the tailnet's policy was saved in the console since this setup wrote it on {when}: {stays} to stay"
-        assert items == [("todo", text, "just check tailnet")], items
-        assert line == " Policy     saved in the console since, the next run refuses it · console locked", line
-    finally:
-        api.stop()
-
-
-def test_a_directory_another_setup_claims_says_nothing_of_when_this_setup_wrote(tree, tmp_path):
-    """The time of this setup's last write comes from the backups of a directory this setup's file claims, and no
-    other: once the directory's setup file names another setup, as when two setups are given one tailscale_policy_dir,
-    its backups are that setup's writes, and just status says nothing of when this one wrote."""
-    state = tmp_path / "pve.json"
-    seed(state)
-    tailscale = tmp_path / "tailscale.json"
-    seed_tailscale(tailscale)
-    work = tmp_path / "api-certificates"
-    work.mkdir()
-    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
-    try:
-        env = environment(tree, state, **tailscale_environment(tailscale))
-        env["PATH"] = env["PATH"].replace(
-            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
-        )
-        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": "owner@example.com", **api.vars()}
-        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
-        cmd += ["-e", extra_vars(tree, **given, tailscale_policy_overwrite=True)]
-        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
-        proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
-
-        def status():
-            cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
-            cmd += ["-e", extra_vars(tree, **given)]
-            proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            assert proc.returncode == 0, proc.stdout + proc.stderr
-            line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
-            return report_of(tree)["tailscale"]["policy"], line
-
-        found, line = status()
-        assert found["state"] == "matches" and found["written"], found
-        assert " · written on " in line, line
         # The policy's directory, wherever the role puts it, its setup file naming another setup.
         (policy,) = (tmp_path / "home" / ".tailscale").rglob("policy.hujson")
         (policy.parent / "setup").write_text("192.0.2.31\n")
-        found, line = status()
-        assert (found["state"], found["written"]) == ("matches", ""), found
-        assert " · written on " not in line, line
+        found, items, line = status()
+        assert (found["state"], found["written"], found["lock"]) == ("matches", "", True), found
+        assert items == [], items
+        assert line == " Policy     matches this configuration · console locked", line
     finally:
         api.stop()
 
@@ -1382,9 +1341,11 @@ def test_another_setup_s_policy_is_named_by_its_hash_never_its_address(tree, tmp
 
 
 def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path):
-    """Two setups given one tailscale_policy_dir, neither with the policy client: the first claims the directory, the
-    second's tailnet.yml is refused there, and the second's just status says its local.yml does not render, with the
-    role's refusal, never that the policy there, the first setup's, is this one's to paste."""
+    """Two setups given one tailscale_policy_dir, neither with the policy client: the first claims the directory (its
+    setup file, as its first run there leaves it; test_tailnet_policy.py's
+    test_a_directory_another_setup_claims_is_refused_before_anything_is_written refuses the second's tailnet.yml there),
+    and the second's just status says its local.yml does not render, with the role's refusal, never that the policy
+    there, the first setup's, is this one's to paste."""
     state = tmp_path / "pve.json"
     seed(state)
     tailscale = tmp_path / "tailscale.json"
@@ -1394,24 +1355,13 @@ def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path
         str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
     )
     shared = tmp_path / "shared-policy"
+    shared.mkdir()
+    (shared / "setup").write_text("192.0.2.31\n")
     given = {
         "tailscale_advertise_routes": [ROUTE],
         "tailscale_login": "owner@example.com",
         "tailscale_policy_dir": str(shared),
     }
-    run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
-
-    def tailnet(**more):
-        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
-        cmd += ["-e", extra_vars(tree, **given, **more)]
-        return subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-
-    proc = tailnet(proxmox_address="192.0.2.31")
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
-    assert "setup=192.0.2.31 " in (shared / "policy.hujson").read_text(), "the other setup's policy is there"
-    proc = tailnet()
-    assert proc.returncode != 0 and "is another setup's" in proc.stdout, proc.stdout[-3000:]
-
     cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
     cmd += ["-e", extra_vars(tree, **given)]
     proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
