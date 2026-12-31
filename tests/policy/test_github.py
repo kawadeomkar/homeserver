@@ -120,23 +120,25 @@ def test_every_job_installs_just_first_at_a_version_the_justfile_takes():
 
 
 def test_every_idempotence_test_runs_once():
-    """The test job's matrix skips the tests marked cluster and the cluster job runs only those, split into shares
-    that together hold each once, so each runs, on the matrix's Pythons or on one runner, and none twice."""
+    """The idempotence job's matrix skips the tests marked cluster and the cluster job runs only those, each job split
+    into shares that together hold each of its tests once, so each runs, on the matrix's Pythons or on the cluster
+    job's one, and none twice; the test job runs none of them."""
     jobs = workflow()["jobs"]
 
     def commands(job):
         return [step["run"] for step in jobs[job]["steps"] if "just test idempotence" in step.get("run", "")]
 
-    assert commands("test") == ["just test idempotence --pytest-args='-m \"not cluster\"'"]
-    assert commands("cluster") == ['just test idempotence --pytest-args="-m cluster --shard $SHARD"']
-    shards = jobs["cluster"]["strategy"]["matrix"]["shard"]
-    assert shards == [f"{k}/{len(shards)}" for k in range(1, len(shards) + 1)]
-
-    def collect(*args):
-        command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", "cluster"]
+    def collect(marker, *args):
+        command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", marker]
         result = subprocess.run([*command, *args, "tests/integration"], cwd=ROOT, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
         return [line for line in result.stdout.splitlines() if "::" in line]
 
-    shares = [test for shard in shards for test in collect("--shard", shard)]
-    assert sorted(shares) == sorted(collect())
+    assert commands("test") == []
+    assert commands("idempotence") == ["just test idempotence --pytest-args=\"-m 'not cluster' --shard $SHARD\""]
+    assert commands("cluster") == ['just test idempotence --pytest-args="-m cluster --shard $SHARD"']
+    for job, marker in (("idempotence", "not cluster"), ("cluster", "cluster")):
+        shards = jobs[job]["strategy"]["matrix"]["shard"]
+        assert shards == [f"{k}/{len(shards)}" for k in range(1, len(shards) + 1)], job
+        shares = [test for shard in shards for test in collect(marker, "--shard", shard)]
+        assert sorted(shares) == sorted(collect(marker)), job
