@@ -45,6 +45,13 @@ In order, on every run:
      them);
    - a key that expires;
    - a Tailscale Serve or Funnel configuration;
+   - with `proxmox_tailscale_port`, a `tailscaled` that listens on another UDP port, as its environment file
+     (`proxmox_tailscale_defaults_file`) says, or on a random one: its unit runs `tailscaled --port=${PORT} $FLAGS`,
+     and `tailscaled` keeps the last `--port` it is given, so a `--port` in `FLAGS` (`--port=N` or `--port N`) wins
+     over `PORT`. A NAT rule elsewhere names that port, such as the router's for direct tailnet connections, and misses
+     the node otherwise; the report says which setting names the port, in `just status`'s words, and so it does for a
+     file read empty, which names no port, as one without `PORT` does; only a file not read leaves the port unsaid.
+     The role never sets the port: `tailscaled` takes it at start, and the role never restarts `tailscaled`;
    - Tailscale's own health warnings.
 
    The judgment is a filter plugin (`filter_plugins/proxmox_tailscale.py`, with which preferences differ), which the
@@ -54,15 +61,23 @@ In order, on every run:
 
 **The `status` entry point** (`tasks_from: status`) reads the node and changes nothing, with the role's module
 `tailscale_read`, which runs `tailscale status --json`, `get --json` and `serve status --json`, the guard's table (`nft
-list table inet tailnet_guard`) and IPv4 forwarding (`sysctl -n net.ipv4.ip_forward`) at once, in one round trip to the
-node, where five tasks took 1.1 to 1.4 s on the home host, and runs nothing else. Whether `tailscaled` runs is whether
-`tailscale status` answers, and whether the guard is loaded whether nft lists its table, so there is no `systemctl`.
+list table inet tailnet_guard`) and IPv4 forwarding (`sysctl -n net.ipv4.ip_forward`) at once, and reads
+`tailscaled`'s environment file, in one round trip to the node, where five tasks took 1.1 to 1.4 s on the home host,
+and runs nothing else. Whether `tailscaled` runs is whether `tailscale status` answers, and whether the guard is loaded
+whether nft lists its table, so there is no `systemctl`.
 It records in `proxmox_tailscale_status_state` what they say against the role's
 variables: whether Tailscale is installed and `tailscaled` answers, the backend state, the node's tailnet name,
 addresses, tags and key expiry, each route as configured, advertised and served by this node, the preferences, a
-Serve configuration, the health warnings, the guard's sets as loaded, forwarding, and the report above. `tailscale
-status --json` lists every device and login on the tailnet, and for a personal tailnet its name is the owner's
-login: the reads are under `no_log`, and only the node's own entry is kept. A node that does not answer is recorded,
+Serve configuration, the health warnings, the guard's sets as loaded, forwarding, the report above, the port
+`tailscaled` listens on against `proxmox_tailscale_port`, and the path: how many peers with a session the node reaches
+directly (a current address) and how many relayed, through a peer relay or by DERP region, how many are online without
+one, and its own DERP region. It makes no claim about the NAT in front: `tailscale netcheck`, which measures how the
+NAT maps a port (`MappingVariesByDestIP`), sends its probes from ports of its own, never from the one `tailscaled`
+listens on, which is the only one the router's rule for direct connections matches (beside a `tailscaled` on 41641, a
+real 1.106.6 on a testing VM probed from three other ports on 2026-12-30), so the role does not run it. `tailscale
+status --json` lists every device and login on the tailnet, and for a personal tailnet its name is the owner's login:
+the reads are under `no_log`, and only the node's own entry is kept, with the other devices counted and nothing else
+of them. A node that does not answer is recorded,
 never a failure. `just status` (roles/status) runs it.
 
 The role never logs the node out, deletes it, changes its tags, restarts `tailscaled` itself, or advertises an
@@ -145,6 +160,8 @@ chain drops by default, and the tailnet's traffic to the node and Tailscale's ow
 | `proxmox_tailscale_guard_hosts` | `[]` | IPv4 addresses that tailnet clients may reach only on `proxmox_tailscale_guard_allow` |
 | `proxmox_tailscale_guard_allow` | `[]` | The ports still reachable on them, each `tcp/<port>` or `udp/<port>` |
 | `proxmox_tailscale_guard_allow_from` | `[]` | What one tailnet client alone may also reach on them, each `{source, host, port}`: the client's tailnet IPv4 address, one of `proxmox_tailscale_guard_hosts`, and `tcp/<port>` or `udp/<port>` |
+| `proxmox_tailscale_port` | `0` | The UDP port `tailscaled` should listen on, as a rule elsewhere names it; another is reported, never set; 0 checks nothing |
+| `proxmox_tailscale_defaults_file` | `/etc/default/tailscaled` | `tailscaled`'s environment file, whose `PORT` and `FLAGS` its unit passes as `--port=${PORT} $FLAGS` |
 | `proxmox_tailscale_suite` | `""` | The Debian release for Tailscale's repository; empty reads it from the node's `/etc/os-release` |
 | `proxmox_tailscale_repository` | `https://pkgs.tailscale.com/stable/debian` | Tailscale's Debian repository, which also serves its signing key |
 | `proxmox_tailscale_keyring` | `/usr/share/keyrings/tailscale-archive-keyring.gpg` | Where the signing key goes |
@@ -236,6 +253,10 @@ wider bits, the tag and the NAS's addresses): that role renders the tailnet's po
   address, which its connections carry once masqueraded (`group_vars/nas/timemachine.yml`), so the guard is what keeps
   every other tailnet client from SMB, and the Mac's login and password what keep the rest out, as on the LAN.
   `proxmox.yml` asserts the Time Machine section's check for it. No Mac, or a retired one, lets nothing through.
+- **The port** is `tailscale_port` (`group_vars/all/lan.yml`, 41641, the package's own) while the router keeps its rule
+  for direct tailnet connections (`tailscale_direct_present`, `roles/opnsense`'s NAT stage), else 0. The report and
+  `just status` then say when the host's `tailscaled` listens on another, so the rule and the daemon cannot drift
+  apart unseen; the role does not start pinning `PORT`, which would mean restarting `tailscaled`.
 - **When Tailscale moves to the router.** Tailscale is to leave this host for the OPNsense router, and this role to be
   deleted after that cutover (the owner's decision of 2026-11-08). Two things built here for a Mac's backups over the
   tailnet go with it, so the change that moves Tailscale builds them again on the router, or they are lost:
@@ -277,27 +298,32 @@ From a fresh host, a dry run changes nothing and says what it would do; the firs
 guard, turns on forwarding and logs the node in, in that order; a second run and a dry run after it change nothing;
 drift is corrected by one run and left alone by the next. `tests/unit/test_proxmox_tailscale_filters.py` holds the
 routes `proxmox_tailscale_malformed_routes` refuses (a bare address, a netmask, a blank, a leading zero, host bits),
-and `tests/unit/test_tailscale_policy_filters.py` that the policy's role refuses the same. The tests also cover a node stopped by hand, brought back up
-without a key; a stopped `tailscaled`, started again after the guard; a logged-out node without a key, refused; the key
-never reaching an argument list or Ansible's output; the signing key never fetched again once it is on the node, by a
-run or a dry run (asked for on every run, it made each dry run on the real host report a change); an upgrade installed
-only when asked for; the guard's hosts following the setup (none without a NAS, the bootstrap address alone, both
-addresses); a Mac that backs up over the tailnet let through to the NAS's SMB alone, at both addresses, until it is
-retired; the guard reloaded and never restarted, since the fake's `systemctl` refuses a plain restart of the guard,
-which would restart `tailscaled` through its drop-in; Debian's `nftables.service` refused enabled or running; a
-`tailscaled` without `tailscale0` refused before it logs in, in a dry run too; the node alone without routes, forwarding
-left as it is; routes taken out, withdrawn; and the repo's preferences, each a flag the fake's `tailscale set` knows, so
-a typo fails the tests.
+and `tests/unit/test_tailscale_policy_filters.py` that the policy's role refuses the same. The tests also cover a node
+stopped by hand, brought back up without a key; a stopped `tailscaled`, started again after the guard; a logged-out node
+without a key, refused; the key never reaching an argument list or Ansible's output; the signing key never fetched again
+once it is on the node, by a run or a dry run (asked for on every run, it made each dry run on the real host report a
+change); an upgrade installed only when asked for; the guard's hosts following the setup (none without a NAS, the
+bootstrap address alone, both addresses); a Mac that backs up over the tailnet let through to the NAS's SMB alone, at
+both addresses, until it is retired; the guard reloaded and never restarted, since the fake's `systemctl` refuses a
+plain restart of the guard, which would restart `tailscaled` through its drop-in; Debian's `nftables.service` refused
+enabled or running; a `tailscaled` without `tailscale0` refused before it logs in, in a dry run too; the node alone
+without routes, forwarding left as it is; routes taken out, withdrawn; the repo's preferences, each a flag the fake's
+`tailscale set` knows, so a typo fails the tests; and, with the router managed, an empty environment file, which names
+no port, reported and left to do in the words `just status` lists (a `tailscaled` on another port than the rule's, the
+package's own port and no router are `console()`'s unit tests, and no router's port of 0 a policy test).
 
 The fake follows Tailscale 1.104 on Linux: its flags; `status --json` as 1.104.2 prints it on a Proxmox host, with
 another device and its owner, which nothing may keep; `get --json` as a 1.102 client prints it, `advertise-routes` a
-comma-separated string; and `dns status --json` as the workstation's own 1.102 prints it, for `just status`. The
-rest, `up` and `set` among it, is written from Tailscale 1.104's flags, not captured from the host.
+comma-separated string; `dns status --json` as the workstation's own 1.102 prints it, for `just status`; and each
+peer's `Active`, `CurAddr`, `Relay` and `PeerRelay` as 1.104.7 printed them on the home host; installing the package
+writes its environment file, `PORT="41641"`. The rest, `up` and `set` among it, is written from Tailscale 1.104's
+flags, not captured from the host.
 `tests/unit/test_proxmox_tailscale_filters.py` covers the filter plugin with Tailscale 1.104.2's shapes and nft
 1.1.3's listing of the guard's table, captured on a real host, every address and name replaced (the tailnet's built at
-run time, since the leak checks refuse a tailnet name or a CGNAT address in the repository). The set one client alone
-may reach was written from nft's syntax, not captured from the host: its file was checked, loaded and listed with a real
-nft 1.0.9 on a testing VM, whose listing the test copies.
+run time, since the leak checks refuse a tailnet name or a CGNAT address in the repository), and the port `tailscaled`
+listens on, the last `--port` its unit gives it, `PORT`'s and then any in `FLAGS`, in both forms. The set one client
+alone may reach was written from nft's syntax, not captured from the host: its file was checked, loaded and listed with
+a real nft 1.0.9 on a testing VM, whose listing the test copies.
 `tests/policy/test_roles.py` resolves the inventory in each setup: the guard's hosts and what a Mac over the tailnet
 adds to the guard and its share, the switch from
 `tailscale_enabled` or routes, and each input refusal's message. `tests/integration/test_status.py` reads a seeded

@@ -29,6 +29,13 @@ proxmox_tailscale_guard_allow: []
 # address, the guarded host and tcp/<port> or udp/<port>.
 proxmox_tailscale_guard_allow_from: []
 
+# The UDP port tailscaled is expected to listen on, because a rule elsewhere names it, such as a router's NAT rule
+# for direct connections. The role never sets it (tailscaled takes it at start, and the role never restarts
+# tailscaled): it reports when proxmox_tailscale_defaults_file names another. 0 checks nothing.
+proxmox_tailscale_port: 0
+# tailscaled's environment file, whose PORT and FLAGS its unit passes as --port=${PORT} $FLAGS.
+proxmox_tailscale_defaults_file: /etc/default/tailscaled
+
 # The Debian release for Tailscale's repository. Empty reads VERSION_CODENAME from the node's /etc/os-release.
 proxmox_tailscale_suite: ""
 # Tailscale's Debian repository, which also serves its signing key as <release>.noarmor.gpg.

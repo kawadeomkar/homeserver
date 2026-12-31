@@ -2,12 +2,14 @@
 # Read-only, for just status (status.yml, roles/status): the node's Tailscale, its guard and its forwarding, and what
 # only the admin console can fix, in proxmox_tailscale_status_state, and never an error. Whether tailscaled runs is
 # whether tailscale status answers, and whether the guard is loaded whether nft lists its table; a node that does not
-# answer is recorded as such. The module tailscale_read runs the five reads at once, one round trip rather than five.
-# tailscale status --json lists every device and login on the tailnet, and Serve's configuration can name the
-# tailnet: the reads are under no_log, and the filter keeps only the node's own entry.
+# answer is recorded as such. The module tailscale_read runs the five reads at once, with tailscaled's environment
+# file, one round trip rather than six. tailscale status --json lists every device and login on the tailnet, and Serve's
+# configuration can name the tailnet: the reads are under no_log, and the filter keeps only the node's own entry and the
+# path's counts.
 
-- name: status | Read the node's state, preferences, Serve, guard and forwarding, at once
-  tailscale_read: {}
+- name: status | Read the node's state, preferences, Serve, guard, forwarding and path, at once
+  tailscale_read:
+    defaults_file: "{{ proxmox_tailscale_defaults_file }}"
   register: proxmox_tailscale_status_reads
   ignore_unreachable: true
   no_log: true
@@ -21,7 +23,9 @@
                                     proxmox_tailscale_advertised, proxmox_tailscale_tags,
                                     proxmox_tailscale_settings, proxmox_tailscale_guard_hosts,
                                     proxmox_tailscale_guard_allow, proxmox_tailscale_guard_allow_from,
-                                    proxmox_tailscale_advertise_routes) }}
+                                    proxmox_tailscale_advertise_routes, _reads.defaults | default(none),
+                                    proxmox_tailscale_port,
+                                    proxmox_tailscale_defaults_file) }}
   vars:
     # A host that did not answer has no results: its registered result says why.
     _reads: "{{ proxmox_tailscale_status_reads.results | default({}) }}"
