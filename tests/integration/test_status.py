@@ -1124,7 +1124,14 @@ def seed_tailscale(path, routes=(ROUTE,), advertised=(WIDE,), approved=True, spl
     state["split_dns"] = split_dns or {}
     state.update(more)
     path.write_text(json.dumps(state))
+    # tailscaled's environment file as the package writes it, beside the state (tailscale_defaults).
+    path.with_name("tailscaled").write_text(fake_tailscale.DEFAULTS_FILE)
     return state
+
+
+def tailscale_defaults(state):
+    """The variable that points the host's reads at the seeded environment file, rather than this machine's."""
+    return {"proxmox_tailscale_defaults_file": str(state.with_name("tailscaled"))}
 
 
 def tailscale_environment(state):
@@ -1148,7 +1155,7 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     env["PATH"] = env["PATH"].replace(
         str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
     )
-    variables = extra_vars(tree, tailscale_advertise_routes=[ROUTE])
+    variables = extra_vars(tree, tailscale_advertise_routes=[ROUTE], **tailscale_defaults(tailscale))
     cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check", "-e", variables]
     proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     out = proc.stdout
@@ -1197,6 +1204,9 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     assert f" Routes     {WIDE} advertised, {served}" in out
     assert " Guard      loaded · forwarding on" in out
     assert " Prefs      accept-routes off · accept-dns off · ssh off · auto-update off · as configured" in out
+    # No router is managed here, so no rule names a port: the port is only shown.
+    assert " Path       no peer connected · 1 idle · home DERP sfo · port 41641\n" in out, out
+    assert tail["port"] == {"listens": 41641, "wanted": 0}
     assert re.search(rf" Proxmox VE +https://192\.0\.2\.20:8006 +https://{re.escape(name)}:8006", out), out
     tailnet = "through the route" if approved else "route not served by this host"
     assert re.search(rf" Kubernetes API +https://192\.0\.2\.30:6443 +{tailnet}$", out, re.M), out

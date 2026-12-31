@@ -2256,6 +2256,14 @@ def test_router_play_ends_without_an_address(tmp_path):
             "sets proxmox_mac but no router_dhcp_range, which usually means it is misspelt",
             id="dhcp-mac-without-range",
         ),
+        # Given with -e, a string, which the Proxmox host's play refuses: this one would read it as Tailscale off and
+        # turn the router's rule for direct tailnet connections off.
+        pytest.param(
+            ROUTER_LOCAL_YML + "tailscale_enabled: true\n",
+            ("-e", "tailscale_enabled=false"),
+            'tailscale_enabled must be true or false, not "false": given with -e it is a string',
+            id="tailscale-string",
+        ),
     ],
 )
 def test_router_settings_that_make_no_sense_are_refused(tmp_path, local_yml, extra, message):
@@ -2660,10 +2668,13 @@ def test_tailscale_guard_follows_the_setup(tmp_path, local_yml, guarded):
 )
 def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled, routes):
     """tailscale_enabled in local.yml turns Tailscale on, the host then joining the tailnet alone, and routes without
-    it turn it on too, the host then also the subnet router; with neither, it stays off."""
+    it turn it on too, the host then also the subnet router; with neither, it stays off. The router's rule for direct
+    tailnet connections names the host's address as the Tailscale node while it is on, and none while it is off, so
+    the NAT stage turns the rule off."""
     tree = example_tree(tmp_path, local_yml)
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_enabled") is enabled
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_advertise_routes") == routes
+    assert resolve_on(tree, "opnsense", "opnsense_tailscale_address") == ("192.0.2.20" if enabled else "")
 
 
 @pytest.mark.parametrize(
@@ -3214,17 +3225,28 @@ def test_status_reads_the_router_as_its_play_reaches_it(tmp_path, local_yml, sou
 
 
 @pytest.mark.parametrize(
-    ("more", "enabled"),
-    [("", False), ("tailscale_enabled: true\n", True), ("tailscale_advertise_routes: [192.0.2.0/24]\n", True)],
-    ids=["off", "host-only", "routes"],
+    ("more", "enabled", "port"),
+    [
+        ("", False, 0),
+        ("tailscale_enabled: true\n", True, 0),
+        ("tailscale_advertise_routes: [192.0.2.0/24]\n", True, 0),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\n", True, 41641),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\ntailscale_port: 41642\n", True, 41642),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\nopnsense_tailscale_direct: false\n", True, 0),
+        (ROUTER_LOCAL_YML, False, 0),
+    ],
+    ids=["off", "host-only", "routes", "router", "router-own-port", "router-direct-off", "router-tailscale-off"],
 )
-def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled):
+def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled, port):
     """just status reads the Proxmox host's Tailscale through roles/proxmox_tailscale's status entry point, with the
     variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on; then
-    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report."""
+    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report. The port
+    tailscaled must listen on is tailscale_port only while the router keeps its rule for direct tailnet connections (a
+    managed router, Tailscale on and opnsense_tailscale_direct): otherwise no rule names one, 0, and neither the host's
+    play nor just status compares it."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + more)
-    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags}"
-    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"]}
+    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags, 'port': proxmox_tailscale_port}"
+    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"], "port": port}
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
     reads = next(
         t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "proxmox_tailscale"

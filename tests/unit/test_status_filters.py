@@ -3943,6 +3943,62 @@ def test_tailscale_that_does_not_answer_in_the_text():
     assert "TAILSCALE  not read: the Proxmox host did not answer" in unread
 
 
+PATH_RELAYED = {"direct": 0, "relayed": {"sfo": 1}, "peer_relay": 0, "idle": 1, "home": "sfo"}
+
+
+# The path makes no claim about the NAT: tailscale netcheck probes from ports of its own, never from tailscaled's.
+@pytest.mark.parametrize(
+    ("path", "port", "line"),
+    [
+        pytest.param(
+            PATH_RELAYED,
+            {"listens": 41641, "wanted": 41641},
+            " Path       1 relayed through DERP sfo · 1 idle · home DERP sfo · port 41641\n",
+            id="relayed",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"direct": 2, "relayed": {}, "idle": 0},
+            {"listens": 41641, "wanted": 41641},
+            " Path       2 direct · home DERP sfo · port 41641\n",
+            id="direct",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"relayed": {}, "idle": 0},
+            {"listens": None, "wanted": 0},
+            " Path       no peer connected · home DERP sfo\n",
+            id="no-peer-no-port",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"relayed": {"fra": 1}, "peer_relay": 1, "idle": 0},
+            {"listens": 0, "wanted": 0},
+            " Path       1 relayed through DERP fra · 1 through a peer relay · home DERP sfo · a random port\n",
+            id="peer-relay",
+        ),
+    ],
+)
+def test_the_path_line_is_information(path, port, line):
+    model = tail_report(tail_state(path=path, port=port))
+    out = fs.text(model, False)
+    assert line in out, out
+    assert "NAT" not in out[out.index(" Path ") :].split("\n")[0], out
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    assert max(len(line) for line in out.splitlines()) <= 100, out
+
+
+def test_a_port_the_router_rule_does_not_name_is_to_do_in_every_view():
+    """The path line and the port's item, the console's own words, in the Tailscale section alone and in the whole
+    report: just status is the union of its sections."""
+    item = {"kind": "port", "text": "tailscaled on the node listens on port 41642 (PORT in /etc/default/tailscaled)"}
+    state = tail_state(path=PATH_RELAYED, port={"listens": 41642, "wanted": 41641}, console=[item])
+    line = " Path       1 relayed through DERP sfo · 1 idle · home DERP sfo\n"
+    line += "            port 41642, not the router rule's 41641\n"
+    for types in (["tailscale"], []):
+        model = tail_report(state, types=types)
+        assert line in fs.text(model, False), fs.text(model, False)
+        found = [(a["level"], a["text"]) for a in model["attention"] if a["subject"] == "tailscale"]
+        assert found == [("todo", item["text"])]
+
+
 def test_no_tailscale_section_when_it_is_off():
     model = tail_report({})
     assert model["tailscale"] is None and "TAILSCALE" not in fs.text(model, False)

@@ -11,10 +11,12 @@
     - ../../group_vars/all/haos.yml
     - ../../group_vars/all/lan.yml
     - ../../group_vars/all/router.yml
+    - ../../group_vars/all/tailscale.yml
     - ../../group_vars/router/connection.yml
     - ../../group_vars/router/backup.yml
     - ../../group_vars/router/dns.yml
     - ../../group_vars/router/dhcp.yml
+    - ../../group_vars/router/nat.yml
   pre_tasks:
     - name: Refuse router settings that make no sense
       ansible.builtin.assert:
