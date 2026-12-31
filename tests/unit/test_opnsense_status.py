@@ -31,6 +31,7 @@ api = load("ansible.module_utils.opnsense_api", ROLE / "module_utils" / "opnsens
 status = load("opnsense_status", ROLE / "library" / "opnsense_status.py")
 privileges = load("opnsense_privileges", ROLE / "library" / "opnsense_privileges.py")
 load("ansible.module_utils.opnsense_crypt", ROLE / "module_utils" / "opnsense_crypt.py")
+load("ansible.module_utils.opnsense_record", ROLE / "module_utils" / "opnsense_record.py")
 backup_module = load("opnsense_backup_for_status", ROLE / "library" / "opnsense_backup.py")
 backup_filters = load("opnsense_backup_filters", ROLE / "filter_plugins" / "opnsense.py")
 

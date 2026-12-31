@@ -62,6 +62,7 @@ def report_text(hosts, settings=SETTINGS, mask=False):
         admin=settings["admin"],
         commands=settings["commands"],
         now=settings["now"],
+        hosts=settings["hosts"],
     )
     return fs.text(model, mask=mask)
 
@@ -184,6 +185,22 @@ def test_a_host_that_could_not_be_read_says_so():
         "unread",
         "the NAS could not be read: Connection refused",
     )
+
+
+def test_an_inventory_without_the_router_group_says_so_live_too():
+    """An inventory made before the router group, with the router in the setup: the live text ends as the report
+    play's, which says the inventory has no host for the router, and what to add."""
+    hosts = findings()
+    del hosts["opnsense"]
+    settings = SETTINGS | {"hosts": HOSTS | {"router": []}}
+    progress = callback.Progress(fs, settings)
+    progress.update("homeserver", early=hosts["homeserver"][1])
+    for host in ("homeserver-k8s", "truenas", "homeserver"):
+        progress.update(host, found=hosts[host][0])
+    blocks, end = progress.advance()
+    expected = report_text(hosts, settings)
+    assert "the router was not read: the inventory has no host for it" in expected
+    assert printed(progress, blocks, end) == with_reading(expected)
 
 
 def test_nothing_more_after_a_host_failed():
