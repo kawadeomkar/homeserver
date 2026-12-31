@@ -660,7 +660,7 @@ Description: Configure the OPNsense router through its API - its configuration b
 | nat ¦ Read the router's source NAT, and refuse what the stage cannot do | opnsense_source_nat | True |
 | nat ¦ Back the router up before changing its NAT, as the undo | opnsense_backup | True |
 | nat ¦ Refuse a change without a backup to undo it | ansible.builtin.assert | True |
-| nat ¦ Keep the rule, and apply it | opnsense_source_nat | True |
+| nat ¦ Keep the rule, apply it, and drop the states from before it | opnsense_source_nat | True |
 | nat ¦ Report the rule for direct tailnet connections | ansible.builtin.debug | True |
 | nat ¦ Say why the router's NAT is not read | ansible.builtin.debug | True |
 
@@ -860,10 +860,10 @@ classDef rescue stroke:#665352,stroke-width:2px;
   nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0-->|Task| nat___Leave_a_router_without_Endpoint_Independent_alone1[nat   leave a router without endpoint independent<br>alone<br>When: **not  restored and not  release**]:::task
   nat___Leave_a_router_without_Endpoint_Independent_alone1-->|Task| nat___Refuse_a_release_series_the_role_was_not_tested_on2[nat   refuse a release series the role was not<br>tested on<br>When: **not  restored and  release and  on**]:::task
   nat___Refuse_a_release_series_the_role_was_not_tested_on2-->|Task| nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3[nat   read the router s source nat  and refuse<br>what the stage cannot do<br>When: **not  restored and  release and  tested**]:::task
-  nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3-->|Task| nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4[nat   back the router up before changing its nat <br>as the undo<br>When: **opnsense nat plan changed   default false  and<br>opnsense backup dir   length   0 and not opnsense<br>nat plan fallback   default**]:::task
+  nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3-->|Task| nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4[nat   back the router up before changing its nat <br>as the undo<br>When: **opnsense nat plan writes   default false  or<br>opnsense nat plan unapplied   default false   and<br>opnsense backup dir   length   0 and not opnsense<br>nat plan fallback   default**]:::task
   nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4-->|Task| nat___Refuse_a_change_without_a_backup_to_undo_it5[nat   refuse a change without a backup to undo it<br>When: **opnsense nat backup state is defined**]:::task
-  nat___Refuse_a_change_without_a_backup_to_undo_it5-->|Task| nat___Keep_the_rule__and_apply_it6[nat   keep the rule  and apply it<br>When: **opnsense nat plan changed   default false  and not<br>ansible check mode**]:::task
-  nat___Keep_the_rule__and_apply_it6-->|Task| nat___Report_the_rule_for_direct_tailnet_connections7[nat   report the rule for direct tailnet<br>connections<br>When: **opnsense nat plan is not skipped**]:::task
+  nat___Refuse_a_change_without_a_backup_to_undo_it5-->|Task| nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it6[nat   keep the rule  apply it  and drop the states<br>from before it<br>When: **opnsense nat plan changed   default false  and not<br>ansible check mode**]:::task
+  nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it6-->|Task| nat___Report_the_rule_for_direct_tailnet_connections7[nat   report the rule for direct tailnet<br>connections<br>When: **opnsense nat plan is not skipped**]:::task
   nat___Report_the_rule_for_direct_tailnet_connections7-->|Task| nat___Say_why_the_router_s_NAT_is_not_read8[nat   say why the router s nat is not read<br>When: **not  restored and  release and not  tested and not<br> on**]:::task
   nat___Say_why_the_router_s_NAT_is_not_read8-.->|End of Block| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0
   nat___Say_why_the_router_s_NAT_is_not_read8-->End

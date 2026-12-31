@@ -5,10 +5,11 @@ FirmwareController's info, remove, syncPlugins and upgradestatus; BackupControll
 host overrides, query forwards and service; Dnsmasq's settings, hosts, ranges, service and leases (Dnsmasq.php's
 validations); the auth module's API keys and privileges; SystemController's reboot; and opnsense/plugins' os-isc-dhcp
 service and leases; www/diag_backup.php's restore, behind the login form of www/authgui.inc and the CSRF check of
-www/csrf.inc; and SourceNatController's mode, rules and the filter's reload, as the lab router, 26.7.11, answered
-them), and answers anything else 404, so an unexpected call fails the test. The API takes the key pair as HTTP
-basic authentication, and a wrong one is answered 401; the key's user reaches only the modules its privileges name
-(each module's ACL.xml), 403 otherwise. The web UI takes root's password through the login form, and refuses any POST
+www/csrf.inc; SourceNatController's mode, rules and the filter's reload, and Diagnostics' FirewallController's
+query_states and del_state over pf's state table, as the lab router, 26.7.11, answered them), and answers anything
+else 404, so an unexpected call fails the test. The API takes the key pair as HTTP basic authentication, and a wrong
+one is answered 401; the key's user reaches only the modules its privileges name (each module's ACL.xml), 403
+otherwise. The web UI takes root's password through the login form, and refuses any POST
 without the session's CSRF token, 403; root's session may call the API too, each POST carrying the token as
 X-CSRFToken (ApiControllerBase), as roles/opnsense does for what no privilege grants: ISC's service, the reboot, the API
 keys and the privileges. An uploaded configuration is decrypted with the openssl command, as the router decrypts it, so
@@ -92,6 +93,10 @@ ACL = (
     ("/api/unbound/", "page-services-unbound"),
     ("/api/dnsmasq/", "page-services-dnsforwarder"),
     ("/api/firewall/source_nat/", "page-filter-snat-api"),
+    # "Diagnostics: Show States": the state table's search and the drop of one state (and kill_states and the flushes,
+    # which the fake does not serve).
+    ("/api/diagnostics/firewall/query_states", "page-diagnostics-showstates"),
+    ("/api/diagnostics/firewall/del_state", "page-diagnostics-showstates"),
     # "Lobby: Dashboard": the dashboard's system_* reads, which just status reads (opnsense_status).
     ("/api/diagnostics/system/system_", "page-system-login-logout"),
 )
@@ -114,6 +119,13 @@ DNSMASQ_DHCP = {
     "host_ping": "0",
 }
 INTERFACES = {"lan": "LAN", "wan": "WAN"}
+# The device each interface is, as the configuration's interfaces/<name>/if names it (the lab router's, QEMU's virtio).
+DEVICES = {"lan": "vtnet0", "wan": "vtnet1"}
+# The router's WAN address and its gateway, which OPNsense's rule for the firewall's own outbound traffic routes to
+# ("let out anything from firewall host itself (force gw)": route-to <gateway>@<device>).
+WAN_ADDRESS, WAN_GATEWAY = "203.0.113.2", "203.0.113.1"
+FORCE_GW = "let out anything from firewall host itself (force gw)"
+STATES = "/api/diagnostics/firewall/"
 SNAT = "/api/firewall/source_nat/"
 # A source NAT rule's fields as the model keeps them (Filter.xml's snatrules.rule), with its defaults, in the order
 # download_rules exports them after its @uuid column.
@@ -173,6 +185,7 @@ def config(hostname, revision_time, description, marker="", state=None):
     )
     plugins = ",".join(state.get("configured", []))
     kea = "1" if state.get("kea") else "0"
+    interfaces = "".join(f"    <{name}><if>{device}</if></{name}>\n" for name, device in DEVICES.items())
     snat = state.get("snat") or initial_snat()
     snat_rules = "".join(
         "        " + element("rule", {k: r[k] for k in SNAT_RULE}, f' uuid="{r["uuid"]}"') + "\n" for r in snat["rules"]
@@ -183,6 +196,7 @@ def config(hostname, revision_time, description, marker="", state=None):
         f"    <description>{html.escape(description)}</description>\n  </revision>\n"
         f"  <system>\n    <hostname>{hostname}</hostname>\n    <domain>{state.get('domain', DOMAIN)}</domain>\n"
         f"    <marker>{marker}</marker>\n    <firmware><plugins>{plugins}</plugins></firmware>\n  </system>\n"
+        f"  <interfaces>\n{interfaces}  </interfaces>\n"
         f"  <dhcpd>\n{dhcp}  </dhcpd>\n"
         f"  <nat>\n    <outbound>\n      <mode>{snat['mode']}</mode>\n    </outbound>\n  </nat>\n"
         f'  <dnsmasq version="1.0.9">\n    {fields_xml(general)}\n'
@@ -341,6 +355,10 @@ def initial_state(version=RELEASE, plugins=("os-isc-dhcp",), revisions=3):
         # Source NAT: the outbound mode and the rules as saved, and what pf loaded at the last apply or boot: the
         # rules, enabled ones alone, only in Hybrid or Manual mode, as pf.inc registers them; applies counted.
         "snat": initial_snat() | {"loaded": {"mode": "automatic", "rules": []}, "applies": 0},
+        # pf's state table, each state as query_states lists it (pf_state); eim: the outside port Endpoint Independent
+        # keeps for a source ("address:port") while a state of it holds that mapping. A reload leaves the states as
+        # they are: pf translates a connection only when it makes its state.
+        "pf": {"states": [], "eim": {}},
         # Firmware jobs: the log upgradestatus reads; the job under way; locked: another job holds the lock, so a new
         # one never starts; fail: a job ("REMOVE", "SYNC") whose pkg commands fail, though it logs ***DONE***.
         "firmware": {"log": "", "job": None, "locked": False, "fail": ""},
@@ -540,7 +558,8 @@ def apply_config(state, content):
 
 def boot(state):
     """What the router's boot starts: ISC's DHCP where installed and enabled, once its dhcp hook has made the chroot;
-    Dnsmasq when enabled and dhcpd leaves it the DHCP port; Unbound when its overrides let it."""
+    Dnsmasq when enabled and dhcpd leaves it the DHCP port; Unbound when its overrides let it; pf with the NAT saved
+    and no state."""
     isc = state["isc"]
     isc["prepared"] = isc["prepared"] or "os-isc-dhcp" in state["plugins"]
     isc["running"] = "os-isc-dhcp" in state["plugins"] and bool(isc["serves"])
@@ -548,6 +567,8 @@ def boot(state):
     dnsmasq["running"] = dnsmasq["settings"]["enable"] == "1" and not (state["isc"]["running"] and dnsmasq["ranges"])
     start_unbound(state, unbound_starts(state))
     state["snat"]["loaded"] = snat_loaded(state)
+    # A boot starts pf with no state.
+    state["pf"] = {"states": [], "eim": {}}
 
 
 def snat_loaded(state):
@@ -574,6 +595,102 @@ def snat_csv(rules):
     lines = [";".join(["@uuid", *SNAT_RULE])]
     lines += [";".join(cell(v) for v in [r["uuid"], *(r[k] for k in SNAT_RULE)]) for r in rules]
     return "\n".join(lines) + "\n"
+
+
+def pf_state(proto, direction, inside, outside, peer, nat=True, route="", iface="all", age="00:00:10", **more):
+    """A state as Diagnostics' query_states lists it (scripts/filter/lib/states.py reading pfctl -vvs state), the lab
+    router's shape: `inside` and `peer` as "address:port"; an outbound state translated from `inside` shows it under
+    nat_addr and nat_port and the translated source, `outside`, under src_addr and src_port; floating (iface "all",
+    the default State Type) unless bound to a device; `route` the "<gateway>@<device>" its rule routes it to."""
+    address, port = inside.split(":")
+    peer_address, peer_port = peer.split(":")
+    row = {"label": secrets.token_hex(16), "descr": FORCE_GW if route else "Default allow LAN to any rule"}
+    row |= {"nat_addr": None, "nat_port": None, "gateway": None, "iface": iface, "proto": proto, "ipproto": "ipv4"}
+    row |= {"flags": [], "direction": direction, "dst_addr": peer_address, "dst_port": peer_port}
+    if direction == "out" and nat:
+        out_address, out_port = outside.split(":")
+        row |= {"nat_addr": address, "nat_port": port, "src_addr": out_address, "src_port": out_port}
+    else:
+        row |= {"src_addr": address, "src_port": port}
+    row |= {"state": "MULTIPLE:MULTIPLE" if proto == "udp" else "ESTABLISHED:ESTABLISHED", "age": age}
+    row |= {"expires": "00:01:00", "pkts": [6, 6], "bytes": [192, 192]}
+    row["id"] = f"{secrets.randbits(64):016x}/650cf747"
+    if route:
+        row["route-to"] = route
+    return row | {"interface": iface} | more
+
+
+def eim_rule(state, inside):
+    """Whether pf runs an enabled source NAT rule with Endpoint Independent for `inside` ("address:port") on the WAN."""
+    address, port = inside.split(":")
+    return any(
+        r["enabled"] == "1"
+        and r["endpoint-independent"] == "1"
+        and r["protocol"] == "UDP"
+        and r["interface"] == "wan"
+        and r["source_net"] == address
+        and r["source_port"] == port
+        for r in state["snat"]["loaded"]["rules"]
+    )
+
+
+def tailscaled(state, inside, peers):
+    """What tailscaled's traffic to `peers` makes of pf's state table: for each peer without a state from `inside`, the
+    LAN's inbound state, unless it is still there, and the WAN's outbound one, translated as pf runs the source NAT
+    now: with the role's rule, the one outside port Endpoint Independent keeps for the source while a state holds it;
+    otherwise a new port for each. A state already there keeps its mapping while traffic refreshes it."""
+    pf = state["pf"]
+    out = [s for s in pf["states"] if s["direction"] == "out" and f"{s['nat_addr']}:{s['nat_port']}" == inside]
+    have = {f"{s['dst_addr']}:{s['dst_port']}" for s in out}
+    lan = {
+        f"{s['dst_addr']}:{s['dst_port']}"
+        for s in pf["states"]
+        if s["direction"] == "in" and f"{s['src_addr']}:{s['src_port']}" == inside
+    }
+    if pf["eim"].get(inside) not in {s["src_port"] for s in out}:
+        pf["eim"].pop(inside, None)
+    for peer in peers:
+        if peer in have:
+            continue
+        port = str(20000 + secrets.randbelow(40000))
+        if eim_rule(state, inside):
+            port = pf["eim"].setdefault(inside, port)
+        if peer not in lan:
+            pf["states"].append(pf_state("udp", "in", inside, "", peer))
+        route = f"{WAN_GATEWAY}@{DEVICES['wan']}"
+        pf["states"].append(pf_state("udp", "out", inside, f"{WAN_ADDRESS}:{port}", peer, route=route))
+    return state
+
+
+def mapped(state, inside):
+    """The outside ports pf's outbound UDP states from `inside` map to, one per state."""
+    return [
+        s["src_port"]
+        for s in state["pf"]["states"]
+        if s["proto"] == "udp" and s["direction"] == "out" and f"{s['nat_addr']}:{s['nat_port']}" == inside
+    ]
+
+
+def state_matches(row, phrase):
+    """query_states' search (states.py's split_filter_clauses): an address, with ":port" or not, matches a state with
+    that address and port among its source, destination, translated or gateway address; any other word must appear in
+    the state's values."""
+    for word in phrase.split():
+        address, _, port = word.partition(":")
+        try:
+            network = ipaddress.ip_network(address)
+        except ValueError:
+            if word not in " ".join(str(v) for v in row.values() if v):
+                return False
+            continue
+        if not any(
+            row.get(field)
+            and ipaddress.ip_address(row[field]) in network
+            and (not port or port == row.get(f"{pre}_port"))
+            for field, pre in (("src_addr", "src"), ("dst_addr", "dst"), ("nat_addr", "nat"), ("gateway", "gat"))
+        ):
+            return False
+    return True
 
 
 def snat_validations(rule):
@@ -994,6 +1111,8 @@ def handler(state_path, call_log, sessions, address):
                 self.auth(state, body)
             elif self.path.startswith(SNAT):
                 self.source_nat(state, body)
+            elif self.path.startswith(STATES):
+                self.states(state, body)
             elif self.command == "POST" and self.path == "/api/core/system/reboot":
                 # rebootAction answers, then configd reboots the router, which boots as a restore's reboot does.
                 state["reboots"] += 1
@@ -1349,6 +1468,36 @@ def handler(state_path, call_log, sessions, address):
             else:
                 answer = {"result": "failed"}
             self.done(state, answer)
+
+        def states(self, state, body):
+            """Diagnostics' FirewallController as the lab router answered: query_states, a POST taking searchPhrase,
+            rowCount and current, which a GET answers with no states; del_state/<id>/<creatorid>, a POST answered with
+            what pfctl -k id says, "killed 0 states" for one already gone."""
+            path = self.path.split("?", 1)[0][len(STATES) :]
+            pf = state["pf"]
+            if path == "query_states":
+                if self.command != "POST":
+                    self.send(200, json.dumps({"rows": [], "rowCount": 0, "total": 0, "current": 0}))
+                    return
+                given = json.loads(body or b"{}")
+                count, current = int(given.get("rowCount") or 9999), int(given.get("current") or 1)
+                found = [s for s in pf["states"] if state_matches(s, str(given.get("searchPhrase") or ""))]
+                rows = found[(current - 1) * count :][:count]
+                self.send(
+                    200, json.dumps({"rows": rows, "rowCount": len(rows), "total": len(found), "current": current})
+                )
+                return
+            if path.startswith("del_state/"):
+                if self.command != "POST":
+                    self.send(200, json.dumps({"result": ""}))
+                    return
+                wanted = path[len("del_state/") :]
+                kept = [s for s in pf["states"] if s["id"] != wanted]
+                killed = len(pf["states"]) - len(kept)
+                pf["states"] = kept
+                self.done(state, {"result": f"killed {killed} states\n\n\n"})
+                return
+            self.not_found()
 
         def isc(self, state):
             """os-isc-dhcp's ServiceController and LeasesController: reached only by root's session (its ACL.xml

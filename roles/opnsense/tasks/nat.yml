@@ -8,9 +8,14 @@
 # undo, then reloads pf; 26.7 has no savepoint or rollback for source NAT, so the module confirms the API still answers
 # and reads the rule back. Its record, nat.json beside the backups, names that backup and lets the next run apply what
 # a run cut off before applying saved, naming the same backup as its undo. Turned off (opnsense_tailscale_direct, or no
-# address: Tailscale off on the Proxmox host), the role's rule is turned off, never deleted, and the mode stays. What
-# it does not do is never a failure: a release before Endpoint Independent, or a run that restored a backup, which
-# leaves the NAT as the backup has it so that a restore stays the undo, is only reported; the tailnet relays as before.
+# address: Tailscale off on the Proxmox host), the role's rule is turned off, never deleted, and the mode stays. pf
+# translates a connection only when it makes its state, and tailscaled's traffic keeps its UDP states from expiring,
+# so the module drops the states of the rule's source out the WAN, by their ids: every one after a change to the rule
+# or the mode, and, with nothing to change, every one when they map to more than one outside port, which Endpoint
+# Independent never makes (made before the rule). tailscaled makes them again within seconds; no other state is
+# touched, and dropping states needs no backup. What it does not do is never a failure: a release before Endpoint
+# Independent, or a run that restored a backup, which leaves the NAT as the backup has it so that a restore stays the
+# undo (its reboot cleared the states), is only reported; the tailnet relays as before.
 
 - name: nat | Keep the rule for direct tailnet connections
   vars:
@@ -65,7 +70,8 @@
       when: not _restored and _release and _tested
 
     # A run that applies what a cut-off run saved takes none: one taken now would hold the change, and the record names
-    # the backup the cut-off run took before it, the undo (the plan's fallback).
+    # the backup the cut-off run took before it, the undo (the plan's fallback). Dropping states changes no
+    # configuration, so a run that only drops them takes none either.
     - name: nat | Back the router up before changing its NAT, as the undo
       opnsense_backup:  # noqa: args
         backup_dir: "{{ opnsense_backup_dir }}"
@@ -74,8 +80,8 @@
         accept: "{{ opnsense_backup_accept | bool }}"
       register: opnsense_nat_backup
       when: >-
-        opnsense_nat_plan.changed | default(false) and opnsense_backup_dir | length > 0
-        and not opnsense_nat_plan.fallback | default('')
+        (opnsense_nat_plan.writes | default(false) or opnsense_nat_plan.unapplied | default(false))
+        and opnsense_backup_dir | length > 0 and not opnsense_nat_plan.fallback | default('')
 
     - name: nat | Refuse a change without a backup to undo it
       ansible.builtin.assert:
@@ -88,7 +94,7 @@
         quiet: true
       when: opnsense_nat_backup.state is defined
 
-    - name: nat | Keep the rule, and apply it
+    - name: nat | Keep the rule, apply it, and drop the states from before it
       opnsense_source_nat:  # noqa: args
         enabled: "{{ _on }}"
         address: "{{ opnsense_tailscale_address }}"
@@ -102,7 +108,8 @@
       register: opnsense_nat_state
       when: opnsense_nat_plan.changed | default(false) and not ansible_check_mode
 
-    # The gist first: what the rule is or became, then the fields set back, the mode, and the undo of a change.
+    # The gist first: what the rule is or became, then the fields set back, the mode, the states dropped, and the undo
+    # of a change.
     - name: nat | Report the rule for direct tailnet connections
       ansible.builtin.debug:
         msg: >-
@@ -118,6 +125,20 @@
              + (['left unapplied what an earlier run saved and was cut off before applying (its record, ' ~ _record
                  ~ '), since the API user may not read source NAT: a run whose user may applies it']
                 if _nat.unapplied and _nat.rule == 'unread' else [])
+             + ([_dropped ~ ' made before the rule: they map to ' ~ _nat.ports ~ ' outside ports, where Endpoint '
+                 ~ "Independent keeps one; tailscaled makes them again within seconds, with the rule's mapping"]
+                if _nat.stale | default('') == 'before' and _nat.dropped > 0 else [])
+             + ([_dropped ~ (', which hold' if ansible_check_mode else ', which held') ~ ' the mapping from before '
+                 ~ 'the change; tailscaled makes them again within seconds']
+                if _nat.stale | default('') == 'change' and _nat.dropped > 0 else [])
+             + (['left ' ~ _nat.unplaced ~ (' state' if _nat.unplaced == 1 else ' states') ~ ' from ' ~ _nat.source
+                 ~ (' that names' if _nat.unplaced == 1 else ' that name') ~ ' no interface, neither bound to one nor '
+                 ~ 'routed out of one, so the role cannot tell ' ~ ('it was' if _nat.unplaced == 1 else 'they were')
+                 ~ ' translated out ' ~ opnsense_wan_interface]
+                if _nat.unplaced | default(0) > 0 else [])
+             + (['left the states from ' ~ _nat.source ~ ' as they are, since the API user may not read the '
+                 ~ "firewall's states (Diagnostics: Show States): they keep the mapping they were made with while "
+                 ~ "tailscaled's traffic refreshes them"] if _nat.unread | default(false) else [])
              + (['the undo' ~ (', the backup the run that was cut off took first' if _resumed else '')
                  ~ ': just deploy router -e opnsense_restore=' ~ _backup] if _changed and _backup else [])
              + (['the undo: opnsense_tailscale_direct: false in group_vars/all/local.yml, then just deploy router '
@@ -132,6 +153,11 @@
         # The undo: the backup this run took first, or the one the record of a cut-off run's change names.
         _resumed: "{{ opnsense_nat_plan.fallback | default('') | length > 0 }}"
         _backup: "{{ _nat.fallback | default('') or opnsense_nat_backup.router.id | default('') }}"
+        # What was done to the states that were stale: N states from address:port.
+        _dropped: >-
+          {{ ('would drop ' if ansible_check_mode else 'dropped ') ~ ('the ' if _nat.stale | default('') == 'change'
+             else '') ~ _nat.dropped | default(0) ~ ' state' ~ ('' if _nat.dropped | default(0) == 1 else 's')
+             ~ ' from ' ~ _nat.source | default('') }}
         _rule: >-
           UDP from {{ opnsense_tailscale_address }} port {{ opnsense_tailscale_port }} out
           {{ opnsense_wan_interface }}, Endpoint Independent

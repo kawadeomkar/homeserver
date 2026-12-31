@@ -1,8 +1,11 @@
 """Unit tests for roles/opnsense's library/opnsense_source_nat.py: what the NAT stage decides from the router's source
 NAT rules and outbound mode, without a router. The role's rule found by its description, two carrying it refused;
 Manual and Disabled refused while the rule is on; the router's own enabled manual rules that Hybrid would start
-loading, each described, and refused unless asked for; and the plan, what happens to the rule and the mode. Each rule
-comes through fake_opnsense.py's export and the module's own reading of it. The integration tests
+loading, each described, and refused unless asked for; the plan, what happens to the rule and the mode; and the states
+of the rule's source: which they are (UDP, translated from its address and port, out its interface, which a floating
+state names only by its route), why they are dropped, how they are read page by page and dropped by their ids, and the
+interface's device, read from the configuration. Each rule comes through fake_opnsense.py's export and the module's own
+reading of it, each state as fake_opnsense.py lists it, in the lab router's shape. The integration tests
 (tests/integration/test_opnsense_nat.py) run the stage against fake_opnsense.py.
 """
 
@@ -146,3 +149,117 @@ def test_the_plan_from_the_rule_and_the_mode(mine, mode, enabled, action, differ
     elif enabled:
         assert {field: after[field] for field in nat.KEPT} == {field: WANT[field] for field in nat.KEPT}
         assert after.get("@uuid") == (mine or {}).get("@uuid")
+
+
+HOST = "192.0.2.10"
+INSIDE = f"{HOST}:41641"
+WAN = f"{fake_opnsense.WAN_GATEWAY}@vtnet1"
+
+
+def outbound(inside, outside_port, peer, route=WAN, **more):
+    """An outbound UDP state translated from `inside` to the WAN's address and `outside_port`."""
+    outside = f"{fake_opnsense.WAN_ADDRESS}:{outside_port}"
+    return fake_opnsense.pf_state("udp", "out", inside, outside, peer, route=route, **more)
+
+
+def test_the_states_of_the_rules_source_are_its_udp_states_translated_out_its_interface():
+    """Floating, as OPNsense keeps states by default (iface "all"), a state names its interface only by the route its
+    rule gives it, the firewall's own outbound rule's route-to <gateway>@<device> (the lab router's); bound, by its
+    own. One that names none is set apart, never dropped; nothing else of the source's is touched."""
+    mine = [
+        outbound(INSIDE, 40001, "198.51.100.1:3478"),
+        outbound(INSIDE, 40002, "198.51.100.2:41641", route="", iface="vtnet1"),
+    ]
+    floating = outbound(INSIDE, 40003, "198.51.100.3:41641", route="")
+    others = [
+        # The LAN's side of the same connection, which no translation holds.
+        fake_opnsense.pf_state("udp", "in", INSIDE, "", "198.51.100.1:3478"),
+        # The node's DERP and control connections, TCP: the owner's remote access.
+        fake_opnsense.pf_state("tcp", "out", f"{HOST}:51000", f"{fake_opnsense.WAN_ADDRESS}:40004", "198.51.100.4:443"),
+        # Another node's tailnet port, and another port of this node.
+        outbound("192.0.2.11:41641", 40005, "198.51.100.1:3478"),
+        outbound(f"{HOST}:41642", 40006, "198.51.100.1:3478"),
+        # Out another interface, and not translated at all.
+        outbound(INSIDE, 40007, "198.51.100.5:41641", route="192.0.2.199@wg0"),
+        fake_opnsense.pf_state("udp", "out", INSIDE, "", "198.51.100.6:41641", nat=False, route=WAN),
+    ]
+    found, unplaced = nat.of_rule([*mine, floating, *others], HOST, "41641", "vtnet1")
+    assert found == mine and unplaced == [floating]
+    assert nat.outside([*mine, outbound(INSIDE, 40001, "198.51.100.9:3478")]) == ["40001", "40002"]
+    # No device known for the interface: no state is the rule's.
+    assert nat.of_rule(mine, HOST, "41641", "") == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("ports", "change", "kept", "why"),
+    [
+        ([], True, False, ""),
+        (["40001"], True, False, "change"),
+        (["40001", "40002"], True, False, "change"),
+        (["40001", "40002", "40003"], False, True, "before"),
+        (["40001", "40001"], False, True, ""),
+        (["40001"], False, True, ""),
+        (["40001", "40002"], False, False, ""),
+    ],
+    ids=["none", "change", "change-many", "before", "one-port", "one-state", "off"],
+)
+def test_why_the_states_are_dropped(ports, change, kept, why):
+    """Every one after a change to the rule or the mode, which each holds the mapping from before; with the rule kept as
+    it is, every one when they map to more than one outside port, which Endpoint Independent never makes."""
+    states = [outbound(INSIDE, port, f"198.51.100.{i}:3478") for i, port in enumerate(ports, 1)]
+    assert nat.stale(states, change, kept) == why
+
+
+class Router:
+    """The state table's two endpoints, as fake_opnsense.py answers them, in process."""
+
+    def __init__(self, states):
+        self.states, self.posted = list(states), []
+
+    def post(self, path, body=None):
+        self.posted.append((path, body))
+        if path == nat.STATES:
+            found = [s for s in self.states if fake_opnsense.state_matches(s, body["searchPhrase"])]
+            rows = found[(body["current"] - 1) * body["rowCount"] :][: body["rowCount"]]
+            return {"rows": rows, "rowCount": len(rows), "total": len(found), "current": body["current"]}
+        wanted = path[len(nat.DROP) :]
+        kept = [s for s in self.states if s["id"] != wanted]
+        killed, self.states = len(self.states) - len(kept), kept
+        return {"result": f"killed {killed} states\n\n\n"}
+
+
+def test_the_states_are_read_page_by_page_and_dropped_by_their_ids(monkeypatch):
+    monkeypatch.setattr(nat, "PAGE", 2)
+    states = [outbound(INSIDE, 40000 + i, f"198.51.100.{i}:3478") for i in range(5)]
+    router = Router([*states, outbound("192.0.2.11:41641", 40009, "198.51.100.1:3478")])
+    assert nat.read_states(router, HOST, "41641") == states
+    assert [body["current"] for path, body in router.posted] == [1, 2, 3]
+    assert {body["searchPhrase"] for path, body in router.posted} == {INSIDE}
+
+    # One already gone counts none: the router says it killed 0.
+    gone = outbound(INSIDE, 40008, "198.51.100.8:3478")
+    assert nat.drop_states(router, [*states[:2], gone]) == 2
+    assert router.posted[-1] == (nat.DROP + gone["id"], None) and states[0] not in router.states
+
+    # The id goes into the path: anything but the router's own "<id>/<creatorid>" is refused before it is sent.
+    sent = len(router.posted)
+    with pytest.raises(nat.OPNsenseError, match="not a state's id"):
+        nat.drop_states(router, [states[2] | {"id": "../../core/system/reboot"}])
+    assert len(router.posted) == sent
+
+
+def test_an_answer_that_names_no_drop_fails():
+    class Odd(Router):
+        def post(self, path, body=None):
+            return {"result": "pfctl: Operation not permitted"}
+
+    with pytest.raises(nat.OPNsenseError, match="did not drop the state"):
+        nat.drop_states(Odd([]), [outbound(INSIDE, 40001, "198.51.100.1:3478")])
+
+
+def test_the_interfaces_device_comes_from_the_configuration():
+    content = fake_opnsense.config("router", "1.00", "a revision").encode()
+    assert nat.device_of(content, "wan") == fake_opnsense.DEVICES["wan"] == "vtnet1"
+    assert nat.device_of(content, "opt9") == ""
+    with pytest.raises(nat.OPNsenseError, match="cannot be read"):
+        nat.device_of(b"<opnsense", "wan")

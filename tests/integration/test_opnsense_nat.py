@@ -10,7 +10,14 @@ a run that needs it; an untested series is refused while on and left unread whil
 and applying leaves its record, and the next applies what it saved, naming the cut-off run's backup as its undo, when
 the router stops answering after the reload too; a run that cannot read source NAT leaves the record and never says
 it applied it. A change that does not read back as written names the restore of the backup taken first, whose run
-leaves the NAT as the backup has it and deletes the record.
+leaves the NAT as the backup has it and deletes the record, reading no state.
+
+pf translates a connection only when it makes its state, and tailscaled's traffic keeps its states from expiring: the
+states of the host's port out the WAN that the router held before the rule (the home router's, 2026-12-31: six, each
+with its own outside port) are dropped by a run with nothing else to change, its dry run saying so and dropping none,
+and no other state is touched, nor a backup taken; tailscaled's next states share one port, and the next run changes
+nothing. A run that adds, sets back or turns off the rule drops every state of the source after applying. Turned off,
+a key that may not read the states leaves them and says so; while on, it stops the run like the source NAT privilege.
 
 What the stage decides alone, the refusals of two rules with the description and of Manual or Disabled, the rules
 Hybrid would load and the plan, is tests/unit/test_opnsense_source_nat.py's; a release before 26.7.2 is refused by the
@@ -21,6 +28,8 @@ idempotence
 import re
 import sys
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -33,6 +42,9 @@ from test_opnsense import PLAYBOOK, no_secret, opened, requests, router_vars, st
 router = test_opnsense.router
 
 HOST = "192.0.2.10"
+INSIDE = f"{HOST}:41641"
+# tailscaled's peers from the host's port: five nodes and a STUN server, each a state of its own.
+PEERS = [*(f"198.51.100.{i}:41641" for i in range(1, 6)), "198.51.100.100:3478"]
 NAT = ["--tags", "opnsense_nat"]
 MARKER = "homeserver: tailnet direct connections (roles/opnsense)"
 RULE = f"UDP from {HOST} port 41641 out wan, Endpoint Independent"
@@ -82,6 +94,27 @@ def by_hand(router, **rule):
     write(router["state"], fake_opnsense.save_revision(state, "/ui/firewall/source_nat made changes"))
 
 
+def states(router):
+    return read(router["state"])["pf"]["states"]
+
+
+def traffic(router, peers=PEERS):
+    """tailscaled's traffic from the host's port: the states pf makes of it for each peer without one, translated as
+    pf runs the source NAT now."""
+    write(router["state"], fake_opnsense.tailscaled(read(router["state"]), INSIDE, peers))
+
+
+def ports(router):
+    """The outside ports of the host's outbound states, one per state."""
+    return fake_opnsense.mapped(read(router["state"]), INSIDE)
+
+
+def drops(router):
+    """The states a run asked the router to drop, by id."""
+    path = fake_opnsense.STATES + "del_state/"
+    return [p[len(path) :] for _, method, p in requests(router) if p.startswith(path)]
+
+
 def change(router, **fields):
     """The role's rule changed on the router by hand, as a saved revision."""
     state = read(router["state"])
@@ -93,6 +126,9 @@ def test_the_rule_is_added_kept_and_set_back(router):
     other = {"interface": "wan", "source_net": "192.0.2.50", "description": "made by hand"}
     by_hand(router, **other)
     by_hand(router, interface="wan", source_net="192.0.2.51", enabled="0", description="turned off by hand")
+    # tailscaled runs on the host before the rule: a port per state, as Automatic mode maps them.
+    traffic(router)
+    assert len(set(ports(router))) == len(PEERS)
     before = read(router["state"])
     named = '"made by hand" (on wan, from 192.0.2.50, to the interface\'s address)'
 
@@ -119,7 +155,10 @@ def test_the_rule_is_added_kept_and_set_back(router):
     assert f"Would add the rule for direct tailnet connections: {RULE}." in dry[2], dry[2][-3000:]
     assert said + also in dry[2], dry[2][-3000:]
     assert "+outbound NAT mode: hybrid" in dry[2] and "+rule endpoint-independent: 1" in dry[2], dry[2][-3000:]
+    dropping = f"would drop the 6 states from {INSIDE}, which hold the mapping from before the change"
+    assert dropping in dry[2], dry[2][-3000:]
     assert read(router["state"])["snat"] == before["snat"] and nat_writes(router) == []
+    assert states(router) == before["pf"]["states"] and drops(router) == []
 
     first = run(PLAYBOOK, direct(router), args=load)
     expect(first, "opnsense", changed=True, note="the rule added")
@@ -140,12 +179,23 @@ def test_the_rule_is_added_kept_and_set_back(router):
     # The backup that follows holds it.
     assert MARKER in opened(router["backups"] / stored(router)[-1])
     assert not (router["backups"] / "nat.json").exists() and next_steps(first[2]) == {}
+    # Every state of the host's port made before the reload held Automatic's mapping: all dropped, and only those.
+    dropped = f"dropped the 6 states from {INSIDE}, which held the mapping from before the change; tailscaled makes"
+    assert dropped in first[2] and ports(router) == [], first[2][-3000:]
+    held = [s for s in before["pf"]["states"] if s["direction"] == "out"]
+    assert sorted(drops(router)) == sorted(s["id"] for s in held)
+    assert states(router) == [s for s in before["pf"]["states"] if s["direction"] == "in"]
+    # tailscaled's next states get the rule's mapping: one outside port, whatever the peer.
+    traffic(router)
+    assert len(ports(router)) == len(PEERS) and len(set(ports(router))) == 1
 
     calls = len(requests(router))
     again = run(PLAYBOOK, direct(router))
     expect(again, "opnsense", changed=0, note="nothing to change")
     assert f"The router keeps the rule for direct tailnet connections: {RULE}." in again[2], again[2][-3000:]
-    assert [c for c in requests(router)[calls:] if c[1] == "POST"] == [] and snat(router)["applies"] == 1
+    # The state table is searched, a POST; nothing is written or dropped.
+    posted = [c for c in requests(router)[calls:] if c[1] == "POST" and not c[2].endswith("/query_states")]
+    assert posted == [] and snat(router)["applies"] == 1 and "dropped" not in again[2]
     expect(run(PLAYBOOK, direct(router), check=True), "opnsense", changed=0, note="dry run after")
 
     change(router, source_port="41642", **{"endpoint-independent": "0"})
@@ -156,6 +206,8 @@ def test_the_rule_is_added_kept_and_set_back(router):
     assert "-rule source_port: 41642" in drifted[2] and "+rule source_port: 41641" in drifted[2]
     (rule,) = ours(router)
     assert {k: rule[k] for k in WANTED} == WANTED and snat(router)["loaded"]["rules"][-1] == rule
+    # The states made while the rule held were dropped too: each held the mapping from before the change.
+    assert dropped in drifted[2] and ports(router) == [], drifted[2][-3000:]
     expect(run(PLAYBOOK, direct(router)), "opnsense", changed=0, note="set back once")
 
     change(router, enabled="0")
@@ -177,6 +229,8 @@ def test_turned_off_the_rule_is_turned_off_and_kept(router):
     policy test)."""
     expect(run(PLAYBOOK, direct(router)), "opnsense", changed=True, note="the rule added")
     (rule,) = ours(router)
+    traffic(router)
+    assert len(set(ports(router))) == 1
     turned_off = {"opnsense_tailscale_direct": False}
 
     dry = run(PLAYBOOK, direct(router, **turned_off), check=True)
@@ -193,22 +247,55 @@ def test_turned_off_the_rule_is_turned_off_and_kept(router):
     assert kept == rule | {"enabled": "0"} and snat(router)["loaded"]["rules"] == []
     # The mode stays Hybrid, which with no rule of its own generates what Automatic does.
     assert snat(router)["mode"] == "hybrid"
+    # The states held the rule's mapping: dropped, and the next ones get a port each again.
+    assert f"dropped the 6 states from {INSIDE}, which held the mapping from before the change" in off[2], off[2]
+    assert ports(router) == [] and len(drops(router)) == len(PEERS)
+    traffic(router)
+    assert len(set(ports(router))) == len(PEERS)
 
+    calls = len(requests(router))
     again = run(PLAYBOOK, direct(router, **turned_off))
     expect(again, "opnsense", changed=0, note="off already")
     assert "the role's rule is off." in again[2], again[2][-3000:]
     assert not any(p.startswith("del_rule") for p in nat_writes(router))
+    # Off and unchanged, no state is read.
+    assert not any(p.startswith(fake_opnsense.STATES) for _, _, p in requests(router)[calls:])
 
 
-def test_a_missing_privilege_stops_a_run_that_needs_it(router):
-    """The privileges' stage counts the NAT stage while it is on: a key without "Firewall: NAT: Source NAT" stops the
-    run before anything is written. (Its grant is the DHCP privileges' test's path.)"""
+def test_turned_off_by_a_key_that_may_not_read_the_states_leaves_them(router):
+    """Turned off, the stage needs no privilege of its own: a key without "Diagnostics: Show States" turns the rule
+    off and leaves the states, saying so, never a failure."""
+    expect(run(PLAYBOOK, direct(router), args=NAT), "opnsense", changed=True, note="the rule added")
+    traffic(router)
+    held = states(router)
     state = read(router["state"])
-    state["privileges"]["page-filter-snat-api"]["users"] = []
+    state["privileges"]["page-diagnostics-showstates"]["users"] = []
+    write(router["state"], state)
+    off = run(PLAYBOOK, direct(router, opnsense_tailscale_direct=False), args=NAT)
+    expect(off, "opnsense", changed=True, note="turned off")
+    assert "turned the role's rule off" in off[2] and [r["enabled"] for r in ours(router)] == ["0"], off[2][-3000:]
+    said = f"left the states from {INSIDE} as they are, since the API user may not read the firewall's states"
+    assert said in off[2] and states(router) == held and drops(router) == [], off[2][-3000:]
+
+
+@pytest.mark.parametrize(
+    ("privilege", "name"),
+    [
+        ("page-filter-snat-api", "Firewall: NAT: Source NAT"),
+        ("page-diagnostics-showstates", "Diagnostics: Show States"),
+    ],
+)
+def test_a_missing_privilege_stops_a_run_that_needs_it(router, privilege, name):
+    """The privileges' stage counts the NAT stage while it is on: a key without "Firewall: NAT: Source NAT" or
+    "Diagnostics: Show States" stops the run before anything is written. (Its grant is the DHCP privileges' test's
+    path.)"""
+    traffic(router)
+    state = read(router["state"])
+    state["privileges"][privilege]["users"] = []
     write(router["state"], state)
     rc, _, out = run(PLAYBOOK, direct(router))
-    assert rc != 0 and "The role's API user lacks Firewall: NAT: Source NAT, which this run needs." in out, out
-    assert snat(router)["rules"] == [] and nat_writes(router) == []
+    assert rc != 0 and f"The role's API user lacks {name}, which this run needs." in out, out
+    assert snat(router)["rules"] == [] and nat_writes(router) == [] and drops(router) == []
 
 
 def test_an_untested_series_is_refused_while_on_and_left_unread_while_off(router):
@@ -277,9 +364,13 @@ def test_a_restore_after_a_failed_change_leaves_nothing_to_apply(router):
     assert (router["backups"] / "nat.json").exists()
     undo = next(name for name in stored(router) if f"just deploy router -e opnsense_restore={name})" in out)
     assert MARKER not in opened(router["backups"] / undo)
+    traffic(router)
+    calls = len(requests(router))
     restored = run(PLAYBOOK, direct(router, opnsense_restore=undo))
     expect(restored, "opnsense", changed=True, note="the undo")
     assert "This run restored the router, so it leaves its NAT as the backup has it." in restored[2]
+    # Its reboot started pf with no state, and the stage reads none.
+    assert states(router) == [] and not any(p.startswith(fake_opnsense.STATES) for _, _, p in requests(router)[calls:])
     assert ours(router) == [] and snat(router)["mode"] == "automatic" and snat(router)["loaded"]["rules"] == []
     assert not (router["backups"] / "nat.json").exists()
 
@@ -315,3 +406,62 @@ def test_a_record_the_run_cannot_act_on_is_not_said_to_be_applied(router):
         gist = "No Tailscale node is named (opnsense_tailscale_address: Tailscale is off on the Proxmox host): the "
         assert gist + "API user may not read source NAT, so the role keeps no rule there." in off[2], off[2][-3000:]
     assert (router["backups"] / "nat.json").exists()
+
+
+def test_states_made_before_the_rule_are_dropped_once(router):
+    """The home router on 2026-12-31, after the stage as merged: the rule added, Hybrid set and pf reloaded, while
+    the six states tailscaled had made before it kept a port each, refreshed every few seconds so they never expire.
+    A run with nothing else to change drops those six by their ids, its dry run saying so and dropping none, and
+    touches no other state: the LAN's side of each, the host's TCP (DERP and control, the owner's remote access),
+    another node's port, a state out another interface, and one that names no interface, which it reports. No backup
+    is taken, since no configuration changes. tailscaled's next states share one outside port, and the next run, and
+    its dry run, change nothing."""
+    traffic(router)
+    state = read(router["state"])
+    stale = [s["id"] for s in state["pf"]["states"] if s["direction"] == "out"]
+    route = f"{fake_opnsense.WAN_GATEWAY}@{fake_opnsense.DEVICES['wan']}"
+    wan = fake_opnsense.WAN_ADDRESS
+    untouched = [
+        fake_opnsense.pf_state("tcp", "out", f"{HOST}:51000", f"{wan}:40100", "198.51.100.200:443", route=route),
+        fake_opnsense.pf_state("udp", "out", "192.0.2.11:41641", f"{wan}:40101", PEERS[0], route=route),
+        fake_opnsense.pf_state(
+            "udp", "out", INSIDE, "192.0.2.201:40102", "198.51.100.9:41641", route="192.0.2.200@wg0"
+        ),
+    ]
+    unplaced = fake_opnsense.pf_state("udp", "out", INSIDE, f"{wan}:40103", "198.51.100.10:41641")
+    state["pf"]["states"] += [*untouched, unplaced]
+    state["snat"]["rules"].append(fake_opnsense.snat_rule(**WANTED))
+    state["snat"]["mode"] = "hybrid"
+    state["snat"]["loaded"] = fake_opnsense.snat_loaded(state)
+    write(router["state"], fake_opnsense.save_revision(state, "/api/firewall/source_nat/add_rule made changes"))
+    before, applies, backups = states(router), snat(router)["applies"], stored(router)
+    assert len(stale) == len(PEERS) and len(set(ports(router))) == len(PEERS) + 2
+
+    dry = run(PLAYBOOK, direct(router), check=True, args=NAT)
+    expect(dry, "opnsense", changed=True, note="dry run")
+    said = f"would drop 6 states from {INSIDE} made before the rule: they map to 6 outside ports, where Endpoint"
+    assert said in dry[2] and f"The router keeps the rule for direct tailnet connections: {RULE}." in dry[2], dry[2]
+    left = f"left 1 state from {INSIDE} that names no interface, neither bound to one nor routed out of one"
+    assert left in dry[2], dry[2][-3000:]
+    assert states(router) == before and drops(router) == []
+
+    first = run(PLAYBOOK, direct(router), args=NAT)
+    expect(first, "opnsense", changed=True, note="the states dropped")
+    said = (
+        f"dropped 6 states from {INSIDE} made before the rule: they map to 6 outside ports, where Endpoint Independent"
+    )
+    assert said in first[2] and left in first[2], first[2][-3000:]
+    assert sorted(drops(router)) == sorted(stale)
+    assert states(router) == [s for s in before if s["id"] not in stale]
+    # Nothing written, applied or backed up: no configuration changed.
+    assert nat_writes(router) == [] and snat(router)["applies"] == applies and stored(router) == backups
+
+    traffic(router)
+    mine = [p for p in ports(router) if p not in ("40102", "40103")]
+    assert len(mine) == len(PEERS) and len(set(mine)) == 1
+    again = run(PLAYBOOK, direct(router), args=NAT)
+    expect(again, "opnsense", changed=0, note="nothing left to drop")
+    assert len(drops(router)) == 6 and "dropped" not in again[2], again[2][-3000:]
+    expect(run(PLAYBOOK, direct(router), check=True, args=NAT), "opnsense", changed=0, note="dry run after")
+    for result in (dry, first, again):
+        no_secret(result[2])
