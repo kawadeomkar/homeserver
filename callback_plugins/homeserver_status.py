@@ -123,6 +123,7 @@ class Progress:
             admin=settings.get("admin") or [],
             commands=settings.get("commands") or {},
             now=settings.get("now") or 0,
+            hosts=settings.get("hosts"),
         )
 
     def blocks(self):
