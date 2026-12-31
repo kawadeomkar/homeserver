@@ -3,8 +3,9 @@
 # a token; the live policy read, as HuJSON and as JSON; what to do worked out (filter_plugins/tailscale_policy.py's
 # tailscale_policy_plan): nothing when the tailnet holds the render already, a refusal when its policy was saved
 # elsewhere since the role last wrote it, else a write; the new policy checked by Tailscale; the old one backed up;
-# the write, on condition that the policy is still the one read; the policy read back, and only then the backup
-# counted as the write's. Then the console's lock, when tailscale_policy_lock asks for it.
+# the write, on condition that the policy is still the one read; the backup counted as the write's once Tailscale has
+# accepted it, unless the policy reads back different; the policy read back. Then the console's lock, when
+# tailscale_policy_lock asks for it.
 #
 # Every task that carries the secret, a token or a policy is no_log, since uri does not mask headers, and never fails
 # by itself: the task after it checks the answer and prints only what Tailscale said (tailscale_policy_api_error). A
@@ -52,7 +53,7 @@
       {%-   set _ = named.append(path) -%}
       {%- endfor -%}
       {{ (writes | last if writes else '') if _tailscale_policy_restore == 'latest' else (named | first | default('')) }}
-    # Where the backup goes once the write has read back: its name without .pending.
+    # Where the backup goes once Tailscale has accepted the write: its name without .pending.
     _tailscale_policy_kept: "{{ _tailscale_policy_backed_up.dest | default('') | regex_replace('[.]pending$', '') }}"
     # The console's lock as tailscale_policy_lock wants it, its notice linking to tailscale_policy_lock_link.
     _tailscale_policy_lock_wanted: >-
@@ -243,7 +244,7 @@
             mode: "0700"
 
         # Its name is the time, so the newest sorts last; Tailscale's ETag is the SHA-256 of this very text. It stays
-        # .pending, which neither latest nor just status reads, until the write has read back.
+        # .pending, which neither latest nor just status reads, until Tailscale has accepted the write.
         - name: api | Back the live policy up
           ansible.builtin.copy:
             content: "{{ _tailscale_policy_live_text.content }}"
@@ -290,6 +291,18 @@
           failed_when: false
           register: _tailscale_policy_back
 
+        # Tailscale answered the write 200, so it happened, even when the policy then fails to read back: the backup
+        # is the write's. Only a policy that reads back different from what was written leaves it .pending, the one
+        # copy of what the write replaced, which a restore still takes by its file name. Renamed, never copied and
+        # deleted: no backup is ever deleted.
+        - name: api | Count the backup as the write's, which Tailscale accepted
+          ansible.builtin.command:
+            argv: [mv, "{{ _tailscale_policy_backed_up.dest }}", "{{ _tailscale_policy_kept }}"]
+            creates: "{{ _tailscale_policy_kept }}"
+          when: >-
+            _tailscale_policy_back | tailscale_policy_api_error('read') | length > 0
+            or _tailscale_policy_back.json | default(none) == _tailscale_policy_plan.data
+
         - name: api | Check that it reads back as written
           ansible.builtin.assert:
             that: _tailscale_policy_errors | length == 0
@@ -297,19 +310,19 @@
             quiet: true
           vars:
             _tailscale_policy_errors: >-
-              {%- set out = [_tailscale_policy_back | tailscale_policy_api_error('read')] | select | list -%}
-              {%- if not out and _tailscale_policy_back.json | default(none) != _tailscale_policy_plan.data -%}
+              {%- set unread = _tailscale_policy_back | tailscale_policy_api_error('read') -%}
+              {%- if unread -%}
+              {%-   set out = ['Tailscale accepted the write, but reading the policy back failed: ' ~ unread
+                               ~ ' The write counts as made: the policy it replaced is backed up as '
+                               ~ _tailscale_policy_kept ~ '.'] -%}
+              {%- elif _tailscale_policy_back.json | default(none) != _tailscale_policy_plan.data -%}
               {%-   set out = ["The tailnet's policy reads back different from what was written, which Tailscale "
                                ~ 'accepted: run just check tailnet to see how. The policy it replaced is backed up as '
                                ~ _tailscale_policy_backed_up.dest ~ '.'] -%}
+              {%- else -%}
+              {%-   set out = [] -%}
               {%- endif -%}
               {{ out }}
-
-        # Renamed, never copied and deleted: no backup is ever deleted.
-        - name: api | Count the backup as the write's, now that it read back
-          ansible.builtin.command:
-            argv: [mv, "{{ _tailscale_policy_backed_up.dest }}", "{{ _tailscale_policy_kept }}"]
-            creates: "{{ _tailscale_policy_kept }}"
 
     - name: api | Read the console's lock
       ansible.builtin.uri:

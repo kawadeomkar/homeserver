@@ -19,13 +19,14 @@ tailnet") and Tailscale's API documentation:
   latter absent while unset; a read token sees them, a PATCH needs policy_file. refuse_lock answers the PATCH 403.
 
 Every error is {"message": ...}. answers in the state overrides one call's answer, "<METHOD> <path>": [status, body],
-for 429 and the like. Each request is logged as a JSON line: method, path, the token's scope (none without a valid
-one), whether a client secret came, and If-Match, so a test can tell what was called with what.
+for 429 and the like; answers_after_write replaces answers once a write is saved, for a call that fails right after a
+write Tailscale accepted, as the read-back. Each request is logged as a JSON line: method, path, the token's scope
+(none without a valid one), whether a client secret came, and If-Match, so a test can tell what was called with what.
 
     python fake_tailscale_api.py --port 8443 --cert server.pem --key server.key --state api.json --log calls.jsonl
 
 The state: {"client_id", "client_secret", "policy" (HuJSON text), "settings", "failing_tests", "refuse_lock",
-"answers"}.
+"answers", "answers_after_write"}.
 """
 
 import argparse
@@ -202,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
         if state.get("failing_tests"):
             return self._send(400, {"message": "test(s) failed", "data": state["failing_tests"]})
         state["policy"] = body
+        if "answers_after_write" in state:
+            state["answers"] = state.pop("answers_after_write")
         self._save(state)
         return self._send(200, data, "application/json", [("ETag", etag(body))])
 

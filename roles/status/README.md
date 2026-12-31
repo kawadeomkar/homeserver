@@ -250,9 +250,9 @@ policy that does not render a problem, and one that could not be read a source n
 delegated to this machine: a `policy_file:read` token, which can neither write the policy nor turn the lock, the policy
 as HuJSON and the tailnet's settings, three calls under `no_log`, and the filter `tailscale_policy_status`, which keeps
 neither the policy, its logins nor the token. The time of the last write is the newest backup's name in
-`tailscale_policy_dir`, since the role backs the policy up before each write, and names the backup so only once the
-write has read back: a failed write's ends `.pending`, and is left out, as are the backups of a directory whose `setup`
-file names another setup, which are that setup's writes.
+`tailscale_policy_dir`, since the role backs the policy up before each write, and names the backup so only once
+Tailscale has accepted the write and the policy has not read back different: a failed write's ends `.pending`, and is
+left out, as are the backups of a directory whose `setup` file names another setup, which are that setup's writes.
 
 **A VM's backup** is ok, failed (a run since its newest backup failed it, with the reason its log gives, or the run's
 own error when it failed before any VM, as a storage that cannot be activated does), missed (its newest backup is

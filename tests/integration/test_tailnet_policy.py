@@ -19,6 +19,7 @@ Tailscale refuses is reported, not a failure. The secret and the tokens never re
 Run: just test idempotence
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -37,6 +38,14 @@ sys.path.insert(0, str(HERE.parent))
 import certs  # noqa: E402
 from test_idempotence import expect, free_port, next_steps, run  # noqa: E402
 
+_spec = importlib.util.spec_from_file_location(
+    "tailscale_policy_filters",
+    HERE.parent.parent / "roles" / "tailscale_policy" / "filter_plugins" / "tailscale_policy.py",
+)
+tp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tp)
+
+
 PLAYBOOK = "tailnet.yml"
 HOST = "localhost"
 # The name each test address gives its setup: its directory's under ~/.tailscale/homeserver, and the setup a refusal
@@ -52,6 +61,17 @@ SETTINGS = {
     "truenas_static_address": "192.0.2.10/24",
     "truenas_bootstrap_address": "192.0.2.10",
     "proxmox_address": "192.0.2.20",
+}
+# The role's inputs as tailnet.yml works them out from SETTINGS, for what a filter says of a run's results.
+INPUTS = {
+    "tag": "tag:homeserver",
+    "routes": ["192.0.2.0/24"],
+    "wider": 1,
+    "nas": ["192.0.2.10"],
+    "proxmox_address": "192.0.2.20",
+    "macs": [],
+    "login": LOGIN,
+    "extra": {},
 }
 
 
@@ -418,9 +438,9 @@ def test_a_restore_never_takes_another_setup_s_backup(api, tmp_path):
 
 
 def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
-    """The backup taken before a write is the write's only once the write succeeded and read back: one Tailscale
-    answered 412 keeps the suffix .pending, never deleted, and latest goes past it, to the policy the last write that
-    happened replaced."""
+    """The backup taken before a write is the write's only once Tailscale accepted the write: one Tailscale answered
+    412 keeps the suffix .pending, never deleted, and latest goes past it, to the policy the last write that happened
+    replaced."""
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
     backups = tmp_path / "policy" / "backups"
     first = sorted(p.name for p in backups.glob("*.hujson"))
@@ -447,6 +467,44 @@ def test_a_backup_that_does_not_parse_is_refused_with_the_role_s_own_sentence(ap
     assert rc != 0 and "The backup to restore is not a policy Tailscale reads" in out, out[-3000:]
     assert "has no attribute" not in out, "the role's refusal, not a template's error"
     assert api.state()["policy"] == ours, "nothing is written"
+
+
+def test_a_write_tailscale_accepted_counts_though_its_read_back_failed(api, tmp_path):
+    """Tailscale answered the write 200, so the write happened, though reading the policy back then failed: the run
+    says the write was accepted and names the backup of the policy it replaced, which counts as the write's at once,
+    so just status gives the write's time, the next run finds this setup's policy there already, and latest restores
+    the policy that write replaced (README.md, "The write", step 8)."""
+    expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover, the first write")
+    taken_over = api.state()["policy"]
+    backups = tmp_path / "policy" / "backups"
+    (first,) = sorted(p.name for p in backups.iterdir())
+    api.change(answers_after_write={"GET /api/v2/tailnet/-/acl": [500, {"message": "internal error"}]})
+    extra = {"tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}}}
+    rc, _, out = written(api, tmp_path, **extra)
+    api.change(answers={})
+    assert api.state()["policy"] != taken_over and "tag:vms" in api.state()["policy"], "Tailscale took the write"
+    names = sorted(p.name for p in backups.iterdir())
+    assert len(names) == 2 and names[0] == first and not names[1].endswith(".pending"), names
+    second = backups / names[1]
+    assert second.read_text() == taken_over, "the one copy of the policy the second write replaced"
+    accepted = "Tailscale accepted the write, but reading the policy back failed: Tailscale's API answered 500"
+    assert rc != 0 and accepted in out and f"is backed up as {second}." in out, out[-3000:]
+
+    # What just status works out from the backups' names (tasks/status.yml's glob).
+    said = tp.status(
+        {"status": 200, "json": {"access_token": "t"}},
+        {"status": 200, "content": api.state()["policy"]},
+        {"status": 200, "json": api.state()["settings"]},
+        INPUTS | {"extra": extra["tailscale_policy_extra"]},
+        [str(p) for p in backups.glob("*.hujson")],
+    )
+    stamp = names[1]
+    assert said["written"] == f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
+    again = written(api, tmp_path, **extra)
+    expect(again, HOST, 0, "the next run")
+    assert "The tailnet's policy holds this setup's already." in again[2]
+    expect(written(api, tmp_path, tailscale_policy_restore="latest", **extra), HOST, True, "latest")
+    assert api.state()["policy"] == taken_over, "latest is the policy the accepted write replaced"
 
 
 @pytest.mark.parametrize("spelt", ["{tmp}//policy", "{tmp}/./policy", "{tmp}/a/../policy", "{tmp}/policy/"])
