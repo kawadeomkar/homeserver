@@ -116,7 +116,7 @@ Description: Configure the OPNsense router through its API - its configuration b
     - **Type**: list
     - **Default**: ['26.7']
   
-    - **Description**: The release series the role was tested on; on another, the DNS records' and the DHCP's stages refuse, and the backups still run.
+    - **Description**: The release series the role was tested on; on another, the DNS records', the DHCP's and the NAT's stages refuse, and the backups still run.
   
   
   
@@ -365,6 +365,69 @@ Description: Configure the OPNsense router through its API - its configuration b
   
   
 
+  - **opnsense_tailscale_direct**
+    - **Required**: false
+    - **Type**: bool
+    - **Default**: False
+    - **Description**: 
+   - Keep one source NAT rule of the role's own for direct tailnet connections, with Endpoint Independent on.
+   - Off, or without opnsense_tailscale_address, the role's rule is turned off when there is one.
+  
+  
+  
+  
+
+  - **opnsense_tailscale_address**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: The LAN address of the Tailscale node the rule is for; empty, the role keeps no rule.
+  
+  
+  
+
+  - **opnsense_tailscale_port**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 41641
+  
+    - **Description**: The UDP port that node's tailscaled listens on, the rule's source port.
+  
+  
+  
+
+  - **opnsense_wan_interface**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: wan
+  
+    - **Description**: The WAN interface the rule translates on, as OPNsense names it.
+  
+  
+  
+
+  - **opnsense_nat_min_version**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 26.7.2
+  
+    - **Description**: The first release whose source NAT has Endpoint Independent; an older router keeps no rule.
+  
+  
+  
+
+  - **opnsense_nat_load_manual_rules**
+    - **Required**: false
+    - **Type**: bool
+    - **Default**: False
+    - **Description**: 
+   - For one run, set Hybrid from Automatic though the router holds other enabled manual source NAT rules, which Hybrid loads too; without it the run names them and refuses.
+  
+  
+  
+  
+
   - **opnsense_grant_privileges**
     - **Required**: false
     - **Type**: bool
@@ -519,7 +582,13 @@ Description: Configure the OPNsense router through its API - its configuration b
 | [opnsense_owner](defaults/main.yml#L64)   | str | `homeserver` |    
 | [opnsense_dhcp](defaults/main.yml#L71)   | NoneType | `None` |    
 | [opnsense_dhcp_takeover](defaults/main.yml#L74)   | bool | `False` |    
-| [opnsense_grant_privileges](defaults/main.yml#L79)   | bool | `False` |    
+| [opnsense_tailscale_direct](defaults/main.yml#L81)   | bool | `False` |    
+| [opnsense_tailscale_address](defaults/main.yml#L83)   | str |  |    
+| [opnsense_tailscale_port](defaults/main.yml#L85)   | int | `41641` |    
+| [opnsense_wan_interface](defaults/main.yml#L87)   | str | `wan` |    
+| [opnsense_nat_min_version](defaults/main.yml#L89)   | str | `26.7.2` |    
+| [opnsense_nat_load_manual_rules](defaults/main.yml#L92)   | bool | `False` |    
+| [opnsense_grant_privileges](defaults/main.yml#L97)   | bool | `False` |    
 
 
 
@@ -577,7 +646,23 @@ Description: Configure the OPNsense router through its API - its configuration b
 | Prove the privileges this run needs, and grant them when asked | ansible.builtin.import_tasks | False |  |
 | Keep the router's DNS records | ansible.builtin.import_tasks | True |  |
 | Keep the LAN's DHCP on the router's Dnsmasq | ansible.builtin.import_tasks | False |  |
+| Keep the router's rule for direct tailnet connections | ansible.builtin.import_tasks | False |  |
 | Back up the router's configuration | ansible.builtin.import_tasks | True |  |
+
+#### File: tasks/nat.yml
+
+| Name | Module | Has Conditions |
+| ---- | ------ | -------------- |
+| nat ¦ Keep the rule for direct tailnet connections | block | False |
+| nat ¦ Leave the router's NAT as the restored backup has it | ansible.builtin.debug | True |
+| nat ¦ Leave a router without Endpoint Independent alone | ansible.builtin.debug | True |
+| nat ¦ Refuse a release series the role was not tested on | ansible.builtin.assert | True |
+| nat ¦ Read the router's source NAT, and refuse what the stage cannot do | opnsense_source_nat | True |
+| nat ¦ Back the router up before changing its NAT, as the undo | opnsense_backup | True |
+| nat ¦ Refuse a change without a backup to undo it | ansible.builtin.assert | True |
+| nat ¦ Keep the rule, and apply it | opnsense_source_nat | True |
+| nat ¦ Report the rule for direct tailnet connections | ansible.builtin.debug | True |
+| nat ¦ Say why the router's NAT is not read | ansible.builtin.debug | True |
 
 #### File: tasks/privileges.yml
 
@@ -618,6 +703,7 @@ Description: Configure the OPNsense router through its API - its configuration b
 | restore ¦ Delete the DHCP takeover's record, whose backup the router now runs | ansible.builtin.file | True |
 | restore ¦ Delete an interrupted DHCP run's record of the restarts it left, which the reboot made | ansible.builtin.file | True |
 | restore ¦ Delete an interrupted DNS run's record of the restart it left, which the reboot made | ansible.builtin.file | True |
+| restore ¦ Delete an interrupted NAT run's record of the change it left unapplied, which the reboot loaded | ansible.builtin.file | True |
 
 #### File: tasks/status.yml
 
@@ -748,9 +834,39 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Connect_and_report_the_router_s_state_connect_yml_1-->|Import task| Prove_the_privileges_this_run_needs__and_grant_them_when_asked_privileges_yml_2[/prove the privileges this run needs  and grant<br>them when asked<br>import_task: privileges yml/]:::importTasks
   Prove_the_privileges_this_run_needs__and_grant_them_when_asked_privileges_yml_2-->|Import task| Keep_the_router_s_DNS_records_dns_yml_3[/keep the router s dns records<br>When: **opnsense dns records is not none**<br>import_task: dns yml/]:::importTasks
   Keep_the_router_s_DNS_records_dns_yml_3-->|Import task| Keep_the_LAN_s_DHCP_on_the_router_s_Dnsmasq_dhcp_yml_4[/keep the lan s dhcp on the router s dnsmasq<br>import_task: dhcp yml/]:::importTasks
-  Keep_the_LAN_s_DHCP_on_the_router_s_Dnsmasq_dhcp_yml_4-->|Import task| Back_up_the_router_s_configuration_backup_yml_5[/back up the router s configuration<br>When: **opnsense backup dir   length   0**<br>import_task: backup yml/]:::importTasks
-  Back_up_the_router_s_configuration_backup_yml_5-.->|End of Block| Configure_the_router_through_its_API1_block_start_0
-  Back_up_the_router_s_configuration_backup_yml_5-->End
+  Keep_the_LAN_s_DHCP_on_the_router_s_Dnsmasq_dhcp_yml_4-->|Import task| Keep_the_router_s_rule_for_direct_tailnet_connections_nat_yml_5[/keep the router s rule for direct tailnet<br>connections<br>import_task: nat yml/]:::importTasks
+  Keep_the_router_s_rule_for_direct_tailnet_connections_nat_yml_5-->|Import task| Back_up_the_router_s_configuration_backup_yml_6[/back up the router s configuration<br>When: **opnsense backup dir   length   0**<br>import_task: backup yml/]:::importTasks
+  Back_up_the_router_s_configuration_backup_yml_6-.->|End of Block| Configure_the_router_through_its_API1_block_start_0
+  Back_up_the_router_s_configuration_backup_yml_6-->End
+```
+
+
+### Graph for nat.yml
+
+```mermaid
+flowchart TD
+Start
+classDef block stroke:#3498db,stroke-width:2px;
+classDef task stroke:#4b76bb,stroke-width:2px;
+classDef includeTasks stroke:#16a085,stroke-width:2px;
+classDef importTasks stroke:#34495e,stroke-width:2px;
+classDef includeRole stroke:#2980b9,stroke-width:2px;
+classDef importRole stroke:#699ba7,stroke-width:2px;
+classDef includeVars stroke:#8e44ad,stroke-width:2px;
+classDef rescue stroke:#665352,stroke-width:2px;
+
+  Start-->|Block Start| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0[[nat   keep the rule for direct tailnet connections]]:::block
+  nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0-->|Task| nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0[nat   leave the router s nat as the restored<br>backup has it<br>When: **restored**]:::task
+  nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0-->|Task| nat___Leave_a_router_without_Endpoint_Independent_alone1[nat   leave a router without endpoint independent<br>alone<br>When: **not  restored and not  release**]:::task
+  nat___Leave_a_router_without_Endpoint_Independent_alone1-->|Task| nat___Refuse_a_release_series_the_role_was_not_tested_on2[nat   refuse a release series the role was not<br>tested on<br>When: **not  restored and  release and  on**]:::task
+  nat___Refuse_a_release_series_the_role_was_not_tested_on2-->|Task| nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3[nat   read the router s source nat  and refuse<br>what the stage cannot do<br>When: **not  restored and  release and  tested**]:::task
+  nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3-->|Task| nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4[nat   back the router up before changing its nat <br>as the undo<br>When: **opnsense nat plan changed   default false  and<br>opnsense backup dir   length   0 and not opnsense<br>nat plan fallback   default**]:::task
+  nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4-->|Task| nat___Refuse_a_change_without_a_backup_to_undo_it5[nat   refuse a change without a backup to undo it<br>When: **opnsense nat backup state is defined**]:::task
+  nat___Refuse_a_change_without_a_backup_to_undo_it5-->|Task| nat___Keep_the_rule__and_apply_it6[nat   keep the rule  and apply it<br>When: **opnsense nat plan changed   default false  and not<br>ansible check mode**]:::task
+  nat___Keep_the_rule__and_apply_it6-->|Task| nat___Report_the_rule_for_direct_tailnet_connections7[nat   report the rule for direct tailnet<br>connections<br>When: **opnsense nat plan is not skipped**]:::task
+  nat___Report_the_rule_for_direct_tailnet_connections7-->|Task| nat___Say_why_the_router_s_NAT_is_not_read8[nat   say why the router s nat is not read<br>When: **not  restored and  release and not  tested and not<br> on**]:::task
+  nat___Say_why_the_router_s_NAT_is_not_read8-.->|End of Block| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0
+  nat___Say_why_the_router_s_NAT_is_not_read8-->End
 ```
 
 
@@ -818,7 +934,8 @@ classDef rescue stroke:#665352,stroke-width:2px;
   restore___Say_which_plugins_were_installed15-->|Task| restore___Delete_the_DHCP_takeover_s_record__whose_backup_the_router_now_runs16[restore   delete the dhcp takeover s record  whose<br>backup the router now runs<br>When: **opnsense takeover backup    opnsense restore file<br>  basename**]:::task
   restore___Delete_the_DHCP_takeover_s_record__whose_backup_the_router_now_runs16-->|Task| restore___Delete_an_interrupted_DHCP_run_s_record_of_the_restarts_it_left__which_the_reboot_made17[restore   delete an interrupted dhcp run s record<br>of the restarts it left  which the reboot made<br>When: **opnsense restored   bool**]:::task
   restore___Delete_an_interrupted_DHCP_run_s_record_of_the_restarts_it_left__which_the_reboot_made17-->|Task| restore___Delete_an_interrupted_DNS_run_s_record_of_the_restart_it_left__which_the_reboot_made18[restore   delete an interrupted dns run s record<br>of the restart it left  which the reboot made<br>When: **opnsense restored   bool**]:::task
-  restore___Delete_an_interrupted_DNS_run_s_record_of_the_restart_it_left__which_the_reboot_made18-->End
+  restore___Delete_an_interrupted_DNS_run_s_record_of_the_restart_it_left__which_the_reboot_made18-->|Task| restore___Delete_an_interrupted_NAT_run_s_record_of_the_change_it_left_unapplied__which_the_reboot_loaded19[restore   delete an interrupted nat run s record<br>of the change it left unapplied  which the reboot<br>loaded<br>When: **opnsense restored   bool**]:::task
+  restore___Delete_an_interrupted_NAT_run_s_record_of_the_change_it_left_unapplied__which_the_reboot_loaded19-->End
 ```
 
 

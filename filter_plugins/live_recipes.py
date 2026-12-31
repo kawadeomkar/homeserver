@@ -206,6 +206,7 @@ RECIPES = (
                     Step("privileges", files=("opnsense/tasks/privileges.yml",)),
                     Step("DNS", files=("opnsense/tasks/dns.yml",)),
                     Step("DHCP", files=("opnsense/tasks/dhcp.yml",)),
+                    Step("NAT", files=("opnsense/tasks/nat.yml",)),
                     Step("backup", files=("opnsense/tasks/backup.yml",)),
                 ),
             ),

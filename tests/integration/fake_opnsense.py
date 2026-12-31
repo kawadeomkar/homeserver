@@ -5,7 +5,8 @@ FirmwareController's info, remove, syncPlugins and upgradestatus; BackupControll
 host overrides, query forwards and service; Dnsmasq's settings, hosts, ranges, service and leases (Dnsmasq.php's
 validations); the auth module's API keys and privileges; SystemController's reboot; and opnsense/plugins' os-isc-dhcp
 service and leases; www/diag_backup.php's restore, behind the login form of www/authgui.inc and the CSRF check of
-www/csrf.inc), and answers anything else 404, so an unexpected call fails the test. The API takes the key pair as HTTP
+www/csrf.inc; and SourceNatController's mode, rules and the filter's reload, as the lab router, 26.7.11, answered
+them), and answers anything else 404, so an unexpected call fails the test. The API takes the key pair as HTTP
 basic authentication, and a wrong one is answered 401; the key's user reaches only the modules its privileges name
 (each module's ACL.xml), 403 otherwise. The web UI takes root's password through the login form, and refuses any POST
 without the session's CSRF token, 403; root's session may call the API too, each POST carrying the token as
@@ -90,6 +91,7 @@ ACL = (
     ("/api/core/backup/", "page-diagnostics-configurationhistory"),
     ("/api/unbound/", "page-services-unbound"),
     ("/api/dnsmasq/", "page-services-dnsforwarder"),
+    ("/api/firewall/source_nat/", "page-filter-snat-api"),
     # "Lobby: Dashboard": the dashboard's system_* reads, which just status reads (opnsense_status).
     ("/api/diagnostics/system/system_", "page-system-login-logout"),
 )
@@ -112,6 +114,22 @@ DNSMASQ_DHCP = {
     "host_ping": "0",
 }
 INTERFACES = {"lan": "LAN", "wan": "WAN"}
+SNAT = "/api/firewall/source_nat/"
+# A source NAT rule's fields as the model keeps them (Filter.xml's snatrules.rule), with its defaults, in the order
+# download_rules exports them after its @uuid column.
+SNAT_RULE = {"enabled": "1", "nonat": "0", "nosync": "0", "sequence": "100", "interface": "", "ipprotocol": "inet"}
+SNAT_RULE |= {"protocol": "any", "source_net": "any", "source_not": "0", "source_port": "", "destination_net": "any"}
+SNAT_RULE |= {"destination_not": "0", "destination_port": "", "target": "", "target_port": "", "poolopts": ""}
+SNAT_RULE |= {"poolopts_sourcehashkey": "", "staticnatport": "0", "log": "0", "categories": "", "tag": "", "tagged": ""}
+SNAT_RULE |= {"endpoint-independent": "0", "description": ""}
+SNAT_MODES = {
+    "advanced": "Manual Source NAT rule generation",
+    "automatic": "Automatic Source NAT rule generation",
+    "disabled": "Disable Source NAT rule generation",
+    "hybrid": "Hybrid Source NAT rule generation",
+}
+SNAT_BOOLEANS = ("enabled", "nonat", "nosync", "source_not", "destination_not", "staticnatport", "log")
+SNAT_BOOLEANS += ("endpoint-independent",)
 
 
 def fields_xml(fields):
@@ -155,6 +173,10 @@ def config(hostname, revision_time, description, marker="", state=None):
     )
     plugins = ",".join(state.get("configured", []))
     kea = "1" if state.get("kea") else "0"
+    snat = state.get("snat") or initial_snat()
+    snat_rules = "".join(
+        "        " + element("rule", {k: r[k] for k in SNAT_RULE}, f' uuid="{r["uuid"]}"') + "\n" for r in snat["rules"]
+    )
     return (
         '<?xml version="1.0"?>\n<opnsense>\n  <revision>\n'
         f"    <username>root@192.0.2.5</username>\n    <time>{revision_time}</time>\n"
@@ -162,11 +184,14 @@ def config(hostname, revision_time, description, marker="", state=None):
         f"  <system>\n    <hostname>{hostname}</hostname>\n    <domain>{state.get('domain', DOMAIN)}</domain>\n"
         f"    <marker>{marker}</marker>\n    <firmware><plugins>{plugins}</plugins></firmware>\n  </system>\n"
         f"  <dhcpd>\n{dhcp}  </dhcpd>\n"
+        f"  <nat>\n    <outbound>\n      <mode>{snat['mode']}</mode>\n    </outbound>\n  </nat>\n"
         f'  <dnsmasq version="1.0.9">\n    {fields_xml(general)}\n'
         f"    {element('dhcp', dnsmasq['settings']['dhcp'])}\n{hosts}{ranges}  </dnsmasq>\n"
         f"  <OPNsense>\n    <unboundplus>\n      <general><enabled>1</enabled></general>\n    <hosts>\n{overrides}"
         f"    </hosts>\n    <dots>\n{dots}    </dots>\n    </unboundplus>\n"
-        f"    <Kea><dhcp4><general><enabled>{kea}</enabled></general></dhcp4></Kea>\n  </OPNsense>\n"
+        f"    <Kea><dhcp4><general><enabled>{kea}</enabled></general></dhcp4></Kea>\n"
+        f"    <Firewall>\n      <Filter>\n        <snatrules>\n{snat_rules}        </snatrules>\n      </Filter>\n"
+        "    </Firewall>\n  </OPNsense>\n"
         f"  <users><user><name>homeserver</name><password>{CONFIG_SECRET}</password></user></users>\n</opnsense>\n"
     )
 
@@ -210,6 +235,10 @@ def parse_config(content):
             "hosts": rows("./dnsmasq/hosts", DNSMASQ_HOST),
             "ranges": rows("./dnsmasq/dhcp_ranges", DNSMASQ_RANGE),
         },
+        "snat": {
+            "mode": root.findtext("./nat/outbound/mode") or "automatic",
+            "rules": rows("./OPNsense/Firewall/Filter/snatrules/rule", SNAT_RULE),
+        },
     }
 
 
@@ -229,6 +258,10 @@ def hosts_file(state):
 
 def initial_dnsmasq():
     return {"settings": DNSMASQ_GENERAL | {"dhcp": dict(DNSMASQ_DHCP)}, "hosts": [], "ranges": []}
+
+
+def initial_snat():
+    return {"mode": "automatic", "rules": []}
 
 
 def initial_view():
@@ -305,6 +338,9 @@ def initial_state(version=RELEASE, plugins=("os-isc-dhcp",), revisions=3):
         # Dnsmasq: its settings, hosts and ranges as saved; whether it runs; fail_starts: how many restarts to come it
         # fails; the MACs of the LAN's machines, which it leases an address to while it serves DHCP.
         "dnsmasq": initial_dnsmasq() | {"running": False, "applies": 0, "fail_starts": 0, "clients": []},
+        # Source NAT: the outbound mode and the rules as saved, and what pf loaded at the last apply or boot: the
+        # rules, enabled ones alone, only in Hybrid or Manual mode, as pf.inc registers them; applies counted.
+        "snat": initial_snat() | {"loaded": {"mode": "automatic", "rules": []}, "applies": 0},
         # Firmware jobs: the log upgradestatus reads; the job under way; locked: another job holds the lock, so a new
         # one never starts; fail: a job ("REMOVE", "SYNC") whose pkg commands fail, though it logs ***DONE***.
         "firmware": {"log": "", "job": None, "locked": False, "fail": ""},
@@ -498,6 +534,7 @@ def apply_config(state, content):
     state["isc"]["serves"] = parsed["serves"]
     state["unbound"]["hosts"], state["unbound"]["dots"] = parsed["hosts"], parsed["dots"]
     state["dnsmasq"].update(parsed["dnsmasq"])
+    state["snat"].update(parsed["snat"])
     boot(state)
 
 
@@ -510,6 +547,58 @@ def boot(state):
     dnsmasq = state["dnsmasq"]
     dnsmasq["running"] = dnsmasq["settings"]["enable"] == "1" and not (state["isc"]["running"] and dnsmasq["ranges"])
     start_unbound(state, unbound_starts(state))
+    state["snat"]["loaded"] = snat_loaded(state)
+
+
+def snat_loaded(state):
+    """What pf loads of source NAT on a filter reload: the enabled rules in Hybrid or Manual mode, none otherwise
+    (plugins.inc.d/pf.inc registers them only then)."""
+    snat = state["snat"]
+    rules = [dict(r) for r in snat["rules"] if r["enabled"] == "1"] if snat["mode"] in ("hybrid", "advanced") else []
+    return {"mode": snat["mode"], "rules": rules}
+
+
+def snat_rule(**given):
+    """A source NAT rule as the model keeps it, with its defaults: one made on the router."""
+    return {"uuid": str(uuid.uuid4())} | SNAT_RULE | {k: str(v) for k, v in given.items()}
+
+
+def snat_csv(rules):
+    """download_rules' export: a header naming @uuid and every field, a line for each rule, ';' between fields, a
+    field quoted as PHP's fputcsv quotes one (holding a space, a ';' or a quote), the description among them."""
+
+    def cell(value):
+        value = str(value)
+        return '"' + value.replace('"', '""') + '"' if any(c in value for c in ' ;"\t\r\n') else value
+
+    lines = [";".join(["@uuid", *SNAT_RULE])]
+    lines += [";".join(cell(v) for v in [r["uuid"], *(r[k] for k in SNAT_RULE)]) for r in rules]
+    return "\n".join(lines) + "\n"
+
+
+def snat_validations(rule):
+    """What the model refuses of a rule, by field, in its words where the lab router said them."""
+    out = {}
+    if rule["interface"] not in INTERFACES:
+        out["rule.interface"] = "Option [] not in list."
+    for field in ("source_port", "destination_port", "target_port"):
+        port = rule[field]
+        ends = port.split(":") if port else []
+        numbers = len(ends) <= 2 and all(e.isdigit() and 1 <= int(e) <= 65535 for e in ends)
+        if port and not numbers:
+            out[f"rule.{field}"] = "Please specify a valid portnumber, name, alias or range."
+    for field in ("source_net", "destination_net"):
+        try:
+            if rule[field] != "any":
+                ipaddress.ip_network(rule[field], strict=False)
+        except ValueError:
+            out[f"rule.{field}"] = "Please specify a valid network segment or IP address."
+    if rule["protocol"] not in ("any", "TCP", "UDP", "TCP/UDP", "ICMP"):
+        out["rule.protocol"] = "Option not in list."
+    if rule["ipprotocol"] not in ("inet", "inet6"):
+        out["rule.ipprotocol"] = "Option not in list."
+    out |= {f"rule.{k}": "Value should be a boolean (0,1)." for k in SNAT_BOOLEANS if rule[k] not in ("0", "1")}
+    return out
 
 
 def start_unbound(state, started):
@@ -903,6 +992,8 @@ def handler(state_path, call_log, sessions, address):
                 self.isc(state)
             elif self.path.startswith("/api/auth/"):
                 self.auth(state, body)
+            elif self.path.startswith(SNAT):
+                self.source_nat(state, body)
             elif self.command == "POST" and self.path == "/api/core/system/reboot":
                 # rebootAction answers, then configd reboots the router, which boots as a restore's reboot does.
                 state["reboots"] += 1
@@ -1194,6 +1285,70 @@ def handler(state_path, call_log, sessions, address):
                     self.done(state, {"result": "deleted" if found else "not found"})
                     return
             self.done(state, {"result": "failed"})
+
+        def source_nat(self, state, body):
+            """Source NAT as 26.7's SourceNatController answered on the lab router: the mode (get, set), the rules'
+            export in every mode, add_rule, set_rule (which merges what it is given), toggle_rule and the filter's
+            reload (apply, a POST; a GET answers status error). No savepoint or rollback: 404, as there. The state's
+            snat `ignores` names fields the model does not know, which a write then leaves out, as a release without
+            them would."""
+            snat = state["snat"]
+            ignored = snat.get("ignores") or []
+            path = self.path.split("?", 1)[0]
+            if self.command == "GET" and path == SNAT + "get":
+                options = {k: {"selected": int(k == snat["mode"]), "value": v} for k, v in SNAT_MODES.items()}
+                self.send(200, json.dumps({"filter": {"general": {"snat_mode": options}}}))
+                return
+            if self.command == "GET" and path == SNAT + "download_rules":
+                self.send(200, snat_csv(snat["rules"]), "text/csv;charset=UTF-8")
+                return
+            parts = path[len(SNAT) :].split("/")
+            if parts[0] not in ("set", "add_rule", "set_rule", "toggle_rule", "apply"):
+                self.not_found()
+                return
+            if self.command != "POST":
+                self.send(200, json.dumps({"status": "error"} if parts[0] == "apply" else {"result": "failed"}))
+                return
+            given = json.loads(body or b"{}")
+            found = next((r for r in snat["rules"] if len(parts) > 1 and r["uuid"] == parts[1]), None)
+            if parts[0] == "apply":
+                snat["applies"] += 1
+                snat["loaded"] = snat_loaded(state)
+                answer = {"status": "OK\n\n"}
+            elif parts[0] == "set":
+                mode = ((given.get("filter") or {}).get("general") or {}).get("snat_mode")
+                answer = {"result": "failed", "validations": {"filter.general.snat_mode": "Option not in list."}}
+                if mode in SNAT_MODES:
+                    snat["mode"] = mode
+                    save_revision(state, "/api/firewall/source_nat/set made changes")
+                    answer = {"result": "saved"}
+            elif parts[0] == "add_rule":
+                known = {k: v for k, v in (given.get("rule") or {}).items() if k in SNAT_RULE and k not in ignored}
+                rule = snat_rule(**known)
+                answer = {"result": "failed", "validations": snat_validations(rule)}
+                if not answer["validations"]:
+                    snat["rules"].append(rule)
+                    save_revision(state, "/api/firewall/source_nat/add_rule made changes")
+                    answer = {"result": "saved", "uuid": rule["uuid"]}
+            elif parts[0] == "set_rule" and found:
+                rule = found | {
+                    k: str(v) for k, v in (given.get("rule") or {}).items() if k in SNAT_RULE and k not in ignored
+                }
+                answer = {"result": "failed", "validations": snat_validations(rule)}
+                if not answer["validations"]:
+                    found.update(rule)
+                    save_revision(state, "/api/firewall/source_nat/set_rule made changes")
+                    answer = {"result": "saved"}
+            elif parts[0] == "toggle_rule" and found:
+                # toggleBase: an explicit 0 or 1 sets it, nothing flips it; saved only when it changes.
+                wanted = parts[2] if len(parts) > 2 else ("0" if found["enabled"] == "1" else "1")
+                answer = {"changed": found["enabled"] != wanted, "result": "Enabled" if wanted == "1" else "Disabled"}
+                if answer["changed"]:
+                    found["enabled"] = wanted
+                    save_revision(state, "/api/firewall/source_nat/toggle_rule made changes")
+            else:
+                answer = {"result": "failed"}
+            self.done(state, answer)
 
         def isc(self, state):
             """os-isc-dhcp's ServiceController and LeasesController: reached only by root's session (its ACL.xml

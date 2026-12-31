@@ -3150,6 +3150,34 @@ def _on_off(value):
     return "on" if value is True else "off" if value is False else str(value)
 
 
+def _path_phrases(path, port):
+    """How the host reaches its peers, as information: a relayed path is a working path, only slower. The peers with a
+    session, direct or relayed and through which DERP region; those online without one; the host's own DERP region;
+    and the port it listens on, against the one the router's rule names. Nothing of the NAT in front, which nothing
+    measures from that port (roles/proxmox_tailscale's path)."""
+    phrases = []
+    if path.get("direct"):
+        phrases.append([(f"{path['direct']} direct", "g")])
+    for region, count in sorted((path.get("relayed") or {}).items()):
+        phrases.append([(f"{count} relayed", ""), (f" through DERP {region}", "d")])
+    if path.get("peer_relay"):
+        phrases.append([(f"{path['peer_relay']} through a peer relay", "")])
+    if not phrases:
+        phrases.append([("no peer connected", "d")])
+    if path.get("idle"):
+        phrases.append([(f"{path['idle']} idle", "d")])
+    if path.get("home"):
+        phrases.append([(f"home DERP {path['home']}", "d")])
+    listens, wanted = port.get("listens"), port.get("wanted")
+    if listens is not None:
+        where = f"port {listens}" if listens else "a random port"
+        if wanted and listens != wanted:
+            phrases.append([(f"{where}, not the router rule's {wanted}", "y")])
+        else:
+            phrases.append([(where, "d")])
+    return phrases
+
+
 def _tailscale_lines(model):
     """The Tailscale section: the Proxmox host's node, then the tailnet's policy, which is read from this machine."""
     tail = model["tailscale"]
@@ -3231,6 +3259,8 @@ def _tailscale_node_lines(tail):
         differ = tail.get("differ") or []
         prefs.append([(f"differs: {', '.join(differ)}", "y")] if differ else [("as configured", "d")])
         lines += _phrases("Prefs", prefs)
+    if tail.get("path"):
+        lines += _phrases("Path", _path_phrases(tail["path"], tail.get("port") or {}))
     if tail.get("serve"):
         lines += _phrases("Serve", [[("configured: it connects from the host itself, past the guard", "y")]])
     health = tail.get("health") or []

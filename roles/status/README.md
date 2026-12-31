@@ -249,19 +249,27 @@ configuration and Tailscale's health warnings, then how the apps answer from the
 serves that holds Traefik's address, tailnet clients arriving as the host's own address (masqueraded; the admin page
 marked `tailscale_node`), which Traefik's allowed range must let in, with the tailnet's split DNS for the apps' domain
 as this machine's own Tailscale has it, when it runs one on the same tailnet. The routes are read from the host alone,
-so a route another subnet router serves reads as not served. The admin pages gain a tailnet column: the node's own
+so a route another subnet router serves reads as not served. Its path line counts how the host reaches its peers:
+those with a session direct or relayed, through a peer relay or by DERP region, those online without one, its own DERP
+region, and the port `tailscaled` listens on. It makes no claim about the NAT in front, which `tailscale netcheck`
+measures only from ports of its own, never from `tailscaled`'s (roles/proxmox_tailscale's README). It is information,
+never a problem: a relayed path is a working path, only slower. While the router keeps its rule for direct tailnet
+connections (`tailscale_direct_present`, roles/opnsense's NAT stage), a port other than the rule's is a thing to do, in
+roles/proxmox_tailscale's words, as its own run reports it. The admin pages gain a tailnet column: the node's own
 page at its tailnet name, every other through the route, on the ports the guard allows. Not installed, not logged in,
 preferences or a guard other than configured (its routes, guarded hosts or what one client alone may reach), no split
 DNS for the apps' domain, and what only the admin console can fix (roles/proxmox_tailscale's own report, word for word,
 bar the health warnings, which are only shown) are things to do; `tailscaled` not answering, Tailscale stopped, the
 guard not loaded and a router that does not forward are problems. No other device, login or the tailnet's name is ever
-kept from Tailscale's own reads (a personal tailnet's name is its owner's login); the guard's table names one other
-device, a Mac that backs up over the tailnet, by the address `local.yml` gives it, which `--mask` hides.
+kept from Tailscale's own reads (a personal tailnet's name is its owner's login): the other devices are counted, and
+their DERP regions named. The guard's table names one other device, a Mac that backs up over the tailnet, by the
+address `local.yml` gives it, which `--mask` hides.
 What `status_tailscale_state` holds comes from roles/proxmox_tailscale's read-only `status` entry point
 (`roles/proxmox_tailscale/tasks/status.yml`), which `status.yml` runs on the Proxmox host before this role: its module
 `tailscale_read` runs `tailscale status --json`, `get --json`, `serve status --json`, `nft list table inet
-tailnet_guard` and `sysctl -n net.ipv4.ip_forward` at once under `no_log`, one round trip where five tasks took 1.1
-to 1.4 s each on the home host; whether `tailscaled` runs is whether `tailscale status` answers, so no `systemctl`. It
+tailnet_guard` and `sysctl -n net.ipv4.ip_forward` at once under `no_log`, and reads `/etc/default/tailscaled`, one
+round trip where five tasks took 1.1 to 1.4 s each on the home host; whether `tailscaled` runs is whether `tailscale
+status` answers, so no `systemctl`. It
 keeps only the node's own entry and the admin-console report that role's `node.yml` prints, through the same filter
 (`roles/proxmox_tailscale/filter_plugins/proxmox_tailscale.py`, `tests/unit/test_proxmox_tailscale_filters.py`). The
 shapes were captured on the home host (Tailscale 1.104.2, nft 1.1.3) and on the workstation, a Mac (1.102.4), on
@@ -617,16 +625,20 @@ Without the filter, the sections are shown at the end, and the callback says so 
   the configuration; a clock 60 s ahead or behind a thing to do, 59 s either way nothing; and the section's lines in
   order within 100 columns. `test_just_status_shows_the_nas_as_just_status_nas_does` holds `just status` to the union of
   its sections: the NAS's block, its attention items and counts, and the reads that failed are the same with `nas` alone
-  and with every section. The router's: what its status read returns, worked out by `status_router`; a healthy router
-  needing nothing; one not read a source not read; a series outside `status_router_series`; a privilege the key lacks
-  (its parts not read, the grant's command, none on an untested series, where the grant is refused); each of the update
-  check's outcomes (never since it booted, packages, sets, a mirror that failed); a file system at 79, 80, 89 and 90%;
-  the clock 59 s either way nothing and 60 s a thing to do; Unbound or Dnsmasq stopped; ISC still serving, which judges
-  no lease, and an idle ISC plugin beside a running Dnsmasq, which judges them; a reserved machine leased elsewhere and
-  its address taken (2026-12-29's case), within the report's width with the longest names and addresses; one without a
-  lease, a stopped VM or no VM of this setup's shown, a running one a thing to do; no backup, one older than the running
-  revision, or one the router's history no longer holds (the restore or the acceptance); a source the inventory has no
-  host for, each of the four, said so; a read that failed among the reads that failed; the setup line naming it; and
+  and with every section. The Tailscale path line, relayed behind a NAT that gives each destination its own port, direct
+  behind one that keeps one port, no UDP, a peer relay, and NAT not measured, is never a thing to do
+  (`test_the_path_line_is_information`), and a port other than the router rule's is one, in the Tailscale section alone
+  and in every section (`test_a_port_the_router_rule_does_not_name_is_to_do_in_every_view`). The router's: what its
+  status read returns, worked out by `status_router`; a healthy router needing nothing; one not read a source not read;
+  a series outside `status_router_series`; a privilege the key lacks (its parts not read, the grant's command, none on
+  an untested series, where the grant is refused); each of the update check's outcomes (never since it booted, packages,
+  sets, a mirror that failed); a file system at 79, 80, 89 and 90%; the clock 59 s either way nothing and 60 s a thing
+  to do; Unbound or Dnsmasq stopped; ISC still serving, which judges no lease, and an idle ISC plugin beside a running
+  Dnsmasq, which judges them; a reserved machine leased elsewhere and its address taken (2026-12-29's case), within the
+  report's width with the longest names and addresses; one without a lease, a stopped VM or no VM of this setup's shown,
+  a running one a thing to do; no backup, one older than the running revision, or one the router's history no longer
+  holds (the restore or the acceptance); a source the inventory has no host for, each of the four, said so; a read that
+  failed among the reads that failed; the setup line naming it; and
   `test_just_status_shows_the_router_as_just_status_router_does`, the union rule for its section.
 - `tests/unit/test_opnsense_status.py`: roles/opnsense's `opnsense_status`, against a scripted API built from
   `fake_opnsense.py`'s answers: the uptime in another language than English, the load, the last check's time read in
@@ -716,8 +728,10 @@ Without the filter, the sections are shown at the end, and the callback says so 
   there (`test_no_disks_serial_or_model_reaches_the_report`), a failed and a not yet made backup with the reason from
   the run's log (`fake_pve.backup_run` seeds runs as vzdump leaves them), the host's Tailscale through
   `fake_tailscale.py` (after `fake_pve_bin` on PATH: a served and an unapproved route, `tailscaled` down, and no other
-  device's or the tailnet's name in the report), each of the four setups' sections and attention list against what it
-  should have, every Proxmox read but the two listings made through the API with the token and the token in nothing
+  device's or the tailnet's name in the report; the path line and the port tailscaled listens on, and neither the host's
+  public address nor a peer's in the report), each of the four setups' sections and
+  attention list against what it should have, every Proxmox read but the two listings made through the API with the
+  token and the token in nothing
   written or printed, a token missing or refused (the host not read, the runbook as the thing to do), a server with
   another certificate sent nothing, the upgrade simulation kept and answered from on the next run while its package list
   is unchanged (the fake's `apt_get_runs` count), simulated again when the list changes and kept anew, a run that reads

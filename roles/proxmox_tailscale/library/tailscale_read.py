@@ -7,16 +7,21 @@ short_description: Read a node's Tailscale, its tailnet guard and its forwarding
 description:
   - Runs the reads roles/proxmox_tailscale's status entry point works from, at the same time, and returns each one's
     exit status and output, C(tailscale status --json), C(tailscale get --json), C(tailscale serve status --json),
-    C(nft list table inet tailnet_guard) and C(sysctl -n net.ipv4.ip_forward), so that they take one round trip to
-    the host rather than five.
-  - Takes no command to run: these five are the only ones it runs, and none changes anything, so a dry run reads too.
+    C(nft list table inet tailnet_guard) and C(sysctl -n net.ipv4.ip_forward), with tailscaled's environment file, so
+    that they take one round trip to the host rather than six.
+  - Takes no command to run, since these five are the only ones it runs, and none changes anything, so a dry run reads
+    too.
   - A command that is not there, fails or does not finish within O(timeout) seconds is reported, not a failure of
-    the task.
+    the task, and so is a file that cannot be read.
 options:
   timeout:
     description: Seconds each command may take before it is stopped and reported as timed out.
     type: int
     default: 10
+  defaults_file:
+    description: tailscaled's environment file, whose C(PORT) and C(FLAGS) its unit passes as C(--port=${PORT} $FLAGS).
+    type: path
+    default: /etc/default/tailscaled
 attributes:
   check_mode:
     support: full
@@ -38,9 +43,10 @@ EXAMPLES = r"""
 RETURN = r"""
 results:
   description:
-    - Each read's result, by name (C(status), C(prefs), C(serve), C(table), C(forwarding)), with the command's exit
-      status and output. C(rc) is 127 for a command that is not there, and null for one that timed out; C(msg) then
-      says why.
+    - Each read's result, by name (C(status), C(prefs), C(serve), C(table), C(forwarding), and C(defaults) for the
+      environment file), with the command's exit status and output. C(rc) is 127 for a command
+      that is not there, and null for one that timed out; C(msg) then says why. The file's C(rc) is 0 when it was
+      read and 1 when it was not.
   type: dict
   returned: always
   sample:
@@ -80,18 +86,32 @@ def run_one(argv, timeout):
     return {"rc": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "msg": ""}
 
 
-def run_all(timeout):
+def read_file(path):
+    """A file's text as a read's result: rc 0 when it was read, 1 with why when it was not."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return {"rc": 0, "stdout": handle.read(), "stderr": "", "msg": ""}
+    except OSError as exc:
+        return {"rc": 1, "stdout": "", "stderr": "", "msg": str(exc)}
+
+
+def run_all(timeout, defaults_file="/etc/default/tailscaled"):
     """Every read's result by name, all of them at once."""
     with ThreadPoolExecutor(max_workers=len(READS)) as pool:
         futures = {name: pool.submit(run_one, argv, timeout) for name, argv in READS.items()}
-        return {name: future.result() for name, future in futures.items()}
+        return {name: future.result() for name, future in futures.items()} | {"defaults": read_file(defaults_file)}
 
 
 def main():
-    module = AnsibleModule(argument_spec=dict(timeout=dict(type="int", default=10)), supports_check_mode=True)
+    module = AnsibleModule(
+        argument_spec=dict(
+            timeout=dict(type="int", default=10), defaults_file=dict(type="path", default="/etc/default/tailscaled")
+        ),
+        supports_check_mode=True,
+    )
     if module.params["timeout"] < 1:
         module.fail_json(msg="timeout must be at least 1.")
-    module.exit_json(changed=False, results=run_all(module.params["timeout"]))
+    module.exit_json(changed=False, results=run_all(module.params["timeout"], module.params["defaults_file"]))
 
 
 if __name__ == "__main__":

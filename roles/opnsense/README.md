@@ -197,12 +197,64 @@ the apps' domain or under it, inside its wildcard record.
   forwards counted with them, whether Dnsmasq is on or off, which no run would correct any more: the role hands the
   LAN's DHCP to nothing else by itself.
 
+**Direct tailnet connections**, with `opnsense_tailscale_direct` and a Tailscale node's LAN address
+(`opnsense_tailscale_address`): `opnsense_source_nat` keeps one source NAT rule of the role's own, UDP from that
+address and `opnsense_tailscale_port` (41641) out `opnsense_wan_interface`, translated to the interface's address, with
+**Endpoint Independent** on. OPNsense's outbound NAT otherwise gives each destination a new source port (Tailscale's
+`netcheck` says `MappingVariesByDestIP: true`), so two peers behind NAT cannot punch a direct path and Tailscale relays
+through DERP: a Mac backing up from away reached the Proxmox host at 0.3 MB/s that way on 2026-12-30. With the rule
+the router keeps one public port for the node whatever the peer (full-cone UDP, which OPNsense 26.7.2 added; Tailscale's
+OPNsense guide says it replaces the older static-port rule), so a peer behind an easy NAT, or on a public address, gets
+a direct path, and Tailscale still relays whenever it cannot. Its tag is `opnsense_nat`.
+
+- **What it reads.** Every source NAT rule through the CSV export (`api/firewall/source_nat/download_rules`), which
+  lists them in every mode (`search_rule` lists the manual ones only in Hybrid or Manual mode), and the outbound mode
+  (`api/firewall/source_nat/get`). The rule is the one whose description is `homeserver: tailnet direct connections
+  (roles/opnsense)` (`opnsense_owner` first); it compares the fields that decide what the rule matches and how it
+  translates, and leaves its sequence, logging, categories and tag as found.
+- **What it changes.** Absent, it adds the rule (`add_rule`); different, it sets back each field that differs
+  (`set_rule`, showing the difference); equal, nothing. OPNsense loads a source NAT rule only in Hybrid or Manual mode
+  (`plugins.inc.d/pf.inc`; on the lab router a rule saved in Automatic mode left pf's NAT unchanged), so it sets
+  Automatic to Hybrid (`api/firewall/source_nat/set`), which keeps every automatic rule, and applies the change
+  (`api/firewall/source_nat/apply`, which reloads pf). Hybrid loads every enabled manual rule too, so before it sets
+  Hybrid it lists each one but its own, by description, interface, source and translation; with
+  `-e opnsense_nat_load_manual_rules=true`, for that run, the dry run and the run name them as Hybrid loads them.
+- **What it refuses**, before writing anything and in a dry run too: two rules carrying the description, since it
+  cannot tell which is its own; an outbound NAT in Manual or Disabled mode, which someone chose, and in which a rule of
+  its own would mean the role took over the LAN's NAT; Automatic mode while the router holds another enabled manual
+  rule, which Hybrid would start loading unasked (a "no NAT" rule left there would turn off the LAN's outbound NAT),
+  naming each, unless `opnsense_nat_load_manual_rules` (a boolean: any other string is refused, false is the default);
+  and a release series not in `opnsense_tested_series`. It never edits, moves or deletes another rule, and never
+  deletes its own.
+- **Applying safely.** 26.7 has no savepoint or 60-second rollback for source NAT (25.7's and 26.1's
+  `FilterBaseController` had them; on 26.7.11 `savepoint`, `revert` and `cancel_rollback` answer 404 under
+  `firewall/source_nat` and `firewall/filter` alike). So the stage backs the router up first, when it would change
+  something, refusing a router whose history lacks the newest backup as the takeover does; applies; confirms the router
+  still answers through its API and reads the rule and the mode back, failing when either differs from what it wrote;
+  and names the undo: the restore of that backup, or the setting turned off. A run cut off between saving and applying
+  leaves its record, `nat.json` beside the backups, which names that backup, and the next run applies what is saved,
+  with nothing to write too, since the API cannot tell what pf runs from what is saved; it takes no backup of its own,
+  which would hold the change, and names the record's as its undo, as the DHCP takeover does. A change that did not
+  read back as written leaves the record too, and its undo is a restore: a restore deletes `nat.json`, as it deletes
+  the DNS and DHCP stages' restart records, since its reboot loaded the backup's NAT into pf and nothing is left to
+  apply.
+- **Turned off** (`opnsense_tailscale_direct: false`, or no address, as when Tailscale is off on the Proxmox host), it
+  turns the role's rule off (`toggle_rule/<uuid>/0`) and applies, never deletes it, and leaves the mode Hybrid, which
+  with no rule of its own makes what Automatic makes. A key whose user may not read source NAT is reported then, not a
+  failure: the stage needs no privilege of its own while it is off. A cut-off run's record is then left as it is, and
+  the report says so, never that it was applied: it says "applied" only when pf was reloaded.
+- **What it leaves alone, saying why**: a release before `opnsense_nat_min_version` (26.7.2, the first with Endpoint
+  Independent; the role's own floor is the same today), and a run that restored a backup, which leaves the NAT as the
+  backup has it, so that a restore stays the undo. The tailnet then relays as before.
+
 **Privileges.** Each run proves, through the key, that its user holds what the stages the run reaches need
 (`opnsense_privileges`: a page of each, which the router answers 403 without it): "System: Firmware" for every run,
 "Diagnostics: Configuration History" for the backups, "Services: Unbound" and the history for the DNS records, which
-read the newest revision, and "Services: Dnsmasq DNS/DHCP: Settings" with the other three for the DHCP. A stage
-counts when its settings ask for it and the run's tags reach it; `--tags opnsense_privileges` reaches every stage the
-settings ask for and runs none, and a run that restored a backup leaves the DHCP stage out, as it does. A missing one
+read the newest revision, "Services: Dnsmasq DNS/DHCP: Settings" with the other three for the DHCP, and "Firewall:
+NAT: Source NAT" (`page-filter-snat-api`, whose patterns cover the rules, the mode and the reload) with the history for
+the NAT. A stage counts when its settings ask for it and the run's tags reach it; `--tags opnsense_privileges` reaches
+every stage the settings ask for and runs none, a run that restored a backup leaves the DHCP and NAT stages out, as
+they do, and the NAT stage counts only while it is on and the release has Endpoint Independent. A missing one
 stops the run before anything changes, unless
 `opnsense_grant_privileges`, which logs in as root, finds
 the key's user among the API keys (`api/auth/user/search_api_key`) and sets each missing privilege's holders to the
@@ -228,16 +280,16 @@ key or presents another certificate than the pinned one leaves `opnsense_status`
 leaves its part out and names the privilege, and any other failure of a read after the first leaves its part out with
 why. What roles/status makes of it is that role's README.
 
-The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore`, `opnsense_unbound_hosts`,
-`opnsense_privileges`, `opnsense_dhcp`, `opnsense_plugins` and `opnsense_status`, with one client in
+The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore`, `opnsense_unbound_hosts`, `opnsense_privileges`,
+`opnsense_dhcp`, `opnsense_plugins`, `opnsense_source_nat` and `opnsense_status`, with one client in
 `module_utils/opnsense_api.py` (the API with a key pair, the web UI with a session that may call the API too, its POSTs
 carrying the session's CSRF token; Python's standard library only), each stage under a tag of its own, as
-`roles/truenas`'s stages are. The input checks,
-the connection and the privileges' check run under every tag; a restore (`opnsense_restore`) runs first, when asked,
-so it brings a fresh install back before anything reads it, the DNS records (`opnsense_dns`) and the DHCP
-(`opnsense_dhcp`) follow, and the backup (`opnsense_backup`) last, so it holds what the stages before it left. The
-filter `opnsense_backup_pick` orders the backups by their revision's time. The plan for later stages is in the
-gitignored `docs/WIREGUARD-PLAN.md` (§0.1).
+`roles/truenas`'s stages are. The input checks, the connection and the privileges' check run under every tag; a restore
+(`opnsense_restore`) runs first, when asked, so it brings a fresh install back before anything reads it, the DNS records
+(`opnsense_dns`), the DHCP (`opnsense_dhcp`) and the rule for direct tailnet connections (`opnsense_nat`) follow, and
+the backup (`opnsense_backup`) last, so it holds what the stages before it left. The filter `opnsense_backup_pick`
+orders the backups by their revision's time. The plan for later stages is in the gitignored `docs/WIREGUARD-PLAN.md`
+(§0.1).
 
 ## Variables
 
@@ -250,7 +302,7 @@ gitignored `docs/WIREGUARD-PLAN.md` (§0.1).
 | `opnsense_api_cert_sha256` | `""` | The certificate's SHA-256, colons optional; required while `opnsense_validate_certs` is off |
 | `opnsense_api_timeout` | `60` | Seconds to wait for the connection and each answer |
 | `opnsense_min_version` | `"26.7.2"` | The oldest release the role runs against |
-| `opnsense_tested_series` | `["26.7"]` | The release series the role was tested on; on another, the DNS records' and the DHCP's stages refuse, and the backups still run |
+| `opnsense_tested_series` | `["26.7"]` | The release series the role was tested on; on another, the DNS records', the DHCP's and the NAT's stages refuse, and the backups still run |
 | `opnsense_backup_dir` | `""` | Where the backups go, outside any repository; empty, none are made |
 | `opnsense_backup_password` | `""` | The backups' password; keep it in the vault |
 | `opnsense_backup_accept` | `false` | Back up a router that does not descend from the newest backup, for one run |
@@ -264,6 +316,12 @@ gitignored `docs/WIREGUARD-PLAN.md` (§0.1).
 | `opnsense_dhcp` | `null` | The LAN's DHCP on Dnsmasq: `{interface, range_start, range_end, domain, lease_time, host_lease_time, hosts}`, each host `{name, mac, address, description}`; null leaves it alone |
 | `opnsense_dhcp_takeover` | `false` | Take the LAN's DHCP over from ISC's, as root, for one run |
 | `opnsense_grant_privileges` | `false` | Grant the key's user the privileges the run needs, as root, for one run |
+| `opnsense_tailscale_direct` | `false` | Keep the source NAT rule for direct tailnet connections; off, the role's rule is turned off when there is one |
+| `opnsense_tailscale_address` | `""` | The Tailscale node's LAN address, the rule's source; empty, no rule is kept |
+| `opnsense_tailscale_port` | `41641` | The UDP port the node's tailscaled listens on, the rule's source port |
+| `opnsense_wan_interface` | `wan` | The WAN interface the rule translates on, as OPNsense names it |
+| `opnsense_nat_min_version` | `"26.7.2"` | The first release with Endpoint Independent; an older router keeps no rule, and the run says so |
+| `opnsense_nat_load_manual_rules` | `false` | Set Hybrid from Automatic though the router holds other enabled manual source NAT rules, which Hybrid loads too, for one run |
 | `opnsense_owner` | `homeserver` | What marks the router's objects as the role's, at the start of their description |
 
 ## Example
@@ -292,6 +350,10 @@ opnsense_dhcp:
   hosts:
     - {name: homeserver-cp-1, mac: "<mac>", address: 192.0.2.30, description: "the cluster's control plane"}
     - {name: homeassistant, mac: "<mac>", address: "", description: Home Assistant}
+# group_vars/router/nat.yml, with Tailscale on the Proxmox host
+opnsense_tailscale_direct: true
+opnsense_tailscale_address: 192.0.2.10
+opnsense_tailscale_port: 41641
 ```
 
 `just deploy router -e opnsense_restore=latest` restores the newest backup.
@@ -344,6 +406,16 @@ opnsense_grant_privileges=true` grants the privileges the setup needs and change
   `pve`); and Home Assistant by name, with an address from the pool. The domain, `router_dhcp_domain`, is in
   `group_vars/all/lan.yml` (`lan.internal`), which the guard on the controller reads too, and which a value in
   `local.yml` overrides. Without a range, null.
+- `group_vars/router/nat.yml` holds the rule for direct tailnet connections: the Proxmox host's address while
+  Tailscale runs there (`tailscale_on`, `group_vars/all/tailscale.yml`), else none, and `tailscale_port`. The setting
+  `opnsense_tailscale_direct` (on) and `tailscale_port` (41641, the package's default in `/etc/default/tailscaled`,
+  which `roles/proxmox_tailscale` does not pin) are in `group_vars/all/lan.yml`, so `local.yml` overrides them, and
+  neither is a `just init` question. `tailscale_direct_present` (`group_vars/all/router.yml`) is the stage's switch,
+  worked out and never set: the router managed, Tailscale on, the setting on. `just status tailscale` and `just deploy
+  proxmox` say when the host's tailscaled listens on another port than the rule names. `router_settings_error`
+  refuses an `opnsense_tailscale_direct` or a `tailscale_enabled` that is not true or false, before anything is written
+  (given with `-e`, `tailscale_enabled` is a string, which the Proxmox host's play refuses too, and which this play
+  would otherwise read as Tailscale off and turn the rule off), and a `tailscale_port` that is not a UDP port.
 
 ## Tests
 
@@ -402,6 +474,20 @@ disks, the last update check as `firmware/info` carries it (written as `date(1)`
 `Date` header, and `"Lobby: Dashboard"`'s ACL; `tests/integration/test_status.py` runs `just status` against it, and the
 privileges' test above grants that privilege through `router.yml` with the rest.
 
+`tests/integration/test_opnsense_nat.py` runs the same play against the same fake for the NAT stage, whose source NAT
+answers as the lab router, 26.7.11, answered (`SourceNatController`: the mode, the CSV export in every mode, `add_rule`,
+`set_rule`, which merges what it is given, `toggle_rule` and the reload, which loads the enabled rules into pf only in
+Hybrid or Manual mode; no savepoint or rollback): an enabled rule made by hand named and refused, in a dry run too, then
+the rule added with `opnsense_nat_load_manual_rules`, which the dry run and the run name, and a second run, the backup
+taken first holding the router without it, drift set back once, turned on again, the rule made by hand untouched; turned
+off by the setting, kept and never deleted, the mode left Hybrid; the privilege missing for a run that needs it; an
+untested series refused while on and not read while off; a run cut off before applying, applied by the next, which names
+the cut-off run's backup as its undo, when the router stops answering after the reload too, and left, never said to be
+applied, by a run whose user may not read source NAT, which only reports it; and a rule the router does not read back as
+written (its model leaving Endpoint Independent out) failing with the fields that differ and the undo named, the backup
+taken first, whose restore leaves the NAT as the backup has it and deletes the record, so the next run has nothing to
+apply.
+
 `tests/unit/test_opnsense_client.py` covers the client, the router's refusals it names (a refused key, a page's
 privilege lacking, "Deny config write"), `opnsense_info`'s parsing, the encrypted format against the openssl command
 both ways, the web pages' parsing, the wait for a service's status, the firmware jobs' log and wait (a previous
@@ -412,16 +498,21 @@ names and order; `tests/unit/test_opnsense_unbound.py` the DNS records' plan and
 DHCP domain, an override or an alias inside the domain), the domains read from the router's newest revision, and the
 restart the record of an earlier run owes (none, the role's, unreadable, or not the role's);
 `tests/unit/test_opnsense_record.py` the records beside the backups, synced before their rename;
-`tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan, clashes, ISC's state read from a configuration, a
+`tests/unit/test_opnsense_source_nat.py` the NAT stage's decisions (the role's rule found by its description and two
+refused, Manual and Disabled refused, the rules Hybrid would load, each described and refused unless asked for, and the
+plan); `tests/unit/test_opnsense_dnsmasq.py` the DHCP's objects, plan, clashes, ISC's state read from a configuration, a
 revision told from before the takeover, the takeover's refusals and a run's without the switch (ISC enabled on another
 interface naming no takeover), and three of the stage's modules' decisions in process: what a resumed takeover finds
 changed since the run it resumes (ISC enabled or disabled since, a reboot), the services a restart record names (empty,
 not the role's, or one that once crashed the module, read as naming both), and ISC's status waited for after a restore's
 reboot.
 `tests/policy/test_roles.py` runs the play's argument-spec pass, the DNS records with and without a cluster, the DHCP
-as it renders, and checks each of `router_settings_error`'s refusals, the NAS's, the cluster's (a misspelt cluster
-section among them, which would read as no cluster and delete the record) and Home Assistant's, and the inventory
-without the `router` group.
+as it renders, and checks each of `router_settings_error`'s refusals (`tailscale_enabled` given with `-e` among them,
+which would read as Tailscale off and turn the NAT stage's rule off), the NAS's, the cluster's (a misspelt cluster
+section among them, which would read as no cluster and delete the record) and Home Assistant's, the inventory without
+the `router` group, and `opnsense_tailscale_address` and the port the host must listen on as each setup renders them
+(the host's address while Tailscale is on, none while it is off; `tailscale_port` while the router keeps the rule, 0
+otherwise).
 
 ## Reference
 

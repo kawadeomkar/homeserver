@@ -11,7 +11,8 @@
 # which lists no os-isc-dhcp but still enables ISC, is refused onto a router that has the plugin back, and so is a
 # backup holding the role's DHCP objects when the router has the plugin or the backup lists it. A restore of the
 # backup the DHCP takeover's record names deletes the record, and every restore deletes the record of restarts a DHCP
-# run was cut off before, since the reboot made them.
+# run was cut off before, since the reboot made them, and the NAT stage's record of a change it saved and did not
+# apply, since the reboot loaded the backup's NAT.
 
 - name: restore | List the backups
   ansible.builtin.find:
@@ -215,5 +216,14 @@
 - name: restore | Delete an interrupted DNS run's record of the restart it left, which the reboot made
   ansible.builtin.file:
     path: "{{ opnsense_backup_dir | expanduser }}/dns-restart.json"
+    state: absent
+  when: opnsense_restored | bool
+
+# A NAT run cut off before it applied what it saved leaves nat.json, so the next run applies it, and so does one whose
+# change did not read back as written, whose undo is a restore. The router rebooted into the backup, which loaded the
+# backup's NAT into pf: nothing is left to apply.
+- name: restore | Delete an interrupted NAT run's record of the change it left unapplied, which the reboot loaded
+  ansible.builtin.file:
+    path: "{{ opnsense_backup_dir | expanduser }}/nat.json"
     state: absent
   when: opnsense_restored | bool

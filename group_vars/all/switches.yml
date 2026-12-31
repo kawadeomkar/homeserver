@@ -18,6 +18,9 @@ switch_sources:
   tailscale_policy_present: >-
     tailscale_enabled or tailscale_advertise_routes in group_vars/all/local.yml, with the policy client in the vault
     (vault_tailscale_policy_client_id and vault_tailscale_policy_client_secret)
+  tailscale_direct_present: >-
+    opnsense_address, tailscale_enabled or tailscale_advertise_routes, and opnsense_tailscale_direct in
+    group_vars/all/local.yml
 
 # Empty when every switch is a boolean; otherwise one message for each switch given with -e.
 switches_error: >-

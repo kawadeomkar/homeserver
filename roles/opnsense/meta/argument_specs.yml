@@ -57,8 +57,8 @@ argument_specs:
         elements: str
         default: ["26.7"]
         description: >-
-          The release series the role was tested on; on another, the DNS records' and the DHCP's stages refuse, and
-          the backups still run.
+          The release series the role was tested on; on another, the DNS records', the DHCP's and the NAT's stages
+          refuse, and the backups still run.
       opnsense_backup_dir:
         type: str
         default: ""
@@ -199,6 +199,34 @@ argument_specs:
         default: false
         description:
           - For one run, take the LAN's DHCP over from ISC's as opnsense_gui_user, the router backed up first.
+      opnsense_tailscale_direct:
+        type: bool
+        default: false
+        description:
+          - Keep one source NAT rule of the role's own for direct tailnet connections, with Endpoint Independent on.
+          - Off, or without opnsense_tailscale_address, the role's rule is turned off when there is one.
+      opnsense_tailscale_address:
+        type: str
+        default: ""
+        description: The LAN address of the Tailscale node the rule is for; empty, the role keeps no rule.
+      opnsense_tailscale_port:
+        type: int
+        default: 41641
+        description: The UDP port that node's tailscaled listens on, the rule's source port.
+      opnsense_wan_interface:
+        type: str
+        default: wan
+        description: The WAN interface the rule translates on, as OPNsense names it.
+      opnsense_nat_min_version:
+        type: str
+        default: "26.7.2"
+        description: The first release whose source NAT has Endpoint Independent; an older router keeps no rule.
+      opnsense_nat_load_manual_rules:
+        type: bool
+        default: false
+        description:
+          - For one run, set Hybrid from Automatic though the router holds other enabled manual source NAT rules, which
+            Hybrid loads too; without it the run names them and refuses.
       opnsense_grant_privileges:
         type: bool
         default: false

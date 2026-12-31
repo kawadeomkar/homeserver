@@ -62,6 +62,14 @@ argument_specs:
         description: >-
           What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet
           IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
+      proxmox_tailscale_port: &proxmox_tailscale_port
+        type: int
+        default: 0
+        description: The UDP port tailscaled should listen on, as a rule elsewhere names it; another is reported, never set. 0 checks nothing.
+      proxmox_tailscale_defaults_file: &proxmox_tailscale_defaults_file
+        type: str
+        default: /etc/default/tailscaled
+        description: tailscaled's environment file, whose PORT and FLAGS its unit passes as --port=${PORT} $FLAGS.
       proxmox_tailscale_suite:
         type: str
         default: ""
@@ -93,11 +101,13 @@ argument_specs:
   status:
     short_description: Read the node's Tailscale, its guard and its forwarding for just status, changing nothing
     description:
-      - Reads tailscale status, get and serve status, the guard's nftables table and the node's IPv4 forwarding, and
-        records in proxmox_tailscale_status_state what they say against this configuration, with what only the
-        tailnet's admin console can fix, worked out as the main entry point reports it.
-      - tailscale status lists every device and login on the tailnet, and is read under no_log; only the node's own
-        entry is kept. Never fails, and a node that does not answer is recorded as such.
+      - Reads tailscale status, get and serve status, the guard's nftables table, the node's IPv4 forwarding and
+        tailscaled's environment file, and records in proxmox_tailscale_status_state what they say against this
+        configuration, with what only the tailnet's admin console can fix, worked out as the main entry point reports
+        it, and how the node reaches its peers, counted.
+      - tailscale status lists every device and login on the tailnet, and is read under no_log. Only the node's own
+        entry is kept, with the other devices counted and the DERP regions they relay through. Never fails, and a node
+        that does not answer is recorded as such.
     options:
       proxmox_tailscale_advertise_routes: *proxmox_tailscale_advertise_routes
       proxmox_tailscale_advertise_wider: *proxmox_tailscale_advertise_wider
@@ -106,3 +116,5 @@ argument_specs:
       proxmox_tailscale_guard_hosts: *proxmox_tailscale_guard_hosts
       proxmox_tailscale_guard_allow: *proxmox_tailscale_guard_allow
       proxmox_tailscale_guard_allow_from: *proxmox_tailscale_guard_allow_from
+      proxmox_tailscale_port: *proxmox_tailscale_port
+      proxmox_tailscale_defaults_file: *proxmox_tailscale_defaults_file
