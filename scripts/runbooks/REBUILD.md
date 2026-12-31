@@ -145,13 +145,13 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 ### Running it
 
 `just deploy proxmox` runs, in this order, with remote access `roles/tailscale_policy` (on this machine, the tailnet's
-policy rendered to `~/.tailscale/homeserver/policy.hujson`, and with the policy client in the vault written to the
-tailnet; the tailnet keeps its policy through a rebuild of the host, so nothing changes there unless `local.yml`
-changed, and a workstation rebuilt without its backups' directory loses only the backups), `roles/proxmox_apt` (the repositories and the upgrade),
-`roles/proxmox_tailscale` (Tailscale and its guard), `roles/proxmox_storage` (the storages, the start-on-boot delay
-and the wait for the NAS), `roles/proxmox_backup` (the backup job) and `roles/proxmox_node_exporter` (the host's node
-exporter, which only the cluster's nodes may scrape, from the package lists `roles/proxmox_apt` refreshed). Each
-role's README says what it needs first.
+policy rendered to this setup's directory under `~/.tailscale/homeserver/`, and with the policy client in the vault
+written to the tailnet; the tailnet keeps its policy through a rebuild of the host, so nothing changes there unless
+`local.yml` changed, and a workstation rebuilt without its backups' directory loses only the backups),
+`roles/proxmox_apt` (the repositories and the upgrade), `roles/proxmox_tailscale` (Tailscale and its guard),
+`roles/proxmox_storage` (the storages, the start-on-boot delay and the wait for the NAS), `roles/proxmox_backup` (the
+backup job) and `roles/proxmox_node_exporter` (the host's node exporter, which only the cluster's nodes may scrape, from
+the package lists `roles/proxmox_apt` refreshed). Each role's README says what it needs first.
 
 | Step | Command | Expect |
 | --- | --- | --- |

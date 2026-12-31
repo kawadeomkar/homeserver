@@ -1285,7 +1285,7 @@ def test_the_tailnet_s_policy(tree, tmp_path):
         proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
         api.calls()
-        backup = next((tmp_path / "home" / ".tailscale" / "homeserver" / "backups").glob("*.hujson")).name
+        backup = next((tmp_path / "home" / ".tailscale" / "homeserver").glob("*/backups/*.hujson")).name
         when = f"{backup[:4]}-{backup[4:6]}-{backup[6:8]} {backup[9:11]}:{backup[11:13]} UTC"
 
         found, items, line = status()
@@ -1328,7 +1328,7 @@ def test_a_failed_write_is_not_when_the_policy_was_written(tree, tmp_path):
 
         proc = tailnet(tailscale_policy_overwrite=True)
         assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
-        backups = tmp_path / "home" / ".tailscale" / "homeserver" / "backups"
+        (backups,) = (tmp_path / "home" / ".tailscale" / "homeserver").glob("*/backups")
         (only,) = backups.glob("*.hujson")
         # The takeover, this setup's one write, as if made long ago.
         only.rename(backups / "20200101T000000Z.hujson")
@@ -1345,6 +1345,50 @@ def test_a_failed_write_is_not_when_the_policy_was_written(tree, tmp_path):
         assert (found["state"], found["written"]) == ("matches", "2020-01-01T00:00:00Z"), found
         line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
         assert "written on 2020-01-01 00:00 UTC" in line, line
+    finally:
+        api.stop()
+
+
+def test_a_directory_another_setup_claims_says_nothing_of_when_this_setup_wrote(tree, tmp_path):
+    """The time of this setup's last write comes from the backups of a directory this setup's file claims, and no
+    other: once the directory's setup file names another setup, as when two setups are given one tailscale_policy_dir,
+    its backups are that setup's writes, and just status says nothing of when this one wrote."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    work = tmp_path / "api-certificates"
+    work.mkdir()
+    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
+    try:
+        env = environment(tree, state, **tailscale_environment(tailscale))
+        env["PATH"] = env["PATH"].replace(
+            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+        )
+        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": "owner@example.com", **api.vars()}
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
+        cmd += ["-e", extra_vars(tree, **given, tailscale_policy_overwrite=True)]
+        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
+        proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
+
+        def status():
+            cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
+            cmd += ["-e", extra_vars(tree, **given)]
+            proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+            return report_of(tree)["tailscale"]["policy"], line
+
+        found, line = status()
+        assert found["state"] == "matches" and found["written"], found
+        assert " · written on " in line, line
+        # The policy's directory, wherever the role puts it, its setup file naming another setup.
+        (policy,) = (tmp_path / "home" / ".tailscale").rglob("policy.hujson")
+        (policy.parent / "setup").write_text("192.0.2.31\n")
+        found, line = status()
+        assert (found["state"], found["written"]) == ("matches", ""), found
+        assert " · written on " not in line, line
     finally:
         api.stop()
 

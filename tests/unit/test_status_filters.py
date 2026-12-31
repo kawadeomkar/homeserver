@@ -3553,8 +3553,8 @@ def policy(state, **more):
     ("given", "line", "expected"),
     [
         (
-            {"state": "render", "path": "~/.tailscale/homeserver/policy.hujson"},
-            " Policy     rendered only, to paste: ~/.tailscale/homeserver/policy.hujson",
+            {"state": "render", "path": "~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson"},
+            " Policy     rendered only, to paste: ~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson",
             [],
         ),
         (

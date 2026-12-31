@@ -113,9 +113,9 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
   - **tailscale_policy_dir**
     - **Required**: false
     - **Type**: str
-    - **Default**: ~/.tailscale/homeserver
+    - **Default**: ~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address | trim | hash('sha256'))[:12] }}
   
-    - **Description**: Where policy.hujson is written, outside any repository; made 0700, the file 0600.
+    - **Description**: This setup's directory, outside any repository, where policy.hujson is written and its backups kept; made 0700, the file 0600. Its setup file names the setup, and a directory another setup's file names is refused.
   
   
   
@@ -307,9 +307,9 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
   - **tailscale_policy_dir**
     - **Required**: false
     - **Type**: str
-    - **Default**: ~/.tailscale/homeserver
+    - **Default**: ~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address | trim | hash('sha256'))[:12] }}
   
-    - **Description**: Where policy.hujson is written, outside any repository; made 0700, the file 0600.
+    - **Description**: This setup's directory, outside any repository, where policy.hujson is written and its backups kept; made 0700, the file 0600. Its setup file names the setup, and a directory another setup's file names is refused.
   
   
   
@@ -387,16 +387,16 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | [tailscale_policy_macs](defaults/main.yml#L18)   | list | `[]` |    
 | [tailscale_policy_login](defaults/main.yml#L20)   | str |  |    
 | [tailscale_policy_extra](defaults/main.yml#L23)   | dict | `{}` |    
-| [tailscale_policy_dir](defaults/main.yml#L26)   | str | `~/.tailscale/homeserver` |    
-| [tailscale_policy_client_id](defaults/main.yml#L30)   | str |  |    
-| [tailscale_policy_client_secret](defaults/main.yml#L31)   | str |  |    
-| [tailscale_policy_overwrite](defaults/main.yml#L33)   | bool | `False` |    
-| [tailscale_policy_restore](defaults/main.yml#L36)   | str |  |    
-| [tailscale_policy_api](defaults/main.yml#L38)   | str | `https://api.tailscale.com/api/v2` |    
-| [tailscale_policy_api_ca](defaults/main.yml#L39)   | str |  |    
-| [tailscale_policy_lock](defaults/main.yml#L41)   | bool | `False` |    
-| [tailscale_policy_lock_link](defaults/main.yml#L42)   | str |  |    
-| [tailscale_policy_write_command](defaults/main.yml#L44)   | str |  |    
+| [tailscale_policy_dir](defaults/main.yml#L28)   | str | `~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address ¦ trim ¦ hash('sha256'))[:12] }}` |    
+| [tailscale_policy_client_id](defaults/main.yml#L32)   | str |  |    
+| [tailscale_policy_client_secret](defaults/main.yml#L33)   | str |  |    
+| [tailscale_policy_overwrite](defaults/main.yml#L35)   | bool | `False` |    
+| [tailscale_policy_restore](defaults/main.yml#L38)   | str |  |    
+| [tailscale_policy_api](defaults/main.yml#L40)   | str | `https://api.tailscale.com/api/v2` |    
+| [tailscale_policy_api_ca](defaults/main.yml#L41)   | str |  |    
+| [tailscale_policy_lock](defaults/main.yml#L43)   | bool | `False` |    
+| [tailscale_policy_lock_link](defaults/main.yml#L44)   | str |  |    
+| [tailscale_policy_write_command](defaults/main.yml#L46)   | str |  |    
 
 
 ### Vars
@@ -418,7 +418,9 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | [tailscale_policy_home](vars/main.yml#L13)   | str | `{{ tailscale_policy_dir ¦ string ¦ trim ¦ expanduser ¦ regex_replace('/+$', '') }}` |    
 | [tailscale_policy_path](vars/main.yml#L14)   | str | `{{ tailscale_policy_home }}/policy.hujson` |    
 | [tailscale_policy_backups](vars/main.yml#L15)   | str | `{{ tailscale_policy_home }}/backups` |    
-| [tailscale_policy_writes](vars/main.yml#L17)   | str | `<multiline value: folded_strip>` |    
+| [tailscale_policy_claim](vars/main.yml#L18)   | str | `{{ tailscale_policy_home }}/setup` |    
+| [tailscale_policy_claimed](vars/main.yml#L19)   | str | `<multiline value: folded_strip>` |    
+| [tailscale_policy_writes](vars/main.yml#L23)   | str | `<multiline value: folded_strip>` |    
 
 
 ### Tasks
@@ -461,6 +463,7 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | ---- | ------ | -------------- | -----|
 | Check the role's inputs | ansible.builtin.assert | False | always |
 | Make the policy's directory | ansible.builtin.file | False |  |
+| Claim the directory for this setup | ansible.builtin.copy | False |  |
 | Write the tailnet's policy | ansible.builtin.copy | False |  |
 | Say where the policy is, and record it | block | True |  |
 | Report where the policy is | ansible.builtin.debug | False |  |
@@ -545,13 +548,14 @@ classDef rescue stroke:#665352,stroke-width:2px;
 
   Start-->|Task| Check_the_role_s_inputs0[check the role s inputs]:::task
   Check_the_role_s_inputs0-->|Task| Make_the_policy_s_directory1[make the policy s directory]:::task
-  Make_the_policy_s_directory1-->|Task| Write_the_tailnet_s_policy2[write the tailnet s policy]:::task
-  Write_the_tailnet_s_policy2-->|Block Start| Say_where_the_policy_is__and_record_it3_block_start_0[[say where the policy is  and record it<br>When: **not tailscale policy writes**]]:::block
-  Say_where_the_policy_is__and_record_it3_block_start_0-->|Task| Report_where_the_policy_is0[report where the policy is]:::task
+  Make_the_policy_s_directory1-->|Task| Claim_the_directory_for_this_setup2[claim the directory for this setup]:::task
+  Claim_the_directory_for_this_setup2-->|Task| Write_the_tailnet_s_policy3[write the tailnet s policy]:::task
+  Write_the_tailnet_s_policy3-->|Block Start| Say_where_the_policy_is__and_record_it4_block_start_0[[say where the policy is  and record it<br>When: **not tailscale policy writes**]]:::block
+  Say_where_the_policy_is__and_record_it4_block_start_0-->|Task| Report_where_the_policy_is0[report where the policy is]:::task
   Report_where_the_policy_is0-->|Task| Record_where_the_policy_is1[record where the policy is]:::task
-  Record_where_the_policy_is1-.->|End of Block| Say_where_the_policy_is__and_record_it3_block_start_0
-  Record_where_the_policy_is1-->|Import task| Write_the_policy_through_Tailscale_s_API_api_yml_4[/write the policy through tailscale s api<br>When: **tailscale policy writes**<br>import_task: api yml/]:::importTasks
-  Write_the_policy_through_Tailscale_s_API_api_yml_4-->End
+  Record_where_the_policy_is1-.->|End of Block| Say_where_the_policy_is__and_record_it4_block_start_0
+  Record_where_the_policy_is1-->|Import task| Write_the_policy_through_Tailscale_s_API_api_yml_5[/write the policy through tailscale s api<br>When: **tailscale policy writes**<br>import_task: api yml/]:::importTasks
+  Write_the_policy_through_Tailscale_s_API_api_yml_5-->End
 ```
 
 

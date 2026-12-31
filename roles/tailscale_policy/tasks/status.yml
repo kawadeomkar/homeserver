@@ -67,13 +67,16 @@
       when: _tailscale_policy_token_error | length == 0 and tailscale_policy_lock | bool
 
     # The backups' names say when this setup last wrote the policy: each is the time of the write it came before. A
-    # failed write's ends .pending, which the glob leaves out.
+    # failed write's ends .pending, which the glob leaves out, and a directory whose setup file names another setup
+    # holds that setup's writes, which say nothing of this one's.
     - name: status | Work out what the policy says
       ansible.builtin.set_fact:
         tailscale_policy_status_state: >-
           {{ _tailscale_policy_status_token
              | tailscale_policy_status(_tailscale_policy_status_live, _tailscale_policy_status_settings,
                                        tailscale_policy_inputs,
-                                       query('ansible.builtin.fileglob', tailscale_policy_backups ~ '/*.hujson'),
+                                       query('ansible.builtin.fileglob', tailscale_policy_backups ~ '/*.hujson')
+                                       if tailscale_policy_claimed == tailscale_policy_proxmox_address | string | trim
+                                       else [],
                                        tailscale_policy_lock | bool) }}
       no_log: true

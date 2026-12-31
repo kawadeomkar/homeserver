@@ -3032,7 +3032,7 @@ def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, ena
             "'tailscale' in status_types | status_sources",
         ]
     # The policy under the node's state, and nothing when Tailscale is off or the policy was not read.
-    node, said = {"installed": True}, {"state": "render", "path": "~/.tailscale/homeserver/policy.hujson"}
+    node, said = {"installed": True}, {"state": "render", "path": "~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson"}
     for given, expected in [
         ({"proxmox_tailscale_status_state": node, "tailscale_policy_status_state": said}, node | {"policy": said}),
         ({"proxmox_tailscale_status_state": node}, node),

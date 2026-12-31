@@ -13,6 +13,12 @@ tailscale_policy_inputs:
 tailscale_policy_home: "{{ tailscale_policy_dir | string | trim | expanduser | regex_replace('/+$', '') }}"
 tailscale_policy_path: "{{ tailscale_policy_home }}/policy.hujson"
 tailscale_policy_backups: "{{ tailscale_policy_home }}/backups"
+# The directory's setup file, which names the setup it belongs to by the address the marker names it by, and the
+# setup it names: "" before the role's first run there, or with a tailscale_policy_dir the role refuses.
+tailscale_policy_claim: "{{ tailscale_policy_home }}/setup"
+tailscale_policy_claimed: >-
+  {{ (lookup('ansible.builtin.file', tailscale_policy_claim, errors='ignore') or '') | trim
+     if tailscale_policy_home.startswith('/') else '' }}
 # Whether the run writes the policy through Tailscale's API: with the client's id and secret both given.
 tailscale_policy_writes: >-
   {{ tailscale_policy_client_id | string | trim | length > 0 and tailscale_policy_client_secret | string | length > 0 }}

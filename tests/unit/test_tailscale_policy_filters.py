@@ -637,9 +637,9 @@ def answered(content="", status=200, **more):
 TOKEN = answered(json={"access_token": "token-sentinel", "scope": "policy_file:read"})
 LOCKED = answered(json={"aclsExternallyManagedOn": True})
 BACKUPS = [
-    "/home/you/.tailscale/homeserver/backups/20261229T080000Z.hujson",
-    "/home/you/.tailscale/homeserver/backups/20261230T101500Z.hujson",
-    "/home/you/.tailscale/homeserver/backups/notes.txt",
+    "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/20261229T080000Z.hujson",
+    "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/20261230T101500Z.hujson",
+    "/home/you/.tailscale/homeserver/2d459f9e8eb3/backups/notes.txt",
 ]
 
 

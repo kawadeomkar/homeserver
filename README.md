@@ -551,11 +551,12 @@ The host masquerades tailnet traffic to its own address, so nothing on the LAN n
 with or without a NAS, whatever the router.
 
 **Setting it up.** Set `tailscale_enabled: true` in `group_vars/all/local.yml`, `tailscale_advertise_routes` to the
-LAN's prefix for the subnet router, and `tailscale_login` to your Tailscale login, and put a one-off, tagged auth key
-in the vault as `vault_tailscale_auth_key`. `just check tailnet` writes the tailnet's whole policy for this setup to
-`~/.tailscale/homeserver/policy.hujson`, your own entries included (`tailscale_policy_extra` in `local.yml`), to paste
-into the admin console; with an OAuth client of the tailnet's in the vault, `just deploy tailnet` writes it there
-itself, refusing a policy saved in the console since. Then `just deploy proxmox`, which puts the policy first:
+LAN's prefix for the subnet router, and `tailscale_login` to your Tailscale login, and put a one-off, tagged auth key in
+the vault as `vault_tailscale_auth_key`. `just check tailnet` writes the tailnet's whole policy for this setup to a
+directory of its own under `~/.tailscale/homeserver/`, your own entries included (`tailscale_policy_extra` in
+`local.yml`), to paste into the admin console; with an OAuth client of the tailnet's in the vault, `just deploy tailnet`
+writes it there itself, refusing a policy saved in the console since. Then `just deploy proxmox`, which puts the policy
+first:
 
 - installs Tailscale from its own repository, which the host's upgrade then keeps current (Tailscale's own updater
   stays off);

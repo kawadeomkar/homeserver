@@ -4,15 +4,17 @@ and with the policy client written through a fake of Tailscale's API (fake_tails
 Nothing here reaches Tailscale. Without the client the role writes only the file, in a scratch tailscale_policy_dir or
 under a HOME of the test's own: a dry run writes it too, mode 0600 in a 0700 directory, and a second run leaves it as
 it is; every run says where it is in NEXT STEPS; the policy, which holds the LAN's addresses and the owner's login,
-never reaches Ansible's output. Without Tailscale the play ends before the role, and a directory inside the repository,
-a missing login and an extra that would replace the project's entry are refused.
+never reaches Ansible's output; each setup renders into a directory of its own, whose path names no address. Without
+Tailscale the play ends before the role, and a directory inside the repository, one another setup claims, a missing
+login and an extra that would replace the project's entry are refused.
 
 With the client: a tailnet whose policy carries no marker is refused, then taken over with tailscale_policy_overwrite,
 the old policy backed up and the console's lock turned on; the second run writes nothing; a dry run reads with a
 read-only token, has Tailscale check the policy and writes nothing; a save "in the console" (the fake's state changed
 between runs) is refused; a policy whose tests fail, a write that finds the policy changed since its read (412) and a
-wrong client each stop the run with Tailscale's message and write nothing; a backup is written back on request; a lock
-Tailscale refuses is reported, not a failure. The secret and the tokens never reach Ansible's output.
+wrong client each stop the run with Tailscale's message and write nothing; a backup is written back on request, and
+never another setup's; a lock Tailscale refuses is reported, not a failure. The secret and the tokens never reach
+Ansible's output.
 
 Run: just test idempotence
 """
@@ -66,7 +68,7 @@ def test_a_dry_run_writes_the_policy_and_a_second_run_changes_nothing(tmp_path):
     directory = tmp_path / "policy"
     extra = {**SETTINGS, "tailscale_policy_dir": str(directory)}
     first = run(PLAYBOOK, extra, check=True, env=home(tmp_path))
-    expect(first, HOST, 2, "dry run: the directory and the file")
+    expect(first, HOST, 3, "dry run: the directory, its setup file and the policy")
     path = directory / "policy.hujson"
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -85,10 +87,45 @@ def test_a_dry_run_writes_the_policy_and_a_second_run_changes_nothing(tmp_path):
         assert LOGIN not in out and IPSET not in out, "the policy is never printed"
 
 
-def test_the_default_directory_is_in_the_home_directory(tmp_path):
-    expect(run(PLAYBOOK, SETTINGS, env=home(tmp_path)), HOST, 2, "first run")
-    path = tmp_path / "home" / ".tailscale" / "homeserver" / "policy.hujson"
-    assert hujson(path.read_text())["tagOwners"] == {"tag:homeserver": ["autogroup:admin"]}
+def test_each_setup_has_a_directory_of_its_own_whose_path_names_no_address(tmp_path):
+    """Two setups on one machine, each with the default directory: each renders into its own under the home
+    directory, named by a short hash of its Proxmox host's address, whose setup file names the setup; neither touches
+    the other's policy, and neither run prints the address, the path NEXT STEPS gives included."""
+    parent = tmp_path / "home" / ".tailscale" / "homeserver"
+    first = run(PLAYBOOK, SETTINGS, env=home(tmp_path))
+    assert first[0] == 0, first[2][-3000:]
+    (policy,) = parent.rglob("policy.hujson")
+    ours = policy.read_bytes()
+    second = run(PLAYBOOK, {**SETTINGS, "proxmox_address": "192.0.2.30"}, env=home(tmp_path))
+    assert second[0] == 0, second[2][-3000:]
+    assert policy.read_bytes() == ours, "the first setup's policy is left as it was"
+    found = sorted(parent.iterdir())
+    assert len(found) == 2 and all(re.fullmatch(r"[0-9a-f]{12}", d.name) for d in found), found
+    mine = policy.parent
+    (theirs,) = [d for d in found if d != mine]
+    for directory, address in ((mine, "192.0.2.20"), (theirs, "192.0.2.30")):
+        assert (directory / "setup").read_text() == f"{address}\n"
+        assert stat.S_IMODE((directory / "setup").stat().st_mode) == 0o600
+        assert f"// homeserver marker: setup={address} sha256=" in (directory / "policy.hujson").read_text()
+    said = next_steps(second[2])["tailscale"]["policy"]["text"]
+    assert f"paste {theirs / 'policy.hujson'} into" in said, said
+    for out in (first[2], second[2]):
+        assert "192.0.2.20" not in out and "192.0.2.30" not in out, "no path or message names the address"
+
+
+def test_a_directory_another_setup_claims_is_refused_before_anything_is_written(tmp_path):
+    """Two setups given one tailscale_policy_dir in local.yml: the second is refused by the directory's setup file,
+    in a message that names no address, and the first's policy is left as it was."""
+    directory = tmp_path / "policy"
+    given = {**SETTINGS, "tailscale_policy_dir": str(directory)}
+    first = run(PLAYBOOK, given, env=home(tmp_path))
+    assert first[0] == 0, first[2][-3000:]
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    rc, _, out = run(PLAYBOOK, {**given, "proxmox_address": "192.0.2.30"}, env=home(tmp_path))
+    refused = "is another setup's: its setup file names another Proxmox host than proxmox_address"
+    assert rc != 0 and refused in out, out[-3000:]
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before, "nothing is written"
+    assert "192.0.2.20" not in out and "192.0.2.30" not in out, "the refusal names no address"
 
 
 def test_the_extras_are_merged_and_one_that_replaces_the_base_is_refused(tmp_path):
@@ -99,7 +136,7 @@ def test_the_extras_are_merged_and_one_that_replaces_the_base_is_refused(tmp_pat
         "tailscale_policy_dir": str(directory),
         "tailscale_policy_extra": {"tagOwners": {"tag:vms": ["autogroup:admin"]}, "grants": [grant]},
     }
-    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 2, "with extras")
+    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 3, "with extras")
     policy = hujson((directory / "policy.hujson").read_text())
     assert policy["grants"][-1] == grant and "tag:vms" in policy["tagOwners"]
 
@@ -303,7 +340,7 @@ def test_a_save_in_the_console_is_refused_and_the_overwrite_takes_it_over(api, t
 
 def test_another_setup_s_policy_is_refused(api, tmp_path):
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
-    rc, _, out = written(api, tmp_path, proxmox_address="192.0.2.30")
+    rc, _, out = written(api, tmp_path, proxmox_address="192.0.2.30", tailscale_policy_dir=str(tmp_path / "other"))
     assert rc != 0 and "was written by the setup whose Proxmox host is 192.0.2.20, not this one's (192.0.2.30)" in out
 
 
@@ -345,6 +382,29 @@ def test_a_backup_is_written_back_on_request(api, tmp_path):
     expect(written(api, tmp_path), HOST, 0, "the run after it")
     rc, _, out = written(api, tmp_path, tailscale_policy_restore="20200101T000000Z.hujson")
     assert rc != 0 and "There is no backup 20200101T000000Z.hujson in" in out
+
+
+def test_a_restore_never_takes_another_setup_s_backup(api, tmp_path):
+    """Two setups on one machine, each with the default directory: the second's latest is the newest of its own
+    backups, of which it has none, never the first's; and given the first's directory, it is refused before it reaches
+    Tailscale."""
+    defaults = {**SETTINGS, **api.vars()}
+    first = run(PLAYBOOK, {**defaults, "tailscale_policy_overwrite": True}, env=home(tmp_path))
+    expect(first, HOST, True, "the first setup's takeover")
+    ours = api.state()["policy"]
+    (kept,) = (tmp_path / "home" / ".tailscale").rglob("backups/*.hujson")
+    backup, mine = kept.name, kept.parent.parent
+    other = {**defaults, "proxmox_address": "192.0.2.30"}
+    rc, _, out = run(PLAYBOOK, {**other, "tailscale_policy_restore": "latest"}, env=home(tmp_path))
+    assert rc != 0 and "There is no backup latest in " in out, out[-3000:]
+    assert api.state()["policy"] == ours, "the first setup's backup is never the second's latest"
+    api.calls()
+    given = {**other, "tailscale_policy_restore": backup, "tailscale_policy_dir": str(mine)}
+    rc, _, out = run(PLAYBOOK, given, env=home(tmp_path))
+    assert rc != 0 and "is another setup's: its setup file names another Proxmox host" in out, out[-3000:]
+    assert calls(api) == [], "refused before it reaches Tailscale"
+    assert api.state()["policy"] == ours
+    assert api.secret not in first[2] + out
 
 
 def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
@@ -445,5 +505,5 @@ def test_a_lock_tailscale_refuses_is_reported_and_recorded(api, tmp_path):
 
 def test_without_the_client_nothing_reaches_the_api(api, tmp_path):
     extra = {**SETTINGS, "tailscale_policy_dir": str(tmp_path / "policy")}
-    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 2, "render only")
+    expect(run(PLAYBOOK, extra, env=home(tmp_path)), HOST, 3, "render only")
     assert api.calls() == []

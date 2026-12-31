@@ -1,12 +1,12 @@
 # tailscale_policy
 
-Renders the tailnet's whole policy file, the entries the Proxmox host's remote access needs and then the user's own,
-and with an OAuth client of the tailnet's writes it there through Tailscale's API. Runs on the controller and reaches
-no machine of this setup. It always writes `policy.hujson` to `tailscale_policy_dir`; without the client that file is
-what the owner pastes into Tailscale's admin console (Access controls), and with it the role reads the live policy,
-refuses one saved anywhere else since it last wrote it, has Tailscale check the new one, backs the old one up, writes,
-reads it back and turns on the console's lock. With only its defaults it refuses to run, since it needs the host's
-tag, its address and the owner's login.
+Renders the tailnet's whole policy file, the entries the Proxmox host's remote access needs and then the user's own, and
+with an OAuth client of the tailnet's writes it there through Tailscale's API. Runs on the controller and reaches no
+machine of this setup. It always writes `policy.hujson` to the setup's own `tailscale_policy_dir`; without the client
+that file is what the owner pastes into Tailscale's admin console (Access controls), and with it the role reads the live
+policy, refuses one saved anywhere else since it last wrote it, has Tailscale check the new one, backs the old one up,
+writes, reads it back and turns on the console's lock. With only its defaults it refuses to run, since it needs the
+host's tag, its address and the owner's login.
 
 A new tailnet lets every device reach every other on every port, subnet routes included, so the policy has to be in
 the tailnet before the host's first run. Until this role, it was assembled by hand from four variants in
@@ -98,6 +98,15 @@ written all the same, since it changes no machine. Without the client, every run
 changed, in its report and in NEXT STEPS (subject `tailscale`, matter `policy`): the role cannot tell whether the
 console holds it already.
 
+**Each setup's own directory.** `tailscale_policy_dir` is by default `~/.tailscale/homeserver/<hash>`, `<hash>` the
+first 12 hex digits of the SHA-256 of `tailscale_policy_proxmox_address`, so two setups on one machine never overwrite
+each other's policy, and a restore never finds another setup's backup. The hash keeps the address out of every path the
+role and `just status` print; it is no secret, since an address on a LAN is found from it in moments. The directory's
+`setup` file, 0600, names its setup by that address, as the marker does: written by the first run there, never
+rewritten, never printed. A run whose `tailscale_policy_proxmox_address` is another is refused by the role's first
+task, before it renders, backs up or restores anything, in a message that names no address: that is what two setups
+given the same `tailscale_policy_dir` in `local.yml` meet. The `setup` files say which directory is which.
+
 **The marker** is the header's last line, `// homeserver marker: setup=<address> sha256=<hash>`: the setup that wrote
 the policy, named by its Proxmox host's LAN address (`tailscale_policy_proxmox_address`, which every setup has, where a
 named setup's name is empty in a checkout with its own files), and the SHA-256 of what it wrote, as parsed JSON with
@@ -137,11 +146,12 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
 
 **`-e tailscale_policy_restore=<file>`** (a backup's file name, or `latest`, the newest backup of a write that happened)
 writes a backup back, marker and all, through the same steps bar the refusal, the policy it replaces backed up first
-too. A file name is looked up among the backups by name, however `tailscale_policy_dir` is spelt, and a backup that does
-not parse (cut short, say) is refused with what is wrong, and nothing written. What the next run does follows from the
-backup's marker, and the report says which: a policy this setup wrote is its own again, so the next run writes this
-setup's policy again, unless `local.yml` has changed to match the backup; any other (the hand-written policy the first
-write replaced, say) is refused as a policy saved elsewhere, until `-e tailscale_policy_overwrite=true`.
+too. Both look in this setup's own directory alone, so a restore never takes another setup's backup. A file name is
+looked up among the backups by name, however `tailscale_policy_dir` is spelt, and a backup that does not parse (cut
+short, say) is refused with what is wrong, and nothing written. What the next run does follows from the backup's marker,
+and the report says which: a policy this setup wrote is its own again, so the next run writes this setup's policy again,
+unless `local.yml` has changed to match the backup; any other (the hand-written policy the first write replaced, say) is
+refused as a policy saved elsewhere, until `-e tailscale_policy_overwrite=true`.
 
 **Check mode** runs steps 1 to 5 (the check saves nothing) with a read-only token and says what the write would
 change; nothing is backed up or written, and NEXT STEPS records the write to make: `just deploy tailnet`, with the dry
@@ -170,9 +180,9 @@ The `status` entry point (`tasks/status.yml`), which `status.yml` imports on the
 machine, records in `tailscale_policy_status_state` what `just status` says on the Tailscale section's `Policy` line
 (`roles/status/README.md`): with the client, a `policy_file:read` token, the live policy as HuJSON and the settings,
 three calls, then `tailscale_policy_status`, which says whether the tailnet holds the render, how many changes the next
-run writes, or why it refuses, when this setup last wrote it (the newest backup's name, a failed write's `.pending`
-left out), and whether the lock is on; without the client, that the policy is rendered only, and where. It never
-fails and keeps neither the policy, its logins nor the token.
+run writes, or why it refuses, when this setup last wrote it (the newest backup's name, a failed write's `.pending` left
+out, and none from a directory whose `setup` file names another setup), and whether the lock is on; without the client,
+that the policy is rendered only, and where. It never fails and keeps neither the policy, its logins nor the token.
 
 ## Variables
 
@@ -186,7 +196,7 @@ fails and keeps neither the policy, its logins nor the token.
 | `tailscale_policy_macs` | `[]` | Macs that back up over the tailnet, each `{name, address}`; need routes and a NAS |
 | `tailscale_policy_login` | `""` | The owner's login, as the console's Users page shows it (`you@example.com`, `you@github`) |
 | `tailscale_policy_extra` | `{}` | The user's own entries, above |
-| `tailscale_policy_dir` | `~/.tailscale/homeserver` | Where `policy.hujson` is written, outside any repository, and its backups under `backups/` |
+| `tailscale_policy_dir` | `~/.tailscale/homeserver/<hash>` | This setup's directory, outside any repository: `policy.hujson`, the backups under `backups/` and the `setup` file naming the setup; `<hash>` from the host's address |
 | `tailscale_policy_client_id` | `""` | The OAuth client's id, scope `policy_file`; empty, the role only renders |
 | `tailscale_policy_client_secret` | `""` | Its secret (`no_log`); the two go together |
 | `tailscale_policy_overwrite` | `false` | For one run, with `-e`: replace a live policy the role would refuse |
@@ -267,19 +277,21 @@ against its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment 
 each rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
-directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, and a
-directory inside the repository and a route the host's play refuses are refused before anything is written. With the
-client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on loopback with a CA of the test's own,
-written from the answers above): a hand-written policy refused, then taken over with the switch, backed up and locked,
-and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the console, another
-setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with its message
-and nothing written, a failed write's backup left `.pending` and passed over by `latest`; a backup written back, by its
-name however the directory is spelt, and one cut short refused with the role's own message; NEXT STEPS after a dry run
-naming its switch, or the backup it found; a lock with no link to give left alone, a second run changing nothing; and no
-call at all without the client. The secret and the tokens never
-reach the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same
+directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, two
+setups on one machine render into directories of their own whose paths name no address, and a directory inside the
+repository, one another setup's `setup` file names and a route the host's play refuses are refused before anything is
+written. With the client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on loopback with a CA of
+the test's own, written from the answers above): a hand-written policy refused, then taken over with the switch, backed
+up and locked, and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the
+console, another setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each
+with its message and nothing written, a failed write's backup left `.pending` and passed over by `latest`; a backup
+written back, by its name however the directory is spelt, and one cut short refused with the role's own message; NEXT
+STEPS after a dry run naming its switch, or the backup it found; a second setup's `latest` finding none of the first's
+backups, and refused before any call when given the first's directory; a lock with no link to give left alone, a second
+run changing nothing; and no call at all without the client. The secret and the tokens never reach the output.
+`tests/integration/test_status.py` reads the policy through `just status`'s play against the same
 fake, refused, taken over, matching and saved since, with three reads each and nothing written, and says when the
-policy was last written after a write that failed.
+policy was last written after a write that failed, and nothing of it from a directory another setup's file names.
 `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that
 `proxmox.yml` stops at this play's refusal of such a route, before the host's play starts.
 

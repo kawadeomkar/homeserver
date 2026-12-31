@@ -53,8 +53,10 @@ argument_specs:
         description: The user's own entries, by the policy's section names, merged after the project's (README.md).
       tailscale_policy_dir: &tailscale_policy_dir
         type: str
-        default: ~/.tailscale/homeserver
-        description: Where policy.hujson is written, outside any repository; made 0700, the file 0600.
+        default: "~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address | trim | hash('sha256'))[:12] }}"
+        description: >-
+          This setup's directory, outside any repository, where policy.hujson is written and its backups kept; made
+          0700, the file 0600. Its setup file names the setup, and a directory another setup's file names is refused.
       tailscale_policy_client_id: &tailscale_policy_client_id
         type: str
         default: ""
