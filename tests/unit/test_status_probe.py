@@ -78,7 +78,7 @@ def certificate(tmp_path):
     """A self-signed certificate for *.homeserver.internal, as the cluster's CA would sign one, and its key."""
     key = ec.generate_private_key(ec.SECP256R1())
     issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "homeserver.internal private CA")])
-    not_after = datetime(2027, 1, 18, 18, 31, 30, tzinfo=UTC)
+    not_after = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)  # a certificate holds whole seconds
     cert = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([]))
