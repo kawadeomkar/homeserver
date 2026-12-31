@@ -458,14 +458,22 @@ def test_a_failed_write_keeps_its_backup_apart_from_the_writes(api, tmp_path):
     assert api.state()["policy"] == HAND_WRITTEN, "latest is the policy the takeover replaced"
 
 
-def test_a_backup_that_does_not_parse_is_refused_with_the_role_s_own_sentence(api, tmp_path):
+@pytest.mark.parametrize(
+    "text",
+    ['{\n  "grants": [\n', "[]\n", "null\n", '"a policy"\n', "7\n"],
+    ids=["cut-short", "a-list", "null", "a-string", "a-number"],
+)
+def test_a_backup_that_is_no_policy_is_refused_with_the_role_s_own_sentence(api, tmp_path, text):
+    """A backup cut short, as a full disk leaves one, or edited into JSON that is no policy, which is an object: the
+    restore ends on the role's own refusal, never a filter's error the task's no_log hides."""
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
     ours = api.state()["policy"]
-    # A backup cut short, as a full disk leaves one, and the newest by its name.
-    (tmp_path / "policy" / "backups" / "29991231T235959Z.hujson").write_text('{\n  "grants": [\n')
+    # The newest backup by its name.
+    (tmp_path / "policy" / "backups" / "29991231T235959Z.hujson").write_text(text)
     rc, _, out = written(api, tmp_path, tailscale_policy_restore="latest")
-    assert rc != 0 and "The backup to restore is not a policy Tailscale reads" in out, out[-3000:]
-    assert "has no attribute" not in out, "the role's refusal, not a template's error"
+    assert rc != 0 and "The backup to restore is not a policy Tailscale reads: " in out, out[-3000:]
+    assert "has no attribute" not in out and "not iterable" not in out, "the role's refusal, not a filter's error"
+    assert "Nothing was written." in out
     assert api.state()["policy"] == ours, "nothing is written"
 
 

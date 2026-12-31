@@ -571,12 +571,24 @@ def test_a_setup_is_named_as_its_directory_is():
     assert tp.setup_name("192.0.2.20") == "2d459f9e8eb3" and tp.setup_name(" 192.0.2.30\n") == "a0c2b533f88e"
 
 
-def test_a_backup_that_does_not_parse_is_refused():
-    plan = tp.plan("{}", {}, inputs(), restore='{"grants": [')
+@pytest.mark.parametrize(
+    ("backup", "why"),
+    [
+        pytest.param('{"grants": [', "Expecting value", id="cut-short"),
+        pytest.param("[]", "it holds a list, not an object of the policy's sections", id="a-list"),
+        pytest.param("null", "it holds null, not an object of the policy's sections", id="null"),
+        pytest.param('"a policy"', "it holds a string, not an object of the policy's sections", id="a-string"),
+        pytest.param("0", "it holds a number, not an object of the policy's sections", id="a-number"),
+    ],
+)
+def test_a_backup_that_is_no_policy_is_refused(backup, why):
+    """A policy is an object: a backup cut short, or one that parses to anything else, ends on the role's refusal."""
+    plan = tp.plan("{}", {}, inputs(), restore=backup)
     assert (plan["changes"], plan["kind"], plan["text"]) == ([], "", ""), "every key the tasks read"
     assert plan["action"] == "refuse" and plan["why"].startswith(
         "The backup to restore is not a policy Tailscale reads"
     )
+    assert why in plan["why"] and plan["why"].endswith("Nothing was written."), plan["why"]
 
 
 @pytest.mark.parametrize(

@@ -372,6 +372,17 @@ def _kind(value):
     return "mapping" if isinstance(value, dict) else "list" if isinstance(value, list) else "value"
 
 
+def _json_kind(value):
+    """What a JSON value that is no object is, as a sentence names it."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, int | float):
+        return "a number"
+    return "a string" if isinstance(value, str) else "a list"
+
+
 def _merge_map(section, given, where, out):
     """The extras' keys added to a mapping section; a key it sets already is refused unless equal."""
     have = {entry.key: entry for entry in section.entries}
@@ -648,8 +659,13 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
     if restore is not None:
         try:
             data = hujson(restore)
+            wrong = (
+                "" if isinstance(data, dict) else f"it holds {_json_kind(data)}, not an object of the policy's sections"
+            )
         except ValueError as error:
-            why = f"The backup to restore is not a policy Tailscale reads: {error}. Nothing was written."
+            wrong = str(error)
+        if wrong:
+            why = f"The backup to restore is not a policy Tailscale reads: {wrong}. Nothing was written."
             return {"action": "refuse", "why": why, "kind": "", "changes": [], "text": "", "data": None}
         body = restore
     else:
