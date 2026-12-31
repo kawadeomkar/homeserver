@@ -868,11 +868,20 @@ class Init:
     def age_key(self) -> Path:
         return Path(os.path.expanduser(self.values.get("sops_age_key_file") or cfg.DEFAULTS["sops_age_key_file"]))
 
+    def has_cluster_group(self) -> bool:
+        inventory = self.root / INVENTORY
+        return inventory.is_file() and bool(re.search(r"^\[kubernetes\]", inventory.read_text(), re.M))
+
     def cluster_files(self) -> None:
         inventory = self.root / INVENTORY
-        lacks_group = inventory.is_file() and not re.search(r"^\[kubernetes\]", inventory.read_text(), re.M)
-        if lacks_group and self.yes_no(
-            "\nThe inventory has no [kubernetes] group, which the cluster's playbooks need. Add it?", True, "inventory"
+        if (
+            inventory.is_file()
+            and not self.has_cluster_group()
+            and self.yes_no(
+                "\nThe inventory has no [kubernetes] group, which the cluster's playbooks need. Add it?",
+                True,
+                "inventory",
+            )
         ):
             with inventory.open("a") as f:
                 f.write("\n[kubernetes]\nhomeserver-k8s\n")
@@ -1160,105 +1169,56 @@ class Init:
                 )
         return missing
 
-    def summary(self) -> str:
-        if self.vault.state == "unread" and not self.broken:
-            self.read()  # stopped at the setup question, before anything was read
-        if self.broken:
-            return banner(
-                "Setup: its links are not whole",
-                "Nothing was read or written.",
-                [("STILL REQUIRED", [self.broken], "x")],
-            )
-        v = self.values
-        on = {section: self.on(section) for section in cfg.SECTIONS}
-        required: list[str] = []
-        recommended: list[str] = []
-        manual: list[str] = []
-        notes: list[str] = []
-
-        if not (self.root / INVENTORY).is_file():
-            required.append("inventory is missing: just init copies it from inventory.example")
-        if not self.vault.is_open:
-            required.append(
-                f"The vault {self.vault_problem()}: "
-                + (
-                    f"restore the setup's files, {setups.shown(self.setup)}, from your password manager"
-                    if self.setup
-                    else "restore it and .vault_pass from your password manager, or make new ones with just vault "
-                    "new (README.md, Setups and the vault)"
-                )
-            )
+    def unset_settings(self, on: dict[str, bool]) -> tuple[list[str], list[str]]:
+        """The settings without a value that this setup must have, and those recommended to it."""
+        required, recommended = [], []
         for s in cfg.SETTINGS:
-            if not on[s.section] or not self.applies(s):
+            unreadable = s.secret and not self.vault.is_open
+            if not on[s.section] or not self.applies(s) or unreadable or has_value(self.current(s)):
                 continue
             need = self.needed(s)
-            if s.secret and not self.vault.is_open:
-                continue
-            value = self.current(s)
-            if has_value(value):
-                continue
             text = f"{s.key}: {s.label}"
             if need == "required":
                 required.append(text)
             elif need == "recommended":
                 recommended.append(text)
-        if self.examples_left:
-            required.append(
-                f"local.yml still holds local.yml.example's own values for {', '.join(self.examples_left)}, which the "
-                "playbooks would read as real ones: just init in a terminal comments them out and asks for them"
+        return required, recommended
+
+    def cluster_missing(self) -> list[str]:
+        """What the cluster's playbooks need beside the settings: the inventory's group, two key files, the tools."""
+        missing = []
+        if not self.has_cluster_group():
+            missing.append(
+                "The inventory has no [kubernetes] group with homeserver-k8s, which the cluster's "
+                "playbooks need (inventory.example has it)"
             )
-
-        if on["cluster"]:
-            if not re.search(
-                r"^\[kubernetes\]",
-                (self.root / INVENTORY).read_text() if (self.root / INVENTORY).is_file() else "",
-                re.M,
-            ):
-                required.append(
-                    "The inventory has no [kubernetes] group with homeserver-k8s, which the cluster's "
-                    "playbooks need (inventory.example has it)"
-                )
-            bundle = self.talos_dir() / "secrets.yaml"
-            if not bundle.is_file():
-                required.append(
-                    f"The cluster's secrets bundle {bundle}: restore it from your password manager, or "
-                    "for a cluster never built, talosctl gen secrets (scripts/runbooks/talos.md)"
-                )
-            key = self.age_key()
-            if not key.is_file():
-                required.append(
-                    f"The age key {key}: restore it, or for new Secrets, age-keygen (scripts/runbooks/talos.md)"
-                )
-            else:
-                recipient = run(["age-keygen", "-y", str(key)]).stdout.strip() if shutil.which("age-keygen") else ""
-                sops = (self.root / ".sops.yaml").read_text() if (self.root / ".sops.yaml").is_file() else ""
-                if recipient and recipient not in sops:
-                    required.append(
-                        f"k8s's SOPS files are encrypted for the age recipient in .sops.yaml, not for "
-                        f"{key} ({recipient}): Flux could decrypt none of them. A fork puts its own "
-                        "recipient there and encrypts every Secret again (k8s/README-secrets.md)"
-                    )
-            for path in (bundle, key):
-                if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
-                    required.append(f"{path} is readable by others than you: chmod 600 {path}")
-            required += self.tools()
-
-        if self.ssh and not self.ssh[0]:
-            required.append(
-                f"Root SSH to {v.get('proxmox_address')} fails ({self.ssh[1]}). A key with a passphrase "
-                "must be in the agent (ssh-add); otherwise scripts/runbooks/REBUILD.md, section 3"
+        bundle = self.talos_dir() / "secrets.yaml"
+        if not bundle.is_file():
+            missing.append(
+                f"The cluster's secrets bundle {bundle}: restore it from your password manager, or "
+                "for a cluster never built, talosctl gen secrets (scripts/runbooks/talos.md)"
             )
+        key = self.age_key()
+        if not key.is_file():
+            missing.append(f"The age key {key}: restore it, or for new Secrets, age-keygen (scripts/runbooks/talos.md)")
+        else:
+            recipient = run(["age-keygen", "-y", str(key)]).stdout.strip() if shutil.which("age-keygen") else ""
+            sops = (self.root / ".sops.yaml").read_text() if (self.root / ".sops.yaml").is_file() else ""
+            if recipient and recipient not in sops:
+                missing.append(
+                    f"k8s's SOPS files are encrypted for the age recipient in .sops.yaml, not for "
+                    f"{key} ({recipient}): Flux could decrypt none of them. A fork puts its own "
+                    "recipient there and encrypts every Secret again (k8s/README-secrets.md)"
+                )
+        for path in (bundle, key):
+            if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
+                missing.append(f"{path} is readable by others than you: chmod 600 {path}")
+        return missing + self.tools()
 
-        refused = []
-        if self.vault.is_open and (self.root / INVENTORY).is_file():
-            refused = self.checks()
-            # A setting a check names is said better by the check.
-            required = [r for r in required if not any(r.split(":")[0] in m for m in refused)]
-        for s in cfg.SETTINGS:
-            unread = on[s.section] and not s.secret and not self.applies(s) and has_value(v.get(s.key))
-            if unread and not any(s.key in m for m in refused):
-                notes.append(f"local.yml sets {s.key}, but {self.unread(s)}: just init offers to delete it")
-
+    def by_hand(self, on: dict[str, bool]) -> list[str]:
+        """The steps outside this checkout: on the Proxmox host, the router, Tailscale's console and the devices."""
+        v = self.values
+        manual = []
         if not self.ssh:
             manual.append(
                 "Root SSH from this machine to the Proxmox host, with its key named in a Host block of "
@@ -1326,6 +1286,61 @@ class Init:
         keep += ["the router's configuration backups"] if on["router"] else []
         listed = keep[0] if len(keep) == 1 else f"{', '.join(keep[:-1])} and {keep[-1]}"
         manual.append(f"Keep copies of {listed} in your password manager, and update them when they change")
+        return manual
+
+    def summary(self) -> str:
+        if self.vault.state == "unread" and not self.broken:
+            self.read()  # stopped at the setup question, before anything was read
+        if self.broken:
+            return banner(
+                "Setup: its links are not whole",
+                "Nothing was read or written.",
+                [("STILL REQUIRED", [self.broken], "x")],
+            )
+        v = self.values
+        on = {section: self.on(section) for section in cfg.SECTIONS}
+        required: list[str] = []
+        notes: list[str] = []
+
+        if not (self.root / INVENTORY).is_file():
+            required.append("inventory is missing: just init copies it from inventory.example")
+        if not self.vault.is_open:
+            required.append(
+                f"The vault {self.vault_problem()}: "
+                + (
+                    f"restore the setup's files, {setups.shown(self.setup)}, from your password manager"
+                    if self.setup
+                    else "restore it and .vault_pass from your password manager, or make new ones with just vault "
+                    "new (README.md, Setups and the vault)"
+                )
+            )
+        unset, recommended = self.unset_settings(on)
+        required += unset
+        if self.examples_left:
+            required.append(
+                f"local.yml still holds local.yml.example's own values for {', '.join(self.examples_left)}, which the "
+                "playbooks would read as real ones: just init in a terminal comments them out and asks for them"
+            )
+
+        if on["cluster"]:
+            required += self.cluster_missing()
+
+        if self.ssh and not self.ssh[0]:
+            required.append(
+                f"Root SSH to {v.get('proxmox_address')} fails ({self.ssh[1]}). A key with a passphrase "
+                "must be in the agent (ssh-add); otherwise scripts/runbooks/REBUILD.md, section 3"
+            )
+
+        refused = []
+        if self.vault.is_open and (self.root / INVENTORY).is_file():
+            refused = self.checks()
+            # A setting a check names is said better by the check.
+            required = [r for r in required if not any(r.split(":")[0] in m for m in refused)]
+        for s in cfg.SETTINGS:
+            unread = on[s.section] and not s.secret and not self.applies(s) and has_value(v.get(s.key))
+            if unread and not any(s.key in m for m in refused):
+                notes.append(f"local.yml sets {s.key}, but {self.unread(s)}: just init offers to delete it")
+
         if not self.setup and self.adoptable():
             notes.append(
                 "just vault new <name> --from current keeps local.yml, the vault and .vault_pass as a named "
@@ -1362,7 +1377,7 @@ class Init:
             ("STILL REQUIRED", required, "x"),
             ("THE PLAYBOOKS' CHECKS WOULD STOP WITH", refused, "x"),
             ("RECOMMENDED", recommended, "-"),
-            ("BY HAND, WHICH just init CANNOT CHECK", manual, "-"),
+            ("BY HAND, WHICH just init CANNOT CHECK", self.by_hand(on), "-"),
             ("NOTES", notes, "-"),
             ("THEN, IN THIS ORDER", nexts, " "),
         ]
