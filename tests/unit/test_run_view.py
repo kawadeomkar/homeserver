@@ -26,7 +26,7 @@ PROXMOX = [
     ("p0", None, {"file": "/r/proxmox.yml"}),
     ("p1", "proxmox_apt", {"file": "/r/roles/proxmox_apt/tasks/main.yml"}),
     ("p2", "proxmox_apt", {"file": "/r/roles/proxmox_apt/tasks/main.yml"}),
-    ("p3", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml", "include": 3}),
+    ("p3", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml", "listed": [("", "")] * 3}),
     ("p4", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml"}),
 ]
 PLAYS = [
@@ -238,7 +238,7 @@ SCALE_PLAYS = [
         [
             ("a0", None, {"file": "/r/suspend.yml"}),
             ("a1", "app_scale", MAIN),
-            ("a2", "app_scale", MAIN | {"include": 3, "included": WAVE}),
+            ("a2", "app_scale", MAIN | {"listed": [("", WAVE)] * 3}),
             ("a3", "app_scale", MAIN),
         ],
         "Spin the apps down",
@@ -452,8 +452,6 @@ UPGRADE_PLAYS = [
                 {
                     "file": "/r/talos-upgrade.yml",
                     "name": "Upgrade the nodes, then Kubernetes",
-                    "include": len(LISTED),
-                    "included": f"{TASKS}/upgrade.yml",
                     "listed": LISTED,
                     "role": "talos",
                 },
@@ -602,6 +600,14 @@ def test_a_run_of_commands_ctrl_c_stopped_says_so_and_what_it_never_reached():
     assert " · stopped after 2 s" in lines[0], lines[0]
     assert lines[4:6] == [" ○ yaml           not reached", " ○ python         not reached"], lines
     assert run.title_text(2.0) == "lint · stopped"
+
+
+def test_a_command_named_twice_runs_once_and_its_second_row_was_not_reached():
+    run = commands(("lock", "lock"))
+    run.task("type:lock", "lint-lock", None, 0.0)
+    run.result("type:lock", "localhost", "ok", 2.0)
+    run.end(2.0, 0)
+    assert [plainly for _c, plainly in run.summary(2.0, 100)][4] == " ○ lock           not reached"
 
 
 def test_a_test_run_counts_its_tests_several_at_once_and_names_its_failures():
