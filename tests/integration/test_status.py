@@ -57,6 +57,8 @@ from helpers import (  # noqa: E402
     example_tree,
     example_without_kubernetes,
 )
+from test_tailnet_policy import CLIENT_ID  # noqa: E402
+from test_tailnet_policy import FakeApi as FakeTailscaleApi  # noqa: E402
 from vt import VT  # noqa: E402
 
 GIB = 2**30
@@ -1228,6 +1230,115 @@ def test_tailscale_that_is_not_running_is_a_problem(tree, tmp_path):
         "tailscaled does not answer on the Proxmox host: failed to connect to local tailscaled"
     )
     assert "TAILSCALE  subnet router on the Proxmox host · ● not running" in proc.stdout
+
+
+def test_the_tailnet_s_policy(tree, tmp_path):
+    """The Policy line and its things to do, through fake_tailscale_api.py: a hand-written policy that the next run
+    refuses; once tailnet.yml has taken it over, a policy that matches, written when the backup says, the console
+    locked; then, once the directory's setup file names another setup, as when two setups are given one
+    tailscale_policy_dir, nothing of when this setup wrote, since that directory's backups are the other setup's
+    writes. Each run asks for a read-only token, reads the policy and the lock, and writes nothing; neither the policy,
+    its login, the secret nor a token reaches the report or the output."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    work = tmp_path / "api-certificates"
+    work.mkdir()
+    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
+    try:
+        env = environment(tree, state, **tailscale_environment(tailscale))
+        env["PATH"] = env["PATH"].replace(
+            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+        )
+        login = "owner-login-sentinel@example.com"
+        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": login, **api.vars()}
+
+        def status():
+            variables = extra_vars(tree, **given)
+            cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check", "-e", variables]
+            proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            made = [(c["method"], c["path"].removeprefix("/api/v2"), c["scope"]) for c in api.calls()]
+            assert made == [
+                ("POST", "/oauth/token", None),
+                ("GET", "/tailnet/-/acl", "policy_file:read"),
+                ("GET", "/tailnet/-/settings", "policy_file:read"),
+            ], made
+            report = report_of(tree)
+            text = json.dumps(report) + proc.stdout + proc.stderr
+            for secret in (login, api.secret, CLIENT_ID, "homeserver marker", "access_token", "Bearer"):
+                assert secret not in text, secret
+            items = [(a["level"], a["text"], a["command"]) for a in report["attention"] if "policy" in a["text"]]
+            policy = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+            return report["tailscale"]["policy"], items, policy
+
+        found, items, line = status()
+        assert (found["state"], found["kind"], found["lock"]) == ("refused", "unmarked", False), found
+        stays = "the next run refuses it until tailscale_policy_extra in group_vars/all/local.yml holds what is meant"
+        text = f"the tailnet's policy was written by hand, not by this project: {stays} to stay"
+        assert items == [("todo", text, "just check tailnet")], items
+        assert line == " Policy     written by hand, the next run refuses it · console not locked", line
+
+        takeover = {**given, "tailscale_policy_overwrite": True}
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
+        cmd += ["-e", extra_vars(tree, **takeover)]
+        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
+        proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
+        api.calls()
+        backup = next((tmp_path / "home" / ".tailscale" / "homeserver").glob("*/backups/*.hujson")).name
+        when = f"{backup[:4]}-{backup[4:6]}-{backup[6:8]} {backup[9:11]}:{backup[11:13]} UTC"
+
+        found, items, line = status()
+        assert (found["state"], found["lock"]) == ("matches", True), found
+        assert items == [], items
+        assert line == f" Policy     matches this configuration · written on {when} · console locked", line
+
+        # The policy's directory, wherever the role puts it, its setup file naming another setup.
+        (policy,) = (tmp_path / "home" / ".tailscale").rglob("policy.hujson")
+        (policy.parent / "setup").write_text("192.0.2.31\n")
+        found, items, line = status()
+        assert (found["state"], found["written"], found["lock"]) == ("matches", "", True), found
+        assert items == [], items
+        assert line == " Policy     matches this configuration · console locked", line
+    finally:
+        api.stop()
+
+
+def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path):
+    """Two setups given one tailscale_policy_dir, neither with the policy client: the first claims the directory (its
+    setup file, as its first run there leaves it; test_tailnet_policy.py's
+    test_a_directory_another_setup_claims_is_refused_before_anything_is_written refuses the second's tailnet.yml there),
+    and the second's just status says its local.yml does not render, with the role's refusal, never that the policy
+    there, the first setup's, is this one's to paste."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    env = environment(tree, state, **tailscale_environment(tailscale))
+    env["PATH"] = env["PATH"].replace(
+        str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+    )
+    shared = tmp_path / "shared-policy"
+    shared.mkdir()
+    (shared / "setup").write_text("192.0.2.31\n")
+    given = {
+        "tailscale_advertise_routes": [ROUTE],
+        "tailscale_login": "owner@example.com",
+        "tailscale_policy_dir": str(shared),
+    }
+    cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
+    cmd += ["-e", extra_vars(tree, **given)]
+    proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    found = report_of(tree)["tailscale"]["policy"]
+    line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+    assert "to paste" not in line and "path" not in found, (line, found)
+    assert found["state"] == "invalid" and "is another setup's" in found["why"], found
+    assert "does not render from local.yml" in line, line
+    said = [line for line in proc.stdout.splitlines() if "tailscale_policy_dir" in line or "another setup" in line]
+    assert said and not any("192.0.2.31" in line for line in said), said
 
 
 # What just status may call on the NAS, reads alone: roles/truenas's status entry point, truenas_info with its status

@@ -2972,6 +2972,7 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
     assert [t["ansible.builtin.import_role"] for t in imports] == [
         {"name": "truenas", "tasks_from": "status"},
         {"name": "proxmox_tailscale", "tasks_from": "status"},
+        {"name": "tailscale_policy", "tasks_from": "status"},
     ]
     # Only with a NAS, and only when a section shown needs it.
     assert imports[0]["when"] == ["'nas' in group_names and nas_present", "'nas' in status_types | status_sources"]
@@ -3013,7 +3014,8 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
 )
 def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled):
     """just status reads the Proxmox host's Tailscale through roles/proxmox_tailscale's status entry point, with the
-    variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on."""
+    variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on; then
+    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + more)
     names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags}"
     assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"]}
@@ -3021,12 +3023,22 @@ def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, ena
     reads = next(
         t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "proxmox_tailscale"
     )
-    assert reads["when"] == [
-        "'proxmox' in group_names and proxmox_tailscale_enabled is true",
-        "'tailscale' in status_types | status_sources",
-    ]
-    proxmox_vars = yaml.safe_load((ROOT / "group_vars" / "proxmox" / "status.yml").read_text())
-    assert proxmox_vars["status_tailscale_state"] == "{{ proxmox_tailscale_status_state | default({}) }}"
+    policy = next(
+        t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "tailscale_policy"
+    )
+    for task in (reads, policy):
+        assert task["when"] == [
+            "'proxmox' in group_names and proxmox_tailscale_enabled is true",
+            "'tailscale' in status_types | status_sources",
+        ]
+    # The policy under the node's state, and nothing when Tailscale is off or the policy was not read.
+    node, said = {"installed": True}, {"state": "render", "path": "~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson"}
+    for given, expected in [
+        ({"proxmox_tailscale_status_state": node, "tailscale_policy_status_state": said}, node | {"policy": said}),
+        ({"proxmox_tailscale_status_state": node}, node),
+        ({"tailscale_policy_status_state": said}, {}),
+    ]:
+        assert resolve_on(tree, "homeserver", "status_tailscale_state", "-e", json.dumps(given)) == expected
     admin = resolve_on(tree, "homeserver", "status_admin")
     assert admin[0] == {"name": "Proxmox VE", "url": "https://192.0.2.20:8006", "tailscale_node": True}
 
