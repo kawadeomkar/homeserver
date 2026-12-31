@@ -36,9 +36,10 @@ kubernetes_iso_schematic: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f2798332979
 # node's configuration is rendered with its own release's installer, which without its digest would be a bare tag,
 # and every run would then want to apply that. The Factory also builds an image again now and then, which stamps the
 # build time into the ISO and so changes its SHA-256 though not what it boots: v1.14.4's was rebuilt on 2026-11-01, and
-# this pin is that build's. A host keeps the ISO it holds, since only a missing one is downloaded; a mismatch is
-# checked against the copy in use before the pin moves (scripts/runbooks/talos.md, "The ISO").
-kubernetes_iso_sha256: e644d81042eb9331ef5c583c6076d575483c923d1a2edebe825880f8997e0ed7
+# again after Image Factory v1.9.0 (2026-12-10), whose tools also changed GRUB's modules for BIOS boot, which these UEFI
+# nodes never run. This pin is that last build's. A host keeps the ISO it holds, since only a missing one is
+# downloaded; a mismatch is checked against the copy in use before the pin moves (scripts/runbooks/talos.md, "The ISO").
+kubernetes_iso_sha256: ff4285437aaf0c595f20e8165f2079f7b6648da3835bb69fafec372dfbcc832a
 talos_schematic_pins:
   base: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
   gpu: 1ced7e2625c2a315e204530da2daf7a99cc0612fe4392c8ac110eb12f5a54053
