@@ -67,7 +67,7 @@ SMALL_FILESYSTEM = GIB
 # A storage this full is a thing to do, and this full a problem.
 STORAGE_TODO, STORAGE_PROBLEM = 0.8, 0.9
 # The sections just status knows, in the order it shows them.
-TYPES = ("admin", "vms", "nas", "storage", "cluster", "apps", "tailscale", "backups")
+TYPES = ("admin", "vms", "nas", "router", "storage", "cluster", "apps", "tailscale", "backups")
 # A guest's interfaces that are never the address it is reached at: loopback, container bridges, tunnels.
 INNER_INTERFACES = ("lo", "docker", "hassio", "veth", "br-", "cni", "flannel", "tailscale", "virbr")
 
@@ -1616,6 +1616,74 @@ def nas(state, release="", macs=(), services=None, clients=None, static_address=
     }
 
 
+# What the router's status read calls each part it reads (library/opnsense_status.py), as the report words them.
+ROUTER_PARTS = {
+    "version": "release",
+    "updates": "updates",
+    "uptime": "uptime",
+    "memory": "memory",
+    "disks": "disks",
+    "unbound": "Unbound's service",
+    "dnsmasq": "Dnsmasq's service",
+    "leases": "leases",
+    "backup": "configuration history",
+}
+
+
+def router(state, tested=(), dhcp=False):
+    """What the router says, from opnsense_status (roles/opnsense's status entry point): its release against `tested`,
+    the series roles/opnsense was tested on (opnsense_tested_series), on which alone it changes the router's DNS and
+    DHCP; what its last update check found; its uptime, load, memory and file
+    systems; its clock against this machine's, from its answer's Date header; Unbound's service, and with `dhcp` (the
+    setup gives the LAN's DHCP to it, router_dhcp_range) Dnsmasq's, whether ISC's DHCP serves the LAN and the leases
+    of the machines it reserves; and its newest revision against the newest backup. ISC's DHCP serves the LAN while its
+    plugin, os-isc-dhcp, is installed and Dnsmasq does not run: the two cannot serve it together, and Dnsmasq runs
+    beside the plugin only after a takeover whose removal of it failed, roles/opnsense refusing every other run while
+    the plugin is installed. A router that did not answer,
+    refused the key or presented another certificate than the pinned one is {"unread": why}; a part refused for a
+    privilege the key lacks is null, its privilege in `refused`, and a part whose read failed otherwise is null, why in
+    `errors`. No MAC reaches it."""
+    state = state if isinstance(state, dict) else {}
+    if not state.get("api_host"):
+        return {"unread": str(state.get("msg") or "not read").rstrip(".")}
+    system = state.get("system") if isinstance(state.get("system"), dict) else {}
+    services = state.get("services") if isinstance(state.get("services"), dict) else {}
+    plugins = state.get("plugins")
+    dnsmasq = services.get("dnsmasq") if dhcp else None
+    isc = None if not isinstance(plugins, list) else "os-isc-dhcp" in plugins and dnsmasq != "running"
+    router_clock, here = _when(state.get("date")), _when(state.get("read_at"))
+    return {
+        "address": str(state["api_host"]),
+        "version": str(state.get("version") or ""),
+        "series": str(state.get("series") or ""),
+        "tested": [str(s) for s in tested or []],
+        "uptime": system.get("uptime"),
+        "load": system.get("load"),
+        "memory": system.get("memory"),
+        "disks": system.get("disks"),
+        "clock_drift": round(router_clock - here) if router_clock is not None and here is not None else None,
+        "updates": state.get("updates") if isinstance(state.get("updates"), dict) else None,
+        "unbound": services.get("unbound"),
+        "dnsmasq": dnsmasq,
+        "dhcp": bool(dhcp),
+        "isc": isc,
+        "leases": state.get("leases") if dhcp and isinstance(state.get("leases"), list) else None,
+        "backup": state.get("backup") if isinstance(state.get("backup"), dict) else None,
+        "refused": [
+            {
+                "privilege": str(r.get("privilege") or ""),
+                "parts": [ROUTER_PARTS.get(p, p) for p in r.get("parts") or []],
+            }
+            for r in state.get("refused") or []
+            if isinstance(r, dict)
+        ],
+        "errors": [
+            f"the router's {ROUTER_PARTS.get(part, part)}: {why}"
+            for part, why in sorted((state.get("errors") or {}).items())
+        ],
+    }
+
+
 def _plain(url):
     return "http://" + url.split("://", 1)[1]
 
@@ -1862,13 +1930,14 @@ def types_shown(types):
 # What the report is worked out from: the Proxmox host's findings (proxmox, and tailscale, its Tailscale), the
 # cluster's (cluster, etcd_snapshots, the snapshot files on this machine, and tailnet_dns, this machine's own
 # Tailscale's view of the tailnet's DNS, read with the cluster since only the cluster's apps need it), the NAS's (nas),
-# and from this machine the apps' probes. Each host reads only the sources the sections shown need, so just status
-# nas reads neither the Proxmox host nor the cluster.
-SOURCES = ("proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas")
+# the router's (router), and from this machine the apps' probes. Each host reads only the sources the sections shown
+# need, so just status nas reads neither the Proxmox host nor the cluster.
+SOURCES = ("proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas", "router")
 HOST_SOURCES = {
     "proxmox": ("proxmox", "tailscale"),
     "cluster": ("cluster", "etcd_snapshots", "tailnet_dns"),
     "nas": ("nas",),
+    "router": ("router",),
 }
 
 
@@ -1876,7 +1945,8 @@ def section_sources(section, types=()):
     """The sources a section of the report is worked out from, when `types` are the sections shown. The apps list Home
     Assistant's VM and say when the cluster's VMs are stopped, as the cluster does; the VMs and the storage show what
     the cluster says of its nodes; the cluster's TLS line comes from the probes, which ask only when the apps are
-    shown; the apps say how they answer from the tailnet when Tailscale is shown too."""
+    shown; the apps say how they answer from the tailnet when Tailscale is shown too; the router's leases say which
+    reserved machine without one is a stopped VM."""
     shown = types_shown(types)
     tailscale = ("tailscale", "tailnet_dns")
     probes = ("probes",) if "apps" in shown else ()
@@ -1889,6 +1959,7 @@ def section_sources(section, types=()):
         "backups": ("proxmox", "etcd_snapshots"),
         "cluster": ("proxmox", "cluster", *probes),
         "nas": ("nas",),
+        "router": ("router", "proxmox"),
     }[section]
 
 
@@ -1905,7 +1976,7 @@ def host_reads(source, types=()):
     return [s for s in HOST_SOURCES.get(source, ()) if s in needed]
 
 
-# Whose findings say each source, by the label just status gives each host (proxmox, cluster, nas): the Proxmox
+# Whose findings say each source, by the label just status gives each host (proxmox, cluster, nas, router): the Proxmox
 # host's say its Tailscale (in status_early, before its own reads), the cluster's this machine's view of the tailnet's
 # DNS with its own reads, and the probes come from the cluster's (its apps) and the Proxmox host's (Home Assistant's
 # VM), both asked from this machine.
@@ -1917,6 +1988,7 @@ SOURCE_HOSTS = {
     "etcd_snapshots": ("cluster",),
     "probes": ("cluster", "proxmox"),
     "nas": ("nas",),
+    "router": ("router",),
 }
 
 
@@ -1934,11 +2006,12 @@ def merge(found):
 
 
 def sections_expected(setup, types=()):
-    """The sections shown that this setup can have: the NAS's only with a NAS, the cluster's only with a cluster, the
-    apps only with a cluster or Home Assistant."""
+    """The sections shown that this setup can have: the NAS's only with a NAS, the router's only with a router, the
+    cluster's only with a cluster, the apps only with a cluster or Home Assistant."""
     setup = setup or {}
     can = {
         "nas": setup.get("nas"),
+        "router": setup.get("router"),
         "cluster": setup.get("cluster"),
         "apps": setup.get("cluster") or setup.get("home_assistant"),
     }
@@ -2259,6 +2332,111 @@ def _machine_backup_attention(backups, words, commands):
         elif _late(backup):
             text = words["late"].format(days=backup["ago"] // DAY)
             out.append(_item("todo", name, text, commands.get(words["command"], "")))
+    return out
+
+
+def _router_model(found, prox, now):
+    """The router's findings with what the report works out: when its last update check was and its newest backup was
+    made, seconds before `now`; whether that backup is its running revision; whether its leases are judged (the LAN's
+    DHCP is Dnsmasq's and it runs); and each reserved machine's VM state, from the Proxmox host's VMs by name."""
+
+    def age(seconds):
+        return None if seconds is None or not now else max(int(now - seconds), 0)
+
+    updates = found.get("updates")
+    if updates and updates.get("checked"):
+        updates = updates | {"checked_ago": age(_when(updates.get("last_check")))}
+    backup = found.get("backup")
+    if backup:
+        stored, running = backup.get("stored") or {}, backup.get("router") or {}
+        in_sync = bool(stored) and stored.get("id") == running.get("id")
+        # The role's backup stage refuses such a router (library/opnsense_backup.py's decide(): diverged).
+        backup = backup | {"in_sync": in_sync, "diverged": not in_sync and stored.get("in_history") is False}
+        backup |= {"stored_ago": age(stored.get("time")) if stored else None}
+    vms = {vm.get("name"): vm.get("status") or "" for vm in (prox or {}).get("vms") or [] if vm.get("name")}
+    leases = found.get("leases")
+    if leases is not None:
+        leases = [m | {"vm": vms.get(m.get("name"), "")} for m in leases]
+    judged = leases is not None and found.get("dhcp") and found.get("isc") is not True and found["dnsmasq"] == "running"
+    return found | {"updates": updates, "backup": backup, "leases": leases, "leases_judged": bool(judged)}
+
+
+def _fraction(disk):
+    size = (disk.get("used") or 0) + (disk.get("available") or 0)
+    return disk["used"] / size if size else 0
+
+
+def _router_attention(found, commands):
+    out = []
+    version, series, tested = found.get("version"), found.get("series"), found.get("tested")
+    untested = bool(version and series and tested and series not in tested)
+    if untested:
+        text = (
+            f"the router runs OPNsense {version}, of a series roles/opnsense was not tested on ({', '.join(tested)}), "
+        )
+        text += "so just deploy router changes neither its DNS records nor its DHCP"
+        out.append(_item("todo", "router", text, commands.get("router_release", "")))
+    for refused in found.get("refused") or []:
+        parts = refused["parts"]
+        text = f"the router's API key lacks {refused['privilege']}, so its {and_list(parts)} "
+        text += f"{'is' if len(parts) == 1 else 'are'} not read"
+        if untested:
+            # roles/opnsense's privilege stage refuses a grant on such a series, so the release's item says what to do.
+            out.append(
+                _item("todo", "router", text + ", and just deploy router grants it only once the series is tested")
+            )
+            continue
+        out.append(_item("todo", "router", text, commands.get("router_privileges", "")))
+    updates = found.get("updates") or {}
+    if updates.get("checked") and updates.get("connection") not in ("", "ok"):
+        text = f"the router's last update check failed: its mirror is {updates['connection']}"
+        out.append(_item("todo", "router", text, commands.get("router_update", "")))
+    elif updates.get("checked") and (updates.get("packages") or updates.get("sets")):
+        count = updates.get("packages") or updates.get("sets")
+        text = f"{count} update{'s' if count != 1 else ''} wait{'s' if count == 1 else ''} on the router"
+        if updates.get("checked_ago") is not None:
+            text += f", found {_ago(updates['checked_ago'])} ago"
+        out.append(_item("todo", "router", text, commands.get("router_update", "")))
+    drift = found.get("clock_drift")
+    if drift is not None and abs(drift) >= CLOCK_DRIFT:
+        text = f"the router's clock is {_drift_text(abs(drift))} {'behind' if drift < 0 else 'ahead of'} this machine's"
+        out.append(_item("todo", "router", text))
+    for disk in found.get("disks") or []:
+        fraction = _fraction(disk)
+        if fraction >= STORAGE_TODO:
+            size = (disk.get("used") or 0) + (disk.get("available") or 0)
+            text = f"the router's {disk['mountpoint']} is {fraction:.0%} full: {_sizes(disk['used'], size)}"
+            out.append(_item("problem" if fraction >= STORAGE_PROBLEM else "todo", "router", text))
+    unbound = found.get("unbound")
+    if unbound is not None and unbound != "running":
+        text = f"Unbound is {unbound or 'not running'} on the router, so the LAN's names do not resolve"
+        out.append(_item("problem", "router", text, commands.get("router", "")))
+    if found.get("dhcp") and found.get("isc"):
+        text = "ISC's DHCP still serves the LAN: its takeover by Dnsmasq is not done"
+        out.append(_item("todo", "router", text, commands.get("router_dhcp", "")))
+    elif found.get("dhcp") and found.get("isc") is False and found.get("dnsmasq") not in (None, "running"):
+        text = f"Dnsmasq is {found['dnsmasq'] or 'not running'} on the router, so the LAN's DHCP leases nothing"
+        out.append(_item("problem", "router", text, commands.get("router", "")))
+    for machine in (found.get("leases") or []) if found.get("leases_judged") else []:
+        name, reserved = machine["name"], machine.get("address") or ""
+        addresses = [lease["address"] for lease in machine.get("leased") or []]
+        if reserved and addresses and reserved not in addresses:
+            text = f"the router leases it {and_list(addresses)}, not its reserved {reserved}"
+            out.append(_item("problem", name, text, commands.get("router", "")))
+        if machine.get("taken"):
+            out.append(_item("problem", name, f"its reserved address {reserved} is leased to another machine"))
+        if not addresses and machine.get("vm") == "running":
+            out.append(_item("todo", name, "its VM runs, but the router has leased it no address"))
+    backup = found.get("backup")
+    if backup and not backup.get("stored"):
+        out.append(_item("todo", "router", "the router's configuration has no backup yet", commands.get("router", "")))
+    elif backup and backup.get("diverged"):
+        text = "the router's history no longer holds its newest backup: it was restored or reinstalled since, or it "
+        text += "has made more revisions than it keeps, and just deploy router refuses to back it up"
+        out.append(_item("todo", "router", text, commands.get("router_backup", "")))
+    elif backup and not backup.get("in_sync"):
+        text = "the router's configuration changed since its newest backup"
+        out.append(_item("todo", "router", text, commands.get("router", "")))
     return out
 
 
@@ -2627,7 +2805,9 @@ def _volumes(clu):
     return out
 
 
-def report(found, setup=None, types=(), read_at="", probes=None, admin=(), commands=None, now=0, tailnet_dns=None):
+def report(
+    found, setup=None, types=(), read_at="", probes=None, admin=(), commands=None, now=0, tailnet_dns=None, hosts=None
+):
     """The report: every source's findings, the attention list ranked (sources not read, problems, things to do),
     how many problems and things to do each section has, and the exit code. `found` is {source: findings}, as
     status_merge puts the hosts' together; a source without findings was never read. `types` narrows the sections;
@@ -2635,18 +2815,27 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
     pages ({name, url, and tailscale_node for the page the Proxmox host serves itself}) to list, `commands` the
     commands to suggest by purpose (upgrade, proxmox_token, pveproxy, reboot, resume with {names}, talos_upgrade,
     credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock, nas_disk_heat, nas_disk_errors,
-    nas_clients, time_machine, time_machine_quota, backup, backup_target, etcd_snapshot, tailscale, tailscale_login,
-    split_dns, tailnet_policy, tailnet_policy_check), `now` seconds since the epoch, `tailnet_dns` what tailscale dns
-    status --json said on this machine, if it runs Tailscale, `found`'s own when not given."""
+    nas_clients, time_machine, time_machine_quota, router, router_privileges, router_update, router_release,
+    router_dhcp, router_backup, backup, backup_target, etcd_snapshot, tailscale, tailscale_login, split_dns,
+    tailnet_policy, tailnet_policy_check, inventory), `now` seconds since the epoch, `tailnet_dns` what tailscale dns
+    status --json said on this machine, if it runs Tailscale, `found`'s own when not given, and `hosts` the reading
+    play's hosts by source, which says why a source the setup has was not read when the inventory has no host for it."""
     shown, setup, commands = types_shown(types), dict(setup or {}), dict(commands or {})
     needed = sources(types)
     found = found or {}
     probes = found.get("probes") if probes is None else probes
     tailnet_dns = found.get("tailnet_dns") if tailnet_dns is None else tailnet_dns
     attention, unread = {t: [] for t in TYPES}, []
+
+    def not_read(source, what):
+        if hosts is not None and source in hosts and not hosts[source]:
+            text = f"{what} was not read: the inventory has no host for it"
+            return _item("unread", source, text, commands.get("inventory", ""))
+        return _item("unread", source, f"{what} was not read")
+
     prox = found.get("proxmox")
     if "proxmox" in needed and prox is None:
-        unread.append(_item("unread", "proxmox", "the Proxmox host was not read"))
+        unread.append(not_read("proxmox", "the Proxmox host"))
     elif "proxmox" in needed and prox.get("unread"):
         command = (
             commands.get("proxmox_token", "")
@@ -2663,7 +2852,7 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
             f"{vm['vmid']} {vm['name']}" for vm in prox.get("vms") or [] if vm.get("node") and vm["status"] != "running"
         ]
         if clu is None:
-            unread.append(_item("unread", "cluster", "the cluster was not read"))
+            unread.append(not_read("cluster", "the cluster"))
         elif clu.get("unread") and stopped:
             # Its VMs being stopped says why, and that is a thing to do already.
             clu = {"unread": clu["unread"], "stopped": stopped}
@@ -2674,17 +2863,27 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
     nas_found = found.get("nas")
     if setup.get("nas") and "nas" in needed:
         if nas_found is None:
-            unread.append(_item("unread", "nas", "the NAS was not read"))
+            unread.append(not_read("nas", "the NAS"))
         elif nas_found.get("unread"):
             unread.append(_item("unread", "nas", f"the NAS could not be read: {nas_found['unread']}"))
     nas_found = nas_found or {}
     nas_read = nas_found and not nas_found.get("unread")
     if nas_read:
         nas_found = _nas_model(nas_found, now)
+    router_found = found.get("router")
+    if setup.get("router") and "router" in needed:
+        if router_found is None:
+            unread.append(not_read("router", "the router"))
+        elif router_found.get("unread"):
+            unread.append(_item("unread", "router", f"the router could not be read: {router_found['unread']}"))
+    router_found = router_found or {}
+    router_read = router_found and not router_found.get("unread")
     rows = _app_rows(clu if readable else {}, prox, probes)
     dns = _dns(clu, probes) if readable else None
     tls = _tls(clu, probes, now) if readable else None
     prox_read = prox and not prox.get("unread")
+    if router_read:
+        router_found = _router_model(router_found, prox if prox_read else {}, now)
     if "apps" in shown and readable:
         attention["apps"] += _apps_attention(rows, dns, clu, tls, commands, clu.get("kubeconfig", ""))
     if "vms" in shown and prox_read:
@@ -2705,6 +2904,8 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
         attention["cluster"] += _cluster_attention(clu, commands)
     if "nas" in shown and nas_read:
         attention["nas"] += _nas_attention(nas_found, commands)
+    if "router" in shown and router_read:
+        attention["router"] += _router_attention(router_found, commands)
     tail = _tailscale_model(
         found.get("tailscale"),
         admin,
@@ -2743,6 +2944,7 @@ def report(found, setup=None, types=(), read_at="", probes=None, admin=(), comma
         "backups": backed_up,
         "cluster": clu,
         "nas": nas_found,
+        "router": router_found,
         "tailscale": tail,
     }
 
@@ -2777,6 +2979,8 @@ def _setup_text(setup):
         parts.append("cluster")
     if setup.get("home_assistant"):
         parts.append("Home Assistant")
+    if setup.get("router"):
+        parts.append("router")
     return " + ".join(parts)
 
 
@@ -2793,7 +2997,8 @@ def _uptime(seconds):
 
 
 def _phrases(key, phrases, indent=1, width=11, head=None):
-    """A key and its phrases (each a list of (text, style)), joined by " · " and wrapped between phrases. `head`, a
+    """A key and its phrases (each a list of (text, style)), joined by " · " and wrapped between phrases, and between
+    a phrase's parts where it alone is wider than the line, the comma or space a part begins with left out. `head`, a
     line begun elsewhere, takes the key's place, and the lines after it are indented as far as it reaches."""
     lines = [head if head is not None else Line().add(" " * indent).cell(key, width, "k")]
     hang = len(head) if head is not None else indent + width
@@ -2803,7 +3008,10 @@ def _phrases(key, phrases, indent=1, width=11, head=None):
             lines.append(Line().add(" " * hang))
         elif i:
             lines[-1].add(" · ", "d")
-        for text, style in phrase:
+        for j, (text, style) in enumerate(phrase):
+            if j and len(lines[-1]) + len(text) > WIDTH and len(lines[-1]) > hang:
+                lines.append(Line().add(" " * hang))
+                text = text.lstrip(", ")
             lines[-1].add(text, style)
     return lines
 
@@ -3596,6 +3804,104 @@ def _nas_lines(model):
     return lines
 
 
+# How a router's service status is drawn.
+SERVICE_STYLES = {"running": "g", "stopped": "r", "disabled": "d"}
+
+
+def _lease_phrase(machine, judged):
+    """A reserved machine's lease as the router's section shows it: its name, the addresses leased it, red where it
+    is not the reserved one, and none when it has none: yellow for a running VM, dim for a stopped one and for a
+    machine that is no VM of this setup's, which keeps a static address (the NAS, the Proxmox host)."""
+    name, reserved = machine["name"], machine.get("address") or ""
+    addresses = [lease["address"] for lease in machine.get("leased") or []]
+    phrase = [(name, "b")]
+    if addresses:
+        wrong = judged and reserved and reserved not in addresses
+        phrase.append((f" {', '.join(addresses)}", "r" if wrong else ""))
+        if wrong:
+            phrase.append((f", not {reserved}", "r"))
+    elif machine.get("vm") not in ("", "running"):
+        phrase.append((f" no lease, VM {machine['vm']}", "d"))
+    else:
+        phrase.append((" no lease", "y" if judged and machine.get("vm") == "running" else "d"))
+    if judged and machine.get("taken"):
+        wrong = addresses and reserved not in addresses
+        phrase.append((", which another machine holds" if wrong else f", {reserved} leased to another machine", "r"))
+    return phrase
+
+
+def _router_lines(model):
+    found = model.get("router") or {}
+    if not found or found.get("unread"):
+        return [Line().add("ROUTER", "h").add("  ").add("not read", "d")]
+    version, address = found.get("version"), found.get("address", "")
+    facts = [f"OPNsense {version} at {address}" if version else address]
+    facts.append(f"up {_uptime(found['uptime'])}" if found.get("uptime") is not None else "")
+    lines = [Line().add("ROUTER", "h").add("  ").add(" · ".join(f for f in facts if f), "d")]
+    updates = found.get("updates")
+    if updates is not None and not updates.get("checked"):
+        lines += _phrases("Updates", [[("not checked since it booted", "d")]])
+    elif updates is not None:
+        count = updates.get("packages") or updates.get("sets") or 0
+        phrases = []
+        if updates.get("connection") not in ("", "ok"):
+            phrases.append([(f"check failed: mirror {updates['connection']}", "y")])
+        else:
+            phrases.append([(f"{count} waiting" if count else "none", "y" if count else "g")])
+        if updates.get("major"):
+            phrases.append([(f"OPNsense {updates['major']} offered", "")])
+        if updates.get("checked_ago") is not None:
+            phrases.append([(f"checked {_since(updates['checked_ago'])}", "d")])
+        lines += _phrases("Updates", phrases)
+    phrases = []
+    if found.get("load"):
+        phrases.append([("load " + " ".join(f"{value:.2f}" for value in found["load"]), "")])
+    memory = found.get("memory")
+    if memory:
+        phrases.append([(f"memory {memory['used'] / memory['total']:.0%} of {_gib(memory['total'])} GiB", "")])
+    for disk in found.get("disks") or []:
+        fraction = _fraction(disk)
+        style = screen.fullness(fraction, STORAGE_TODO, STORAGE_PROBLEM)
+        phrases.append([(disk["mountpoint"], "b"), (" ", ""), (screen.bar(fraction), style), (f" {fraction:.0%}", "")])
+    drift = found.get("clock_drift")
+    if drift is not None and abs(drift) >= CLOCK_DRIFT:
+        phrases.append([(f"clock {_drift_text(abs(drift))} {'behind' if drift < 0 else 'ahead'}", "y")])
+    if phrases:
+        lines += _phrases("System", phrases)
+    services = []
+    if found.get("unbound") is not None:
+        services.append([("Unbound ", ""), (found["unbound"] or "unknown", SERVICE_STYLES.get(found["unbound"], "r"))])
+    if found.get("dhcp") and found.get("isc"):
+        services.append([("ISC's DHCP ", ""), ("serves the LAN", "y")])
+    elif found.get("dhcp") and found.get("dnsmasq") is not None:
+        dnsmasq = found["dnsmasq"] or "unknown"
+        services.append([("Dnsmasq ", ""), (dnsmasq, "g" if dnsmasq == "running" else "r")])
+    if services:
+        lines += _phrases("Services", services)
+    if found.get("dhcp") and found.get("isc"):
+        lines += _phrases("Leases", [[("none yet, until the DHCP takeover", "d")]])
+    elif found.get("leases") is not None:
+        judged = found.get("leases_judged")
+        leases = [_lease_phrase(m, judged) for m in found["leases"]]
+        lines += _phrases("Leases", leases or [[("no machine reserved", "d")]])
+    backup = found.get("backup")
+    if backup and not backup.get("stored"):
+        lines += _phrases("Backup", [[("none yet", "y")]])
+    elif backup:
+        state = (
+            ("the running revision", "g")
+            if backup.get("in_sync")
+            else ("not in the router's history", "y")
+            if backup.get("diverged")
+            else ("older than the running revision", "y")
+        )
+        lines += _phrases("Backup", [[state], [(f"made {_since(backup.get('stored_ago'))}", "d")]])
+    for refused in found.get("refused") or []:
+        why = [(and_list(refused["parts"]), ""), (f": its key lacks {refused['privilege']}", "d")]
+        lines += _phrases("Not read", [why])
+    return lines
+
+
 def _error_lines(errors):
     lines = []
     for error in errors:
@@ -3621,9 +3927,10 @@ def mask_addresses(text):
 def blocks(model, color=False, mask=False):
     """The report's text in blocks, in order, each (name, lines), with ANSI colours when `color`: the head, each section
     shown that has anything to show, in TYPES' order, then the reads that failed (errors), what needs attention, last,
-    where a terminal leaves it in view, and the exit line. just status's callback prints them one by one, each section
-    as soon as the sources it is worked out from are read (section_sources), and text() joins them. With `mask`, every
-    address reads <addr> (mask_addresses), each piece of a line masked before its colour, and the model keeps them."""
+    where a terminal leaves it in view, and the exit line, below a line naming the sections. just status's callback
+    prints them one by one, each section as soon as the sources it is worked out from are read (section_sources), and
+    text() joins them. With `mask`, every address reads <addr> (mask_addresses), each piece of a line masked before its
+    colour, and the model keeps them."""
     out = []
     head = Line().add("homeserver", "b")
     if model.get("read_at"):
@@ -3644,12 +3951,14 @@ def blocks(model, color=False, mask=False):
         "backups": (backed_up.get("jobs") or backed_up.get("vms")) and _backup_lines,
         "cluster": clu and _cluster_lines,
         "nas": (model.get("setup") or {}).get("nas") and _nas_lines,
+        "router": (model.get("setup") or {}).get("router") and _router_lines,
     }
     for name in TYPES:
         if name in types and sections[name]:
             out.append((name, [*sections[name](model), Line()]))
     nas_errors = ((model.get("nas") or {}).get("errors") or []) if "nas" in types else []
-    errors = _error_lines((prox.get("errors") or []) + (clu.get("errors") or []) + nas_errors)
+    router_errors = ((model.get("router") or {}).get("errors") or []) if "router" in types else []
+    errors = _error_lines((prox.get("errors") or []) + (clu.get("errors") or []) + nas_errors + router_errors)
     if errors:
         out.append(("errors", errors))
     if model["attention"]:
@@ -3663,8 +3972,10 @@ def blocks(model, color=False, mask=False):
         if problems
         else "nothing is wrong"
     )
+    # The sections and --json on a line of their own, which would not fit beside the exit code; that ends the report.
+    hint = Line().add(f"sections: {' '.join(TYPES)} · --json", "d")
     foot = Line().add(f"exit {model['exit']}", "r" if model["exit"] else "g")
-    out.append(("exit", [foot.add(f" · {summary} · sections: {' '.join(TYPES)} · --json", "d")]))
+    out.append(("exit", [hint, foot.add(f" · {summary}", "d")]))
     if mask:
         return [
             (name, [screen.render([(mask_addresses(t), s) for t, s in line.parts], color) for line in lines])
@@ -3689,6 +4000,7 @@ class FilterModule:
             "status_backup_failed_runs": backup_failed_runs,
             "status_cluster": cluster,
             "status_nas": nas,
+            "status_router": router,
             "status_credentials": credentials,
             "status_probe_targets": probe_targets,
             "status_unknown_types": unknown_types,

@@ -19,7 +19,7 @@
          | status_report(status_setup, status_types,
                          status_read_at or now().strftime('%Y-%m-%d %H:%M %Z') | trim,
                          admin=status_admin, commands=status_commands,
-                         now=status_now or now().timestamp() | int) }}
+                         now=status_now or now().timestamp() | int, hosts=status_source_hosts) }}
 
 # In the controller's own process (action_plugins/status_write_json.py): copy took 0.4 s of every run, two modules.
 - name: report | Write the report as JSON
