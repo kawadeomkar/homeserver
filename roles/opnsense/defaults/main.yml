@@ -20,8 +20,8 @@ opnsense_api_timeout: 60
 # The oldest release the role runs against. 26.7.2 is the first with FreeBSD-SA-26:52's WireGuard fix, and 26.7 the
 # series whose API the role was written against. An older router fails the run, in a dry run too.
 opnsense_min_version: "26.7.2"
-# The release series the role was tested on. On another, the stages that write (the DNS records, the DHCP) refuse,
-# in a dry run too, since an API that changed between series could break the LAN; the backups still run.
+# The release series the role was tested on. On another, the stages that write (the DNS records, the DHCP, the NAT)
+# refuse, in a dry run too, since an API that changed between series could break the LAN; the backups still run.
 opnsense_tested_series: ["26.7"]
 
 # --------------------------------------------------------------------- backups ---
@@ -72,6 +72,24 @@ opnsense_dhcp: null
 # For one run (-e): take the LAN's DHCP over from ISC's, as opnsense_gui_user. The router is backed up first, as the
 # fallback; ISC is stopped, Dnsmasq started and os-isc-dhcp removed (scripts/runbooks/opnsense.md, section 8).
 opnsense_dhcp_takeover: false
+
+# ------------------------------------------------------------------------- NAT ---
+# Direct tailnet connections: one source NAT rule of the role's own, UDP from opnsense_tailscale_address and
+# opnsense_tailscale_port out opnsense_wan_interface, translated to the interface's address with Endpoint Independent
+# on, so the router keeps one public port for the node's WireGuard traffic whatever the peer. Off, or without an
+# address, the role's rule is turned off when there is one; it is never deleted, and no other rule is touched.
+opnsense_tailscale_direct: false
+# The LAN address of the Tailscale node the rule is for. Empty, no node runs Tailscale, and the role keeps no rule.
+opnsense_tailscale_address: ""
+# The UDP port that node's tailscaled listens on.
+opnsense_tailscale_port: 41641
+# The WAN interface the rule translates on, as OPNsense names it.
+opnsense_wan_interface: wan
+# The first release whose source NAT has Endpoint Independent. An older router keeps no rule, and the run says so.
+opnsense_nat_min_version: "26.7.2"
+# For one run, -e opnsense_nat_load_manual_rules=true: set Hybrid from Automatic though the router holds other enabled
+# manual source NAT rules, which Hybrid loads too. Without it the run names them and refuses.
+opnsense_nat_load_manual_rules: false
 
 # ------------------------------------------------------------------ privileges ---
 # For one run (-e): grant the role's API user the privileges this run's stages need and it lacks, as

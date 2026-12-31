@@ -1,0 +1,8 @@
+---
+# Direct tailnet connections through the router (roles/opnsense's NAT stage, just deploy router --tags opnsense_nat):
+# one source NAT rule for the Proxmox host's Tailscale, UDP from its address and tailscale_port, with Endpoint
+# Independent on, while opnsense_tailscale_direct (group_vars/all/lan.yml) and Tailscale on the host are both on.
+# Otherwise the role's rule is turned off, never deleted. The port must be the one the host's tailscaled listens on:
+# just status and just deploy proxmox say when its /etc/default/tailscaled names another.
+opnsense_tailscale_address: "{{ proxmox_address | default('', true) | string | trim if tailscale_on is true else '' }}"
+opnsense_tailscale_port: "{{ tailscale_port }}"

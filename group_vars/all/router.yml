@@ -6,15 +6,24 @@
 # group_vars/all/ directory is read alphabetically and the last file wins, so this file sets nothing local.yml does.
 router_present: "{{ opnsense_address | default('', true) | string | trim | length > 0 }}"
 
+# True when the router keeps the rule for direct tailnet connections (group_vars/router/nat.yml): the router is
+# managed, Tailscale runs on the Proxmox host (group_vars/all/tailscale.yml) and opnsense_tailscale_direct is on
+# (group_vars/all/lan.yml). Worked out, never set; just status and the Proxmox host's play read it.
+tailscale_direct_present: >-
+  {{ router_present is true and tailscale_on is true and opnsense_tailscale_direct | default(false) is true }}
+
 # Empty when local.yml's router section makes sense. It refuses router_present given on the command line (a string,
 # which counts as true even when it says false), an address or a fresh install's address that is not an IPv4
 # address, a run that asks for a restore, a backup, a grant or the DHCP takeover without an address, which would
 # otherwise end without a word about it, and the section's other settings without an address, which is what a
-# misspelt address looks like. With router_dhcp_range (group_vars/router/dhcp.yml), it refuses a range that is not
-# two IPv4 addresses in one /24, its start first; a NAS or Proxmox MAC without the address it reserves or not written
-# as six pairs of hex digits; a reserved address outside the range's /24 or given to two machines, a MAC given to two;
-# a range that shares an address with MetalLB's (kubernetes_lb_range, first-last or a CIDR), which would hand one
-# address out twice; and a DHCP domain that is the apps' domain or under it, whose wildcard record would then answer
+# misspelt address looks like. With an address, it refuses opnsense_tailscale_direct or tailscale_enabled that is not
+# true or false (given with -e, tailscale_enabled is a string, which the Proxmox host's play refuses and this one would
+# read as Tailscale off, turning the router's rule for direct tailnet connections off), and a tailscale_port that is
+# not a UDP port. With router_dhcp_range (group_vars/router/dhcp.yml), it refuses a range that is
+# not two IPv4 addresses in one /24, its start first; a NAS or Proxmox MAC without the address it reserves or not
+# written as six pairs of hex digits; a reserved address outside the range's /24 or given to two machines, a MAC given
+# to two; a range that shares an address with MetalLB's (kubernetes_lb_range, first-last or a CIDR), which would hand
+# one address out twice; and a DHCP domain that is the apps' domain or under it, whose wildcard record would then answer
 # for every machine's name. The MACs given without a range are refused as a misspelt range.
 router_settings_error: >-
   {%- set address = opnsense_address | default('', true) | string | trim -%}
@@ -37,6 +46,22 @@ router_settings_error: >-
                   | dict2items | selectattr('value') | map(attribute='key') | list -%}
   {%- set dhcp = [] -%}
   {%- if router_present is boolean and router_present -%}
+  {%-   set direct = opnsense_tailscale_direct | default(false) -%}
+  {%-   set port = tailscale_port | default(41641) | string | trim -%}
+  {%-   set tailscale = tailscale_on | default(false) -%}
+  {%-   if direct is not boolean -%}
+  {%-     set _ = dhcp.append('opnsense_tailscale_direct in group_vars/all/local.yml must be true or false, not '
+                              ~ direct ~ ': given with -e, a string counts as true whatever it says.') -%}
+  {%-   endif -%}
+  {%-   if tailscale is not boolean -%}
+  {%-     set _ = dhcp.append('tailscale_enabled must be true or false, not ' ~ tailscale | to_json ~ ': given with -e '
+                              ~ 'it is a string, which the Proxmox host\'s play refuses and this one would read as '
+                              ~ 'Tailscale off. Set it in group_vars/all/local.yml.') -%}
+  {%-   endif -%}
+  {%-   if port is not match('^[0-9]{1,5}$') or port | int < 1 or port | int > 65535 -%}
+  {%-     set _ = dhcp.append('tailscale_port in group_vars/all/local.yml must be the UDP port the Proxmox host\'s '
+                              ~ 'tailscaled listens on, from 1 to 65535, not ' ~ port ~ '.') -%}
+  {%-   endif -%}
   {%-   set ends = pool.split('-') | map('trim') | list -%}
   {%-   set macs = {} -%}
   {%-   set reserved = {} -%}
