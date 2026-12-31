@@ -129,7 +129,8 @@ name Time Machine first found (`truenas._smb._tcp.local`) answers on the LAN alo
    ```
 
 4. **The policy**: `just check tailnet` renders the Mac's `hosts` entry, its grant to the NAS's SMB and its test from
-   that entry; paste the file it writes into the admin console and save (`scripts/runbooks/tailscale.md`, section 1).
+   that entry, and shows the change; `just deploy tailnet` writes it with the policy client, else paste the file it
+   writes into the admin console and save (`scripts/runbooks/tailscale.md`, section 1).
    Without the grant the tailnet drops the Mac's SMB before the guard sees it.
 5. **`just check proxmox`, then `just deploy proxmox`**: the guard's new set, `guarded_allow_from`, in the diff, and
    "load the guard (its table changed)"; with an older host, the routes changing too (step 2). The file is checked
