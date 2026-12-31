@@ -6,14 +6,24 @@
   hosts: router
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/storage.yml
+    - ../../group_vars/all/kubernetes.yml
+    - ../../group_vars/all/haos.yml
     - ../../group_vars/all/router.yml
     - ../../group_vars/router/connection.yml
     - ../../group_vars/router/backup.yml
+    - ../../group_vars/router/dns.yml
   pre_tasks:
     - name: Refuse router settings that make no sense
       ansible.builtin.assert:
         that: router_settings_error | length == 0
         fail_msg: "{{ router_settings_error }}"
+        quiet: true
+      tags: [always]
+    - name: Refuse an incomplete Kubernetes section
+      ansible.builtin.assert:
+        that: kubernetes_settings_error | length == 0
+        fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
         quiet: true
       tags: [always]
     - name: Say why the router is skipped

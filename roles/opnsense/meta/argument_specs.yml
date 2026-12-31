@@ -94,3 +94,36 @@ argument_specs:
         type: int
         default: 15
         description: Seconds between the questions while waiting.
+      opnsense_service_wait:
+        type: int
+        default: 30
+        description: Seconds to wait for a service the role restarts to run again before putting its change back.
+      opnsense_dns_records:
+        type: list
+        elements: dict
+        required: false
+        description:
+          - The router's DNS records this role keeps among Unbound's host overrides, marked as its own by opnsense_owner.
+          - A hostname of "*" is every name under the domain, the domain included.
+          - Unset (null), the role leaves Unbound alone; an empty list deletes its own records.
+        options:
+          hostname:
+            type: str
+            required: true
+            description: The host's name, or "*".
+          domain:
+            type: str
+            required: true
+            description: The domain the name is under.
+          address:
+            type: str
+            required: true
+            description: Its IPv4 or IPv6 address.
+          description:
+            type: str
+            default: ""
+            description: What it is for, written after the owner's mark.
+      opnsense_owner:
+        type: str
+        default: homeserver
+        description: What marks the router's objects as this role's own, at the start of their description.

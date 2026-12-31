@@ -501,8 +501,9 @@ Flux applies them. `roles/flux_bootstrap` points the cluster at `k8s/clusters/na
    `photoprism`, `frigate` and `homepage`.
 
 Each app answers at `https://<app>.<domain>` through Traefik, Homepage at the domain itself, once the router has a
-wildcard DNS record for `*.<domain>` pointing at `kubernetes_lb_traefik_ip` and `kubernetes_ingress_allowed_range`
-lets your address in. A new cluster lets nobody in: several apps make their first visitor the admin, so set each one
+wildcard DNS record for `*.<domain>` pointing at `kubernetes_lb_traefik_ip` (`just deploy router` keeps it, on an
+OPNsense router: `scripts/runbooks/opnsense.md`, section 7) and `kubernetes_ingress_allowed_range` lets your address
+in. A new cluster lets nobody in: several apps make their first visitor the admin, so set each one
 up through a port forward first (`scripts/runbooks/first-run.md`), then open the LAN. The certificate comes from the
 cluster's own CA, limited to the domain: trust it once on each device (`scripts/runbooks/tls.md`). Jellyfin also
 answers plain HTTP, for its apps on TVs, which cannot trust a private CA. Flux reconciles `main` every minute:

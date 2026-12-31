@@ -5,6 +5,7 @@ fake_opnsense.py, the certificate pin, the 401, the backups and the restores inc
 
 import base64
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -169,3 +170,70 @@ def test_the_pages_messages_are_read_without_their_buttons():
     assert api.alerts(RESTORED, "info") == ["The configuration has been restored. The system is rebooting now."]
     assert api.alerts(REFUSED, "danger") == ["The uploaded file could not be decrypted.", "Another & more."]
     assert api.alerts(RESTORED, "danger") == [] and api.alerts(REFUSED, "info") == []
+
+
+class Statuses:
+    """An API client whose service status answers come from a list, the last one repeated, and a clock that moves only
+    when the caller sleeps."""
+
+    def __init__(self, *answers):
+        self.answers, self.asked, self.now = list(answers), 0, 0.0
+
+    def get(self, path):
+        assert path == "/api/unbound/service/status"
+        self.asked += 1
+        return {"status": self.answers[min(self.asked, len(self.answers)) - 1]}
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize(
+    ("answers", "status", "asked"),
+    [
+        (["running"], "running", 1),
+        (["stopped", "stopped", "running"], "running", 3),
+        (["stopped"], "stopped", 4),
+        ([None], "unknown", 4),
+    ],
+)
+def test_a_service_status_is_waited_for_until_the_deadline(answers, status, asked):
+    """A restart answers before the service is up, so its status is asked again every poll seconds until it says
+    want or timeout seconds have passed, and the last answer is returned."""
+    client = Statuses(*answers)
+    found = api.service_status(
+        client, "/api/unbound/service/status", "running", 6, 2, sleep=client.sleep, clock=lambda: client.now
+    )
+    assert (found, client.asked) == (status, asked)
+
+
+def answering(status, body):
+    """A client whose every request gets this answer, without a connection."""
+    client = api.OPNsenseClient("192.0.2.1", "the-key", "the-secret", cert_sha256="00" * 32)
+    client._send = lambda method, path, data, headers: (status, [], body)
+    return client
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error", "said"),
+    [
+        pytest.param(
+            500,
+            b'{"errorMessage": "User homeserver denied for write access (user-config-readonly set)"}',
+            api.OPNsenseAuthError,
+            'the router refused to save: its API user has "Deny config write" (user-config-readonly)',
+            id="deny-config-write",
+        ),
+        pytest.param(403, b"", api.OPNsenseAuthError, "the router answered 403", id="no-privilege"),
+        pytest.param(401, b"", api.OPNsenseAuthError, "it refused the API key and secret", id="refused-key"),
+        pytest.param(404, b"", api.OPNsenseError, "has no such endpoint (404)", id="no-endpoint"),
+        pytest.param(500, b'{"errorMessage": "boom"}', api.OPNsenseError, "answered 500: boom", id="other"),
+    ],
+)
+def test_the_routers_refusals_are_named(status, body, error, said):
+    """A save refused for "Deny config write", which 26.7 enforces on the API too, is the key's fault and says how to
+    take the privilege off; a 401 or 403 is the key's or its privilege's; anything else says what the router said."""
+    with pytest.raises(error, match=re.escape(said)) as raised:
+        answering(status, body).post("/api/unbound/settings/add_host_override", {"host": {}})
+    assert (error is api.OPNsenseAuthError) is isinstance(raised.value, api.OPNsenseAuthError)
+    assert "the-key" not in str(raised.value) and "the-secret" not in str(raised.value)

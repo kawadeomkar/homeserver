@@ -59,13 +59,35 @@ downloads; the router keeps the last 100.
   lacks, the router postpones its reboot and the run stops for the console: assign the interfaces there, reboot, and
   run again (section 6).
 
-The modules are `opnsense_info`, `opnsense_backup` and `opnsense_restore`, with one client in
+**DNS records**, with `opnsense_dns_records` (null leaves Unbound alone): `opnsense_unbound_hosts` keeps them among
+Unbound's host overrides (`api/unbound/settings/*_host_override`), marked as the role's by a description starting
+"`opnsense_owner`:", and adds, corrects and deletes only those (`module_utils/opnsense_unbound.py`). A hostname of `*`
+is a wildcard, every name under the domain, which OPNsense writes as a redirect zone. One for the router's own domain
+or a DHCP domain (read from the newest configuration revision), under which Unbound keeps the router's own name, or one
+with another override or an alias of one inside its domain (the search lists an override's aliases under its
+`_children`), is refused before anything is written: Unbound does not start with a zone declared twice or a name inside
+a redirect zone. A record that moves to another domain is corrected in place, and one carrying aliases the role did not
+make is not deleted, since deleting an override deletes its aliases. A change is applied with
+`api/unbound/service/reconfigure`, which restarts Unbound and answers ok whether it starts or not: in 26.7 Unbound
+starts in the background and `pluginctl -c` exits 0 either way, so the module then asks `api/unbound/service/status`
+until it says running, for `opnsense_service_wait` seconds. If it does not, the overrides are put back and applied
+again, and the run fails. The API cannot tell what Unbound runs from what is saved, so a run that changes an override
+first writes `dns-restart.json` beside the backups (mode 0600, through a temporary file synced before its rename,
+`module_utils/opnsense_record.py`), naming the restart it owes, and removes it once Unbound runs with what is saved: a
+run cut off in between leaves it, and the next run restarts Unbound with what is saved, with nothing to change too, and
+says why. An unreadable record counts as one, with a warning; a restore, whose reboot starts Unbound with what it
+saved, deletes it; without `opnsense_backup_dir` there is none. Its user needs "Services: Unbound" and not "Deny
+config write" (`scripts/runbooks/opnsense.md`, sections 1 and 7). The play asserts the cluster's settings
+(`kubernetes_settings_error`) as well as the router's: a misspelt `kubernetes_node_addresses` would read as no cluster
+and delete the record.
+
+The modules are `opnsense_info`, `opnsense_backup`, `opnsense_restore` and `opnsense_unbound_hosts`, with one client in
 `module_utils/opnsense_api.py` (the API with a key pair, the web UI with a session; Python's standard library only),
 shared by the modules later stages add, each under a tag of its own, as `roles/truenas`'s stages are. The plan for
 those stages is in the gitignored `docs/WIREGUARD-PLAN.md` (§0.1). The input checks and the connection run under every
 tag; a restore (`opnsense_restore`) runs first, when asked, so it brings a fresh install back before anything reads
-it, and the backup (`opnsense_backup`) last, so it holds what the stages before it left. The filter
-`opnsense_backup_pick` orders the backups by their revision's time.
+it, the DNS records (`opnsense_dns`) follow the connection, and the backup (`opnsense_backup`) last, so it holds what
+the stages before it left. The filter `opnsense_backup_pick` orders the backups by their revision's time.
 
 ## Variables
 
@@ -86,6 +108,9 @@ it, and the backup (`opnsense_backup`) last, so it holds what the stages before 
 | `opnsense_bootstrap_host`, `opnsense_bootstrap_port` | `""`, `443` | Where a fresh install answers; empty, the router's own address |
 | `opnsense_bootstrap_cert_sha256` | `""` | The fresh install's certificate, once checked, for one run |
 | `opnsense_restore_wait`, `opnsense_restore_poll` | `900`, `15` | Seconds to wait for the router after a restore, and between questions |
+| `opnsense_service_wait` | `30` | Seconds to wait for Unbound to run again after a restart before putting the change back |
+| `opnsense_dns_records` | `null` | DNS records kept among Unbound's host overrides, each `{hostname, domain, address, description}`; null leaves Unbound alone, `[]` deletes the role's own |
+| `opnsense_owner` | `homeserver` | What marks the router's objects as the role's, at the start of their description |
 
 ## Example
 
@@ -99,6 +124,9 @@ opnsense_api_cert_sha256: "AA:BB:...:99"
 opnsense_backup_dir: ~/.opnsense/homeserver
 opnsense_backup_password: "{{ vault_opnsense_backup_password }}"
 opnsense_gui_password: "{{ vault_opnsense_root_password }}"
+# group_vars/router/dns.yml, with a cluster
+opnsense_dns_records:
+  - {hostname: "*", domain: homeserver.internal, address: 192.0.2.40, description: "the apps' domain, to Traefik"}
 ```
 
 `just deploy router -e opnsense_restore=latest` restores the newest backup.
@@ -106,8 +134,8 @@ opnsense_gui_password: "{{ vault_opnsense_root_password }}"
 ## This repo's router
 
 `router.yml` runs the role, and `site.yml` leaves it out. `just check router` is its dry run: the router's release
-against `opnsense_min_version`, its plugins, and its configuration against the newest backup; `just deploy router`
-backs it up when it changed; `-e opnsense_restore=latest` (or a backup's name) restores, `-e
+against `opnsense_min_version`, its plugins, the apps' DNS record, and its configuration against the newest backup;
+`just deploy router` keeps the record and backs the router up when it changed; `-e opnsense_restore=latest` (or a backup's name) restores, `-e
 opnsense_backup_accept=true` keeps a router that does not descend from the newest backup, and `-e
 opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for one run.
 
@@ -129,6 +157,10 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
   `vault_opnsense_root_password` for a restore's login as root. On a fresh install that is the password set in its
   installer, which should be the router's own root password, so that the one in the vault serves both. A fresh
   install's address is `local.yml`'s `opnsense_bootstrap_address`, or else the router's own.
+- `group_vars/router/dns.yml` holds the DNS records: with a cluster (`kubernetes_present`, from
+  `group_vars/all/kubernetes.yml`, and `local.yml`'s `kubernetes_lb_traefik_ip`), `*` under the apps' domain
+  (`kubernetes_domain`, `homeserver.internal` by default) to Traefik's address; without one, none, so a record a
+  cluster left is deleted.
 
 ## Tests
 
@@ -136,8 +168,9 @@ opnsense_bootstrap_cert_sha256=…` pins a fresh install's certificate, each for
 for the router, and the router play's pre-tasks and role, which `tests/policy/test_roles.py` holds to the real play's)
 against
 `tests/integration/fake_opnsense.py`, an HTTPS server written from OPNsense 26.7's source (opnsense/core
-`stable/26.7`: `FirmwareController::infoAction`, `BackupController`'s backups and download, and `www/diag_backup.php`'s
-restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s CSRF check). It listens on two ports, the router's
+`stable/26.7`: `FirmwareController::infoAction`, `BackupController`'s backups and download, Unbound's host overrides
+with their aliases, its reconfigure (ok whether Unbound starts or not) and its status, and `www/diag_backup.php`'s restore behind `www/authgui.inc`'s login form and `www/csrf.inc`'s
+CSRF check). It listens on two ports, the router's
 own address with the pinned certificate and a fresh install's with a certificate of its own, and serves the history,
 the download, the login form, the CSRF check (403 without the session's token) and the Restore page, a wrong key pair
 answered 401. It decrypts an upload with the openssl command, as the router does, answers anything else 404, so an
@@ -145,13 +178,23 @@ unexpected call fails the test, and logs whether each request carried credential
 server whose certificate was not the pinned one. The tests cover the read and the release floor, another certificate,
 no pin, a refused key, no address, the backups (first, unchanged, a new revision, a router that does not descend from
 the newest backup) and the restores (onto the router as it is known, onto one that runs the backup already, onto a
-fresh install, a wrong root password, an interface mismatch); no password, key or secret the configuration holds may
-reach Ansible's output.
+fresh install, a wrong root password, an interface mismatch, the record of a restart Unbound is owed deleted by a
+restore), and the DNS record (added, unchanged, drift corrected keeping an alias made by hand on it, deleted without a
+cluster but not while it carries that alias, an override made by hand left alone; refused for a DHCP domain; put back
+when Unbound does not start, its restart still owed when Unbound does not start again either; cut off after saving and
+before Unbound's restart, which the next run makes, its dry run saying so); no password, key or secret the
+configuration holds may reach Ansible's output.
 
-`tests/unit/test_opnsense_client.py` covers the client, `opnsense_info`'s parsing, the encrypted format against the
-openssl command both ways, and the web pages' parsing; `tests/unit/test_opnsense_filters.py` the backups' names and
-order. `tests/policy/test_roles.py` runs the play's argument-spec pass and checks each of `router_settings_error`'s
-refusals and the inventory without the `router` group.
+`tests/unit/test_opnsense_client.py` covers the client, the router's refusals it names (a refused key, a page's
+privilege lacking, "Deny config write"), `opnsense_info`'s parsing, the encrypted format against the openssl command
+both ways, the web pages' parsing, and the wait for a service's status; `tests/unit/test_opnsense_filters.py` the
+backups' names and order; `tests/unit/test_opnsense_unbound.py` the DNS records' plan and refusals (the router's own
+domain, a DHCP domain, an override or an alias inside the domain), the domains read from the router's newest revision,
+and the restart the record of an earlier run owes (none, the role's, unreadable, or not the role's);
+`tests/unit/test_opnsense_record.py` the records beside the backups, synced before their rename.
+`tests/policy/test_roles.py` runs the play's argument-spec pass, the DNS records with and without a cluster, and
+checks each of `router_settings_error`'s refusals, a misspelt cluster section (which would read as no cluster and
+delete the record), and the inventory without the `router` group.
 
 ## Reference
 

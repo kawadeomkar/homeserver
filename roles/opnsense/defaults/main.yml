@@ -47,3 +47,14 @@ opnsense_bootstrap_cert_sha256: ""
 # How long to wait for the router to come back on its address after a restore, and how often to ask, in seconds.
 opnsense_restore_wait: 900
 opnsense_restore_poll: 15
+# How long to wait for a service the role restarts, Unbound's, to run again before putting its change back, in
+# seconds: the restart answers before the service is up.
+opnsense_service_wait: 30
+# ------------------------------------------------------------------------- DNS ---
+# The router's DNS records this role keeps among Unbound's host overrides, each {hostname, domain, address,
+# description}; a hostname of "*" is every name under the domain. Null leaves Unbound alone; an empty list deletes
+# the role's own records. Changing them restarts Unbound: a few seconds without DNS on the LAN.
+opnsense_dns_records: null
+# What marks the router's objects as this role's own, at the start of their description: the role never changes or
+# deletes any other.
+opnsense_owner: homeserver

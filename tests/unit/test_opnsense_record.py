@@ -1,0 +1,64 @@
+"""roles/opnsense's records beside the backups (module_utils/opnsense_record.py), in process: written whole and synced
+before the rename, owner-only, read back, and forgotten."""
+
+import importlib.util
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+ROLE = Path(__file__).resolve().parents[2] / "roles" / "opnsense"
+spec = importlib.util.spec_from_file_location("opnsense_record", ROLE / "module_utils" / "opnsense_record.py")
+record = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(record)
+
+
+def test_a_record_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    """A machine that loses power after the rename must find the new record whole: the temporary file is synced
+    first, then renamed, then the directory synced."""
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(handle):
+        events.append(("fsync", "dir" if stat.S_ISDIR(os.fstat(handle).st_mode) else "file"))
+        real_fsync(handle)
+
+    def replace(source, target):
+        events.append(("replace", Path(source).name.startswith(".record-")))
+        real_replace(source, target)
+
+    monkeypatch.setattr(record.os, "fsync", fsync)
+    monkeypatch.setattr(record.os, "replace", replace)
+    path = tmp_path / "backups" / "dns-restart.json"
+    record.write(str(path), {"restart": ["Unbound"]}, "writing")
+    assert events == [("fsync", "file"), ("replace", True), ("fsync", "dir")]
+    written = json.loads(path.read_text())
+    assert written["restart"] == ["Unbound"] and written["phase"] == "writing" and written["phases"][0][0] == "writing"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert [p.name for p in path.parent.iterdir()] == ["dns-restart.json"]
+
+
+def test_a_failed_write_leaves_the_old_record_and_no_temporary_file(tmp_path, monkeypatch):
+    path = tmp_path / "takeover.json"
+    record.write(str(path), {"backup": "config-1.xml"}, "writing")
+    before = path.read_text()
+
+    def replace(source, target):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(record.os, "replace", replace)
+    with pytest.raises(record.RecordError, match=r"writing the record .* failed"):
+        record.write(str(path), {"backup": "config-1.xml"}, "serving")
+    assert path.read_text() == before and [p.name for p in tmp_path.iterdir()] == ["takeover.json"]
+
+
+def test_load_and_forget(tmp_path):
+    path = tmp_path / "restart.json"
+    assert record.load(str(path), "the record") is None and record.load("", "the record") is None
+    path.write_text("{")
+    with pytest.raises(record.RecordError, match=r"the record .* cannot be read"):
+        record.load(str(path), "the record")
+    assert record.forget(str(path)) == "" and not path.exists()
+    assert record.forget(str(path)) == "" and record.forget("") == ""
