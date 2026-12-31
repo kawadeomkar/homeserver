@@ -137,3 +137,11 @@
 - name: restore | Remember that the router runs a restored configuration
   ansible.builtin.set_fact:
     opnsense_restored: "{{ _opnsense_restore_result.restored | default(false) }}"
+
+# A DNS run cut off before it restarted Unbound leaves dns-restart.json, so the next run restarts it with what is saved.
+# The router rebooted into the backup, which started Unbound with what it saved.
+- name: restore | Delete an interrupted DNS run's record of the restart it left, which the reboot made
+  ansible.builtin.file:
+    path: "{{ opnsense_backup_dir | expanduser }}/dns-restart.json"
+    state: absent
+  when: opnsense_restored | bool
