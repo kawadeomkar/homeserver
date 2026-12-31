@@ -8,7 +8,9 @@ a reboot (L7), the fallback, which deletes the record (L8), the refusals (L9), t
 from the record (L11), the apps' domain (L12), a real put-back (L13), a takeover killed after ISC stopped (L14) and a
 reboot after a failed removal (L15). L13 to L15 start from ISC's DHCP, restored from the last record's backup.
 L16, the NAT plan's lab test, keeps the rule for direct tailnet connections under its own tag, whatever the DHCP is:
-added, a second run, drift set back, turned off; after L1 alone it runs too (-k 'l1_ or l16').
+added, a second run, drift set back, turned off; after L1 alone it runs too (-k 'l1_ or l16'). L17, after L16, has
+tailscaled's traffic on the router's pf: the states made before the rule dropped by the next run, and those each of
+the role's changes makes stale (-k 'l1_ or l16 or l17').
 
 Run, on the testing VM only: pytest tests/integration/test_router_lab.py --router-lab -x
 Without --router-lab every test here is skipped (conftest.py), so just test and CI never boot the lab.
@@ -23,6 +25,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -659,6 +662,7 @@ def test_l15_a_reboot_after_a_failed_removal(lab):
 # The NAT plan's lab test (docs/OPNSENSE-NAT-PLAN.md): the stage alone, by its tag, with the privileges it reaches.
 NAT = ("--tags", "opnsense_nat")
 SNAT = ("page-filter-snat-api", "Firewall: NAT: Source NAT")
+STATES = ("page-diagnostics-showstates", "Diagnostics: Show States")
 MARKER = "homeserver: tailnet direct connections (roles/opnsense)"
 
 
@@ -693,13 +697,13 @@ def loaded(lab):
 
 
 def test_l16_the_rule_for_direct_tailnet_connections_is_added_kept_set_back_and_turned_off(lab):
-    # The privilege, granted as root by the role, the stage's alone.
+    # The privileges, granted as root by the role, the stage's alone: its rule's, and the states', which L17 uses.
     with pytest.raises(router_lab.api.OPNsenseAuthError):
         key_api(lab).get("/api/firewall/source_nat/get")
     rc, out = play(lab, args=NAT, **direct(lab))
-    assert rc != 0 and f"lacks {SNAT[1]}" in out, out[-3000:]
+    assert rc != 0 and f"lacks {SNAT[1]}, {STATES[1]}" in out, out[-3000:]
     rc, out = play(lab, args=GRANT, opnsense_grant_privileges=True, **direct(lab))
-    assert rc == 0 and f"Granted {router_lab.LAB_USER} {SNAT[1]}" in out, out[-3000:]
+    assert rc == 0 and f"Granted {router_lab.LAB_USER} {SNAT[1]}, {STATES[1]}" in out, out[-3000:]
     mode, before = snat_mode(lab), snat_rules(lab)
     print(f"L16: outbound NAT {mode}, {len(before)} source NAT rules; pf runs:\n{pf_nat(lab)}")
     assert mode == "automatic" and ours(lab) == [] and loaded(lab) == []
@@ -756,3 +760,151 @@ def test_l16_the_rule_for_direct_tailnet_connections_is_added_kept_set_back_and_
     rc, out = play(lab, args=NAT, opnsense_tailscale_direct=False, **direct(lab))
     assert rc == 0 and changed(out) == 0 and "the role's rule is off." in out, out[-3000:]
     print(f"L16: turned off, pf runs:\n{pf_nat(lab)}")
+
+
+# L17: the states the rule's source made before it, on the real router's pf. tailscaled on the Proxmox host is a
+# sender in the host's namespace on the lab's LAN, from its address and port 41641 to two peers every 2 s, which keeps
+# its states alive as tailscaled's traffic does; the peers are echo servers on the testing VM, at RFC 5737 addresses on
+# a dummy interface, which the router's WAN reaches through QEMU's user networking, so nothing leaves the testing VM.
+PEERS = (("198.51.100.7", 3478), ("203.0.113.7", 41641))
+OUTSIDE_DEV = "lab-peers"
+SENDER = """# lab-tailscaled: the host's tailnet port, kept busy
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], int(sys.argv[2])))
+s.settimeout(0.2)
+peers = [(a, int(p)) for a, p in (t.rsplit(":", 1) for t in sys.argv[3:])]
+while True:
+    for peer in peers:
+        try:
+            s.sendto(b"ping", peer)
+        except OSError:
+            pass
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        try:
+            s.recvfrom(2048)
+        except OSError:
+            pass
+"""
+
+
+@contextlib.contextmanager
+def tailscaled(lab):
+    """The host at its address on the lab's prefix, sending from port 41641 to PEERS until the block ends."""
+    sh, stop = router_lab.sh, threading.Event()
+    if not Path(f"/sys/class/net/{OUTSIDE_DEV}").exists():
+        sh("ip", "link", "add", OUTSIDE_DEV, "type", "dummy", sudo=True)
+    for address, _ in PEERS:
+        sh("ip", "addr", "replace", f"{address}/32", "dev", OUTSIDE_DEV, sudo=True)
+    sh("ip", "link", "set", OUTSIDE_DEV, "up", sudo=True)
+
+    def echo(address, port):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+            server.bind((address, port))
+            server.settimeout(0.5)
+            while not stop.is_set():
+                with contextlib.suppress(OSError):
+                    data, peer = server.recvfrom(2048)
+                    server.sendto(data, peer)
+
+    for peer in PEERS:
+        threading.Thread(target=echo, args=peer, daemon=True).start()
+    # The host's namespace, its DHCP client stopped: the host's address, fixed, as the home host's is.
+    host = lab.client("pve")
+    if host.pidfile.exists():
+        sh("kill", host.pidfile.read_text().strip(), sudo=True, check=False)
+        host.pidfile.unlink(missing_ok=True)
+    sh("ip", "-n", host.ns, "addr", "flush", "dev", host.dev, sudo=True)
+    sh("ip", "-n", host.ns, "addr", "add", f"{lab.host(20)}/{lab.network.prefixlen}", "dev", host.dev, sudo=True)
+    sh("ip", "-n", host.ns, "route", "replace", "default", "via", lab.router.host, sudo=True)
+    peers = [f"{address}:{port}" for address, port in PEERS]
+    command = ["ip", "netns", "exec", host.ns, "timeout", "1800", "python3", "-c", SENDER, lab.host(20), "41641"]
+    sender = subprocess.Popen(["sudo", "-n", *command, *peers], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        yield
+    finally:
+        stop.set()
+        # A pattern its own command line does not hold, so pkill's sudo is not among what it stops.
+        sh("pkill", "-f", "lab-tailscale[d]", sudo=True, check=False)
+        sender.wait(timeout=30)
+        sh("ip", "link", "del", OUTSIDE_DEV, sudo=True, check=False)
+
+
+def tailnet_states(lab):
+    """{id: outside port} of the router's outbound states from the host's tailnet port, as the role's key lists them."""
+    phrase = {"searchPhrase": f"{lab.host(20)}:41641", "rowCount": 500, "current": 1}
+    rows = key_api(lab).post("/api/diagnostics/firewall/query_states", phrase)["rows"]
+    return {r["id"]: r["src_port"] for r in rows if r.get("direction") == "out" and r.get("nat_addr") == lab.host(20)}
+
+
+def settled(lab, timeout=60):
+    """The host's outbound states once there is one for each peer."""
+    deadline = time.monotonic() + timeout
+    while True:
+        found = tailnet_states(lab)
+        if len(found) == len(PEERS) or time.monotonic() > deadline:
+            return found
+        time.sleep(2)
+
+
+def dropped_states(out):
+    said = re.search(r"(would drop|dropped) (?:the )?(\d+) states? from \S+", out)
+    return (said[1], int(said[2])) if said else None
+
+
+def test_l17_states_made_before_the_rule_are_dropped_and_tailscaled_gets_one_outside_port(lab):
+    """The home router after the NAT stage as merged: the rule loaded while tailscaled's states, made before it, kept a
+    port each. A run with nothing else to change drops them, its dry run dropping none; the next states share one
+    port; a rerun changes nothing. Then the role's own changes, the rule turned off and on: each drops the states that
+    held the mapping from before it."""
+    (rule,) = ours(lab)
+    assert rule["enabled"] == "0" and loaded(lab) == [], "L17 runs after L16, which turns the rule off"
+    with tailscaled(lab):
+        before = settled(lab)
+        print(f"L17: before the rule, the host's outbound states and their outside ports: {before}")
+        assert len(before) == len(PEERS) and len(set(before.values())) == len(PEERS), before
+
+        # Turned on and applied as the stage merged in #191 did: the states pf holds keep their ports.
+        web = lab.router.root()
+        assert web.post(f"/api/firewall/source_nat/toggle_rule/{rule['@uuid']}/1").get("result") == "Enabled"
+        assert web.post("/api/firewall/source_nat/apply").get("status", "").strip() == "OK"
+        (line,) = loaded(lab)
+        assert line.endswith("endpoint-independent"), line
+        time.sleep(6)
+        assert tailnet_states(lab) == before, "pf translates a connection only when it makes its state"
+
+        rc, out = play(lab, check=True, args=NAT, **direct(lab))
+        assert rc == 0 and dropped_states(out) == ("would drop", 2), out[-3000:]
+        assert f"made before the rule: they map to {len(PEERS)} outside ports" in out, out[-3000:]
+        assert tailnet_states(lab) == before
+
+        rc, out = play(lab, args=NAT, **direct(lab))
+        assert rc == 0 and changed(out) >= 1 and dropped_states(out) == ("dropped", 2), out[-3000:]
+        assert "The router keeps the rule for direct tailnet connections" in out, out[-3000:]
+        after = settled(lab)
+        print(f"L17: after the run, the host's outbound states and their outside ports: {after}")
+        assert not set(after) & set(before) and len(after) == len(PEERS), after
+        assert len(set(after.values())) == 1, f"Endpoint Independent maps the source to one port: {after}"
+
+        rc, out = play(lab, args=NAT, **direct(lab))
+        assert rc == 0 and changed(out) == 0 and dropped_states(out) is None, out[-3000:]
+        assert tailnet_states(lab) == after
+
+        # The role's own change, the rule turned off: the states held its mapping, and the next get a port each.
+        rc, out = play(lab, args=NAT, opnsense_tailscale_direct=False, **direct(lab))
+        assert rc == 0 and "turned the role's rule off" in out and dropped_states(out) == ("dropped", 2), out[-3000:]
+        assert "which held the mapping from before the change" in out, out[-3000:]
+        off = settled(lab)
+        print(f"L17: the rule turned off, the host's outbound states and their outside ports: {off}")
+        assert not set(off) & set(after) and len(set(off.values())) == len(PEERS), off
+
+        # And on again: the states made while it was off are dropped, and the next share one port again.
+        rc, out = play(lab, args=NAT, **direct(lab))
+        assert rc == 0 and "Set the rule for direct tailnet connections back" in out, out[-3000:]
+        assert dropped_states(out) == ("dropped", 2), out[-3000:]
+        on = settled(lab)
+        print(f"L17: the rule turned on, the host's outbound states and their outside ports: {on}")
+        assert not set(on) & set(off) and len(set(on.values())) == 1, on
+        rc, out = play(lab, args=NAT, **direct(lab))
+        assert rc == 0 and changed(out) == 0 and dropped_states(out) is None, out[-3000:]
