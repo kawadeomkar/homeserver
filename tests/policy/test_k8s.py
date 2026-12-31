@@ -854,9 +854,10 @@ def cluster_secret_readers(objects):
     }
 
 
-def test_few_read_every_secret():
+def test_few_read_every_secret_the_charts_included():
     """Grafana's chart once gave its LAN-facing pod every Secret, and kube-state-metrics lists them all for its
-    metrics: both are narrowed in their HelmRelease's values, and a chart bump that widens one fails here."""
+    metrics: both are narrowed in their HelmRelease's values, and a chart bump that widens one fails here, in just lint
+    charts, which renders the charts and picks its tests by the word chart in their names."""
     readers = cluster_secret_readers(manifests() + rendered())
     wrong = sorted(r for r in readers if r.split("/")[0] not in {"kube-system", "flux-system"})
     assert sorted(set(wrong) - CLUSTER_SECRET_READERS) == [], (
