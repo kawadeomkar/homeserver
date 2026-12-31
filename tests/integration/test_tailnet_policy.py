@@ -11,10 +11,10 @@ login and an extra that would replace the project's entry are refused.
 With the client: a tailnet whose policy carries no marker is refused, then taken over with tailscale_policy_overwrite,
 the old policy backed up and the console's lock turned on; the second run writes nothing; a dry run reads with a
 read-only token, has Tailscale check the policy and writes nothing; a save "in the console" (the fake's state changed
-between runs) is refused; a policy whose tests fail, a write that finds the policy changed since its read (412) and a
-wrong client each stop the run with Tailscale's message and write nothing; a backup is written back on request, and
-never another setup's; a lock Tailscale refuses is reported, not a failure. The secret and the tokens never reach
-Ansible's output.
+between runs) is refused, and so is another setup's, naming each setup by its directory's hash, never its address; a
+policy whose tests fail, a write that finds the policy changed since its read (412) and a wrong client each stop the run
+with Tailscale's message and write nothing; a backup is written back on request, and never another setup's; a lock
+Tailscale refuses is reported, not a failure. The secret and the tokens never reach Ansible's output.
 
 Run: just test idempotence
 """
@@ -39,6 +39,9 @@ from test_idempotence import expect, free_port, next_steps, run  # noqa: E402
 
 PLAYBOOK = "tailnet.yml"
 HOST = "localhost"
+# The name each test address gives its setup: its directory's under ~/.tailscale/homeserver, and the setup a refusal
+# names.
+NAMES = {"192.0.2.20": "2d459f9e8eb3", "192.0.2.30": "a0c2b533f88e"}
 # Markers the policy holds that must never be printed: the login, and the ipset no message names.
 LOGIN = "owner-login-sentinel@example.com"
 IPSET = "ipset:lan-but-nas"
@@ -104,6 +107,7 @@ def test_each_setup_has_a_directory_of_its_own_whose_path_names_no_address(tmp_p
     mine = policy.parent
     (theirs,) = [d for d in found if d != mine]
     for directory, address in ((mine, "192.0.2.20"), (theirs, "192.0.2.30")):
+        assert directory.name == NAMES[address], directory
         assert (directory / "setup").read_text() == f"{address}\n"
         assert stat.S_IMODE((directory / "setup").stat().st_mode) == 0o600
         assert f"// homeserver marker: setup={address} sha256=" in (directory / "policy.hujson").read_text()
@@ -338,10 +342,16 @@ def test_a_save_in_the_console_is_refused_and_the_overwrite_takes_it_over(api, t
     assert "randomizeClientPort" not in api.state()["policy"]
 
 
-def test_another_setup_s_policy_is_refused(api, tmp_path):
+def test_another_setup_s_policy_is_refused_naming_each_setup_as_its_directory(api, tmp_path):
     expect(written(api, tmp_path, tailscale_policy_overwrite=True), HOST, True, "the takeover")
+    api.calls()
     rc, _, out = written(api, tmp_path, proxmox_address="192.0.2.30", tailscale_policy_dir=str(tmp_path / "other"))
-    assert rc != 0 and "was written by the setup whose Proxmox host is 192.0.2.20, not this one's (192.0.2.30)" in out
+    first, second = NAMES["192.0.2.20"], NAMES["192.0.2.30"]
+    named = f"was written by another setup, {first}, not this one, {second} (each named by"
+    assert rc != 0 and named in out, out[-3000:]
+    refusal = [line for line in out.splitlines() if "was written by another setup" in line]
+    assert len(refusal) == 2 and not any("192.0.2" in line for line in refusal), "the refusal names no address"
+    assert ("POST", "/tailnet/-/acl", "policy_file") not in calls(api), "nothing was written"
 
 
 def test_a_policy_tailscale_refuses_is_never_written(api, tmp_path):

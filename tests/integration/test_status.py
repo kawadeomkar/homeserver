@@ -1393,6 +1393,40 @@ def test_a_directory_another_setup_claims_says_nothing_of_when_this_setup_wrote(
         api.stop()
 
 
+def test_another_setup_s_policy_is_named_by_its_hash_never_its_address(tree, tmp_path):
+    """A policy another setup wrote, read by just status: the Policy line and the item under ATTENTION name that setup
+    as its directory is named, by a short hash of its Proxmox host's address, never by the address."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    work = tmp_path / "api-certificates"
+    work.mkdir()
+    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
+    try:
+        env = environment(tree, state, **tailscale_environment(tailscale))
+        env["PATH"] = env["PATH"].replace(
+            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+        )
+        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": "owner@example.com", **api.vars()}
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
+        cmd += ["-e", extra_vars(tree, **given, tailscale_policy_overwrite=True, proxmox_address="192.0.2.30")]
+        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
+        proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
+        cmd += ["-e", extra_vars(tree, **given)]
+        proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        found = report_of(tree)["tailscale"]["policy"]
+        assert (found["state"], found["kind"], found["setup"]) == ("refused", "another", "a0c2b533f88e"), found
+        said = [line for line in proc.stdout.splitlines() if "another setup" in line]
+        assert len(said) == 2 and all("a0c2b533f88e" in line for line in said), said
+        assert not any("192.0.2.30" in line for line in said), "the other setup is never named by its address"
+    finally:
+        api.stop()
+
+
 # What just status may call on the NAS, reads alone: roles/truenas's status entry point, truenas_info with its status
 # option, whose one pool.snapshot.query reads the enabled Time Machine shares' snapshots together, by name alone, and
 # whose last reads, the disks' temperatures, the NFS clients and the PCs' backup files, may each fail without the NAS

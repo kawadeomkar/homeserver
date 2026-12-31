@@ -539,6 +539,13 @@ def marker(setup, data):
     return f"// homeserver marker: setup={setup} sha256={digest(data)}"
 
 
+def setup_name(address):
+    """The name a setup goes by wherever the role prints one: the first 12 hex digits of the SHA-256 of its Proxmox
+    host's address, as defaults/main.yml names its directory, so no path or message carries the address. It is no
+    secret: an address on a LAN is found from it in moments."""
+    return hashlib.sha256(str(address).strip().encode()).hexdigest()[:12]
+
+
 def read_marker(hujson_text):
     """(setup, sha256) from a policy's marker line, or None without one."""
     found = MARKER.search(hujson_text or "")
@@ -675,8 +682,9 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
         kind, why = (
             "another",
             (
-                f"was written by the setup whose Proxmox host is {found[0]}, not this one's ({setup}): a write would "
-                "replace that setup's entries"
+                f"was written by another setup, {setup_name(found[0])}, not this one, {setup_name(setup)} (each named "
+                "by a hash of its Proxmox host's address, the name of its directory under ~/.tailscale/homeserver): a "
+                "write would replace that setup's entries"
             ),
         )
     elif found[1] != digest(live):
@@ -684,7 +692,7 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
         why = "was saved elsewhere since this project wrote it (in the console, or through the API by another tool)"
     else:
         return result
-    result.update(action="refuse", kind=kind, setup=found[0] if found else "")
+    result.update(action="refuse", kind=kind, setup=setup_name(found[0]) if found else "")
     result["why"] = (
         f"The tailnet's policy {why}. Move what you mean to keep into tailscale_policy_extra in "
         'group_vars/all/local.yml (roles/tailscale_policy/README.md, "Your own entries") until just check tailnet '

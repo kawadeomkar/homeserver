@@ -103,9 +103,11 @@ first 12 hex digits of the SHA-256 of `tailscale_policy_proxmox_address`, so two
 each other's policy, and a restore never finds another setup's backup. The hash keeps the address out of every path the
 role and `just status` print; it is no secret, since an address on a LAN is found from it in moments. The directory's
 `setup` file, 0600, names its setup by that address, as the marker does: written by the first run there, never
-rewritten, never printed. A run whose `tailscale_policy_proxmox_address` is another is refused by the role's first
-task, before it renders, backs up or restores anything, in a message that names no address: that is what two setups
-given the same `tailscale_policy_dir` in `local.yml` meet. The `setup` files say which directory is which.
+rewritten, never printed. A run whose `tailscale_policy_proxmox_address` is another is refused by the role's first task,
+before it renders, backs up or restores anything, in a message that names no address: that is what two setups given the
+same `tailscale_policy_dir` in `local.yml` meet. The `setup` files say which directory is which. The hash is how the
+role names a setup wherever it names one: a refusal of a policy another setup wrote (step 4 of the write) and
+`just status` give both setups' hashes, never their addresses.
 
 **The marker** is the header's last line, `// homeserver marker: setup=<address> sha256=<hash>`: the setup that wrote
 the policy, named by its Proxmox host's LAN address (`tailscale_policy_proxmox_address`, which every setup has, where a
@@ -126,11 +128,11 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
 3. **What to do**, by parsed content, never text (`filter_plugins/tailscale_policy.py`'s `tailscale_policy_plan`): the
    same as the render, nothing (the second run's idempotence); else a write, shown by section and entry (`- ` out,
    `+ ` in), never the policy whole.
-4. **A refusal** of a live policy with no marker (written by hand, the first run on a tailnet), another setup's marker,
-   or a marker whose hash it no longer has (saved in the console, or by another tool, since). The run stops, having
-   shown what the write would change, and says to move what is meant to stay into `tailscale_policy_extra` until
-   `just check tailnet` shows only what is meant to change, then to run `just deploy tailnet -e
-   tailscale_policy_overwrite=true` once.
+4. **A refusal** of a live policy with no marker (written by hand, the first run on a tailnet), another setup's marker
+   (each setup named by the hash its directory is named by), or a marker whose hash it no longer has (saved in the
+   console, or by another tool, since). The run stops, having shown what the write would change, and says to move what
+   is meant to stay into `tailscale_policy_extra` until `just check tailnet` shows only what is meant to change, then to
+   run `just deploy tailnet -e tailscale_policy_overwrite=true` once.
 5. **Tailscale's check**: `POST /acl/validate` with the new policy, which always answers 200: `{}` or nothing is good,
    anything else Tailscale's message (a failing test with its user and error), and the run stops.
 6. **A backup** of the live policy's HuJSON text, before the write, to `<tailscale_policy_dir>/backups/<UTC
@@ -271,10 +273,10 @@ and the `ETag` after a write.
 ## Tests
 
 `tests/unit/test_tailscale_policy_filters.py` renders each of the runbook's variants (routes and a NAS, routes without
-one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the
-same data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused
-against its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by
-each rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
+one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the same
+data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused against
+its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by each
+rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
 `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, two
@@ -283,17 +285,18 @@ repository, one another setup's `setup` file names and a route the host's play r
 written. With the client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on loopback with a CA of
 the test's own, written from the answers above): a hand-written policy refused, then taken over with the switch, backed
 up and locked, and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the
-console, another setup's marker, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each
-with its message and nothing written, a failed write's backup left `.pending` and passed over by `latest`; a backup
-written back, by its name however the directory is spelt, and one cut short refused with the role's own message; NEXT
-STEPS after a dry run naming its switch, or the backup it found; a second setup's `latest` finding none of the first's
-backups, and refused before any call when given the first's directory; a lock with no link to give left alone, a second
-run changing nothing; and no call at all without the client. The secret and the tokens never reach the output.
-`tests/integration/test_status.py` reads the policy through `just status`'s play against the same
-fake, refused, taken over, matching and saved since, with three reads each and nothing written, and says when the
-policy was last written after a write that failed, and nothing of it from a directory another setup's file names.
-`tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that
-`proxmox.yml` stops at this play's refusal of such a route, before the host's play starts.
+console, another setup's marker, named by its hash and never its address, a policy whose tests fail, a 412, a wrong
+client, a rate limit and a refused lock, each with its message and nothing written, a failed write's backup left
+`.pending` and passed over by `latest`; a backup written back, by its name however the directory is spelt, and one cut
+short refused with the role's own message; NEXT STEPS after a dry run naming its switch, or the backup it found; a
+second setup's `latest` finding none of the first's backups, and refused before any call when given the first's
+directory; a lock with no link to give left alone, a second run changing nothing; and no call at all without the client.
+The secret and the tokens never reach the output. `tests/integration/test_status.py` reads the policy through
+`just status`'s play against the same fake, refused, taken over, matching and saved since, with three reads each and
+nothing written, names another setup's policy by its hash, never its address, and says when the policy was last written
+after a write that failed, and nothing of it from a directory another setup's file names. `tests/policy/test_roles.py`
+checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that `proxmox.yml` stops at this
+play's refusal of such a route, before the host's play starts.
 
 ## Reference
 

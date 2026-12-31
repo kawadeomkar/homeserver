@@ -3597,12 +3597,12 @@ def policy(state, **more):
             ],
         ),
         (
-            policy("refused", kind="another", setup="192.0.2.21"),
-            " Policy     another setup's (192.0.2.21), the next run refuses it",
+            policy("refused", kind="another", setup="a0c2b533f88e"),
+            " Policy     another setup's (a0c2b533f88e), the next run refuses it",
             [
                 (
                     "todo",
-                    f"the tailnet's policy was written by another setup, whose Proxmox host is 192.0.2.21: {STAYS}",
+                    f"the tailnet's policy was written by another setup, a0c2b533f88e: {STAYS}",
                     "just check tailnet",
                 )
             ],

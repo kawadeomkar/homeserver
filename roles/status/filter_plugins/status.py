@@ -2513,7 +2513,7 @@ def _policy_attention(policy, commands):
         since = f" {_written(policy)}" if _written(policy) else ""
         text = f"the tailnet's policy was saved in the console since this setup wrote it{since}"
     elif kind == "another":
-        text = f"the tailnet's policy was written by another setup, whose Proxmox host is {policy.get('setup')}"
+        text = f"the tailnet's policy was written by another setup, {policy.get('setup')}"
     else:
         text = "the tailnet's policy was written by hand, not by this project"
     return [_item("todo", "tailscale", f"{text}: the next run refuses it {stays}", check)]

@@ -544,7 +544,8 @@ def test_a_policy_the_role_wrote_is_left_alone_or_rewritten():
         pytest.param(
             tp.policy_text(inputs(proxmox_address="192.0.2.30")),
             {"acls": []},
-            "was written by the setup whose Proxmox host is 192.0.2.30, not this one's (192.0.2.20)",
+            "was written by another setup, a0c2b533f88e, not this one, 2d459f9e8eb3 (each named by a hash of its "
+            "Proxmox host's address, the name of its directory under ~/.tailscale/homeserver)",
             id="another-setup",
         ),
         pytest.param(live()[0], live(randomizeClientPort=True)[1], "was saved elsewhere since", id="saved-elsewhere"),
@@ -554,6 +555,7 @@ def test_a_policy_saved_elsewhere_is_refused_unless_overwritten_or_restored(live
     plan = tp.plan(live_text, live_data, inputs())
     assert plan["action"] == "refuse" and plan["why"].startswith(f"The tailnet's policy {why}"), plan["why"]
     assert "just deploy tailnet -e tailscale_policy_overwrite=true" in plan["why"]
+    assert "192.0.2" not in plan["why"] + plan["setup"], "a refusal names no address"
     assert tp.plan(live_text, live_data, inputs(), overwrite=True)["action"] == "write"
     backup = '// An old backup.\n{"grants": [],}\n'
     restore = tp.plan(live_text, live_data, inputs(), restore=backup)
@@ -561,6 +563,12 @@ def test_a_policy_saved_elsewhere_is_refused_unless_overwritten_or_restored(live
     assert restore["ours"] is False, "no marker: the next run refuses what was restored"
     ours = tp.plan(live_text, live_data, inputs(), restore=live()[0])
     assert ours["action"] == "write" and ours["ours"] is True, "this setup's own write: the next run writes anew"
+
+
+def test_a_setup_is_named_as_its_directory_is():
+    """defaults/main.yml names the directory with Ansible's hash filter, (address | trim | hash('sha256'))[:12]; these
+    are what that gave for the two addresses on a testing VM."""
+    assert tp.setup_name("192.0.2.20") == "2d459f9e8eb3" and tp.setup_name(" 192.0.2.30\n") == "a0c2b533f88e"
 
 
 def test_a_backup_that_does_not_parse_is_refused():
@@ -665,7 +673,8 @@ def test_status_says_what_the_next_run_would_do():
     edited = live.replace('"tests": [', '"randomizeClientPort": true,\n  "tests": [', 1)
     assert tp.status(TOKEN, answered(edited), LOCKED, inputs())["kind"] == "edited"
     another = tp.status(TOKEN, answered(live), LOCKED, inputs(proxmox_address="192.0.2.30"))
-    assert (another["state"], another["kind"], another["setup"]) == ("refused", "another", "192.0.2.20")
+    assert (another["state"], another["kind"], another["setup"]) == ("refused", "another", "2d459f9e8eb3")
+    assert "192.0.2" not in json.dumps(another), "another setup is named by its hash, never its address"
     hand = tp.status(TOKEN, answered('{"grants": []}'), LOCKED, inputs())
     assert (hand["state"], hand["kind"]) == ("refused", "unmarked")
 
