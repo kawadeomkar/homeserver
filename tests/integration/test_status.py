@@ -412,7 +412,7 @@ def tree(tmp_path):
     """The repository's playbooks, roles, group_vars, callback and justfile, with a Proxmox-only cluster's local.yml,
     the cluster's credentials in a directory of their own, and the fake cluster's state beside the fake host's."""
     root = example_tree(tmp_path / "tree", PROXMOX_ONLY_CLUSTER_LOCAL_YML)
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()
@@ -1379,7 +1379,7 @@ def nas_tree(tmp_path):
     """local.yml.example's setup, a NAS, a cluster and Home Assistant, with the cluster's credentials and state as
     the tree fixture has them."""
     root = example_tree(tmp_path / "tree")
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()
@@ -2028,7 +2028,7 @@ SETUPS = {
 def test_each_setup_reports_what_it_has(setup, nas, tmp_path):
     local_yml, sections, attention, code = SETUPS[setup]
     root = example_tree(tmp_path / "tree", local_yml)
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()

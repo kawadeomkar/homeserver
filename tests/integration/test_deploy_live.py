@@ -211,7 +211,7 @@ def scale_tree(tmp_path):
     """The repository's playbooks, roles, plugins, justfile and the scripts just's playbook recipes run, with
     test_status.py's Proxmox-only cluster and Home Assistant: the host's state, the cluster's and its credentials."""
     root = example_tree(tmp_path / "tree", PROXMOX_ONLY_CLUSTER_LOCAL_YML)
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "scripts" / "init").mkdir(parents=True)
     shutil.copy(ROOT / "scripts" / "run_log.py", root / "scripts")

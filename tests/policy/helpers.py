@@ -83,7 +83,9 @@ def example_tree(tmp_path, local_yml=None):
     ansible.cfg that names no vault password file."""
     for name in ["roles", "group_vars", "filter_plugins"]:
         shutil.copytree(
-            ROOT / name, tmp_path / name, ignore=shutil.ignore_patterns("local.yml", "local.vault.yml", "vault.yml")
+            ROOT / name,
+            tmp_path / name,
+            ignore=shutil.ignore_patterns("local.yml", "local.vault.yml", "vault.yml", "__pycache__"),
         )
     for playbook in ROOT.glob("*.yml"):
         shutil.copy(playbook, tmp_path)
