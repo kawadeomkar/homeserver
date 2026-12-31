@@ -90,6 +90,8 @@ ACL = (
     ("/api/core/backup/", "page-diagnostics-configurationhistory"),
     ("/api/unbound/", "page-services-unbound"),
     ("/api/dnsmasq/", "page-services-dnsforwarder"),
+    # "Lobby: Dashboard": the dashboard's system_* reads, which just status reads (opnsense_status).
+    ("/api/diagnostics/system/system_", "page-system-login-logout"),
 )
 # The fields of Dnsmasq's hosts and ranges and of Unbound's forwards, as the models name them, with their defaults.
 DNSMASQ_HOST = {"host": "", "domain": "", "local": "0", "ip": "", "cnames": "", "client_id": "", "hwaddr": ""}
@@ -568,12 +570,135 @@ def firmware_info(state):
             "product_nickname": "Sensible Shrike",
             "product_series": state["series"],
             "product_version": state["version"],
-            "product_latest": state["version"],
+            "product_latest": router_status(state)["latest"] or state["version"],
             # The real record names its mirror; the role must never return it.
             "product_mirror": "https://pkg.opnsense.org/${ABI}",
-            "product_check": None,
+            # The last update check's answer (/tmp/pkg_upgrade.json), None until the router checks after a boot.
+            "product_check": router_status(state)["product_check"],
         },
     }
+
+
+# What just status reads of the router that the role's stages never do (opnsense_status): its uptime, load, memory and
+# file systems, its clock and zone, and its last update check. A test sets state["status"] to change any of them.
+STATUS = {
+    "uptime": 12 * 86400 + 3723,
+    "loadavg": "0.21, 0.18, 0.12",
+    "memory": {"total": 8 * 2**30, "used": 2 * 2**30},
+    # disk_info.py's devices: the file systems df lists, the boot one and a device file system it leaves out.
+    "devices": [
+        {"device": "zroot/ROOT/default", "type": "zfs", "mountpoint": "/", "used": 3 * 2**30, "available": 97 * 2**30},
+        {"device": "tmpfs", "type": "tmpfs", "mountpoint": "/tmp", "used": 2**20, "available": 2**30},
+        {"device": "efiboot", "type": "msdosfs", "mountpoint": "/boot/efi", "used": 2**20, "available": 2**28},
+        {"device": "devfs", "type": "devfs", "mountpoint": "/dev", "used": 1024, "available": 0},
+    ],
+    # Seconds east of GMT the router's zone is, and how far its clock runs ahead of the real time.
+    "offset": 3600,
+    "zone": "CET",
+    "clock_ahead": 0,
+    "product_check": None,
+    "latest": "",
+}
+
+
+def router_status(state):
+    return STATUS | (state.get("status") or {})
+
+
+def router_time(state, seconds):
+    """PHP's date("D M j G:i:s T Y") in the router's zone."""
+    status = router_status(state)
+    when = datetime.fromtimestamp(seconds + status["offset"], UTC)
+    return f"{when:%a %b} {when.day} {when.hour}:{when:%M:%S} {status['zone']} {when.year}"
+
+
+def date_command(state, seconds):
+    """FreeBSD's date(1) in the router's zone ("%a %b %e %H:%M:%S %Z %Y"), as check.sh stamps a check."""
+    status = router_status(state)
+    when = datetime.fromtimestamp(seconds + status["offset"], UTC)
+    return f"{when:%a %b} {when.day:2d} {when:%H:%M:%S} {status['zone']} {when.year}"
+
+
+def uptime_text(seconds):
+    """SystemController::formatUptime."""
+    days, rest = divmod(int(seconds), 86400)
+    clock = f"{rest // 3600:02d}:{rest % 3600 // 60:02d}:{rest % 60:02d}"
+    return f"{days} {'days' if days > 1 else 'day'}, {clock}" if days else clock
+
+
+def update_check(state, last_check, packages=(), sets=(), connection="ok", major=""):
+    """A last update check as check.sh writes it, `last_check` seconds since the epoch, as date(1) prints it in the
+    router's zone: each of `packages` an upgrade, each of `sets` a set upgrade."""
+    return {
+        "api_version": "2",
+        "connection": connection,
+        "downgrade_packages": [],
+        "download_size": "",
+        "last_check": date_command(state, last_check),
+        "needs_reboot": "0",
+        "new_packages": [],
+        "os_version": "FreeBSD 14.3-RELEASE-p7",
+        "product_id": "opnsense",
+        "product_target": "opnsense",
+        "product_version": state["version"],
+        "product_abi": state["series"],
+        "reinstall_packages": [],
+        "remove_packages": [],
+        "repository": "OPNsense",
+        "upgrade_major_message": "",
+        "upgrade_major_version": major,
+        "upgrade_needs_reboot": "1" if sets else "0",
+        "upgrade_packages": [
+            {"name": name, "current_version": "1.0", "new_version": "1.1", "repository": "OPNsense"}
+            for name in packages
+        ],
+        "upgrade_sets": [
+            {"name": name, "current_version": "26.7", "new_version": "26.7.1", "repository": "OPNsense"}
+            for name in sets
+        ],
+    }
+
+
+def system_answer(state, path):
+    """Diagnostics/Api/SystemController's dashboard reads, None for another path."""
+    status = router_status(state)
+    now = time.time() + status["clock_ahead"]
+    if path == "/api/diagnostics/system/system_time":
+        return {
+            "uptime": uptime_text(status["uptime"]),
+            "datetime": router_time(state, now),
+            "boottime": router_time(state, now - status["uptime"]),
+            "bootid": "4a5e1e4b-0000-4000-8000-000000000001",
+            "config": router_time(state, float(running(state)["time"])),
+            "loadavg": status["loadavg"],
+        }
+    if path == "/api/diagnostics/system/system_resources":
+        memory = status["memory"]
+        return {
+            "memory": {
+                "total": str(memory["total"]),
+                "total_frmt": str(memory["total"] // 2**20),
+                "used": memory["used"],
+                "used_frmt": str(memory["used"] // 2**20),
+            }
+        }
+    if path == "/api/diagnostics/system/system_disk":
+        return {
+            "devices": [
+                {
+                    "device": d["device"],
+                    "type": d["type"],
+                    "used_bytes": d["used"],
+                    "available_bytes": d["available"],
+                    "total_bytes": d["used"] + d["available"],
+                    "used_pct": round(100 * d["used"] / ((d["used"] + d["available"]) or 1)),
+                    "mountpoint": d["mountpoint"],
+                }
+                for d in status["devices"]
+                if d["type"] in ("cd9660", "msdosfs", "tmpfs", "ufs", "zfs")
+            ]
+        }
+    return None
 
 
 def backups(state):
@@ -670,6 +795,8 @@ def handler(state_path, call_log, sessions, address):
     expected = "Basic " + base64.b64encode(f"{API_KEY}:{API_SECRET}".encode()).decode()
 
     class Handler(BaseHTTPRequestHandler):
+        clock_ahead = 0
+
         def load(self):
             return json.loads(Path(state_path).read_text())
 
@@ -739,6 +866,8 @@ def handler(state_path, call_log, sessions, address):
             bad_token = root and self.command != "GET" and self.headers.get("X-CSRFToken") != session["token"]
             self.log(credentials=authorization is not None or root, **({"csrf": False} if bad_token else {}))
             forbidden = json.dumps({"status": 403, "message": "Forbidden"})
+            # The Date header of the answer, by the router's own clock (date_time_string).
+            self.clock_ahead = router_status(state)["clock_ahead"]
             if state["fresh"] or (authorization != expected and not root):
                 self.send(401, json.dumps({"status": 401, "message": "Authentication Failed"}))
                 return
@@ -781,8 +910,14 @@ def handler(state_path, call_log, sessions, address):
                     boot(state)
                     state["down_until"] = time.time() + state["reboot_seconds"]
                 self.done(state, {"status": "ok"})
+            elif self.command == "GET" and system_answer(state, self.path) is not None:
+                self.send(200, json.dumps(system_answer(state, self.path)))
             else:
                 self.not_found()
+
+        def date_time_string(self, timestamp=None):
+            """The Date header every answer carries, by the router's clock, which may run ahead."""
+            return super().date_time_string((time.time() if timestamp is None else timestamp) + self.clock_ahead)
 
         def not_found(self):
             self.send(404, json.dumps({"errorMessage": "Endpoint not found", "errorTitle": "Error"}))

@@ -493,6 +493,7 @@ def test_what_needs_attention_and_the_exit_code():
         "admin",
         "vms",
         "nas",
+        "router",
         "storage",
         "cluster",
         "apps",
@@ -554,7 +555,7 @@ def test_types_narrow_the_report():
     model = fs.report({"proxmox": found()}, SETUP, ["storage"])
     assert model["types"] == ["storage"] and model["attention"] == []
     assert fs.unknown_types(["vms", "apps", "nas", "disks"]) == ["disks"]
-    assert fs.types_shown([]) == ["admin", "vms", "nas", "storage", "cluster", "apps", "tailscale", "backups"]
+    assert fs.types_shown([]) == ["admin", "vms", "nas", "router", "storage", "cluster", "apps", "tailscale", "backups"]
     assert fs.types_shown(["storage", "vms"]) == ["vms", "storage"]
 
 
@@ -575,9 +576,13 @@ def test_each_source_is_said_by_the_host_that_reads_it():
 
 
 def test_each_host_reads_only_what_the_sections_shown_need():
-    every = ["proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas"]
+    every = ["proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas", "router"]
     assert fs.sources([]) == every
     assert fs.sources(["nas"]) == ["nas"]
+    # The router's leases name a reserved machine without one that is a stopped VM, from the Proxmox host's VMs.
+    assert fs.sources(["router"]) == ["proxmox", "router"]
+    assert fs.host_reads("router", ["router"]) == ["router"] and fs.host_reads("router", ["nas"]) == []
+    assert fs.host_reads("proxmox", ["router"]) == ["proxmox"] and fs.host_reads("cluster", ["router"]) == []
     assert fs.sources(["admin"]) == ["tailscale"]
     assert fs.sources(["backups"]) == ["proxmox", "etcd_snapshots"]
     # The cluster's TLS line comes from the probes, which ask only when the apps are shown.
@@ -633,7 +638,8 @@ def test_the_text_says_what_matters():
     lines = out.splitlines()
     attention = lines.index("ATTENTION  0 problems · 3 to do")
     assert attention > next(i for i, line in enumerate(lines) if line.startswith("STORAGE"))
-    assert lines[attention - 1] == "" and lines[-2] == "" and lines[-1].startswith("exit 0 · ")
+    assert lines[attention - 1] == "" and lines[-3] == "" and lines[-2].startswith("sections: ")
+    assert lines[-1].startswith("exit 0 · ")
     assert "→ qm reboot 301" in out and "→ just deploy proxmox" in out
     assert "VMS  pve · Proxmox VE 9.2.21 at 192.0.2.20 · kernel 7.0.14-22-pve · up 13 d" in out
     assert "/mnt/data 4.9 / 30" in out and "Home Assistant OS 18.3" in out
@@ -644,7 +650,7 @@ def test_the_text_says_what_matters():
     assert "the host's view: ballooning is off" in out
     assert "disks 68 of 68 GiB budgeted" in out
     assert out.rstrip().endswith(
-        "exit 0 · nothing is wrong · sections: admin vms nas storage cluster apps tailscale backups · --json"
+        "sections: admin vms nas router storage cluster apps tailscale backups · --json\nexit 0 · nothing is wrong"
     )
 
 
@@ -694,7 +700,7 @@ def test_the_text_of_a_host_not_read():
     out = fs.text(fs.report({"proxmox": {"unread": "it did not answer"}}, SETUP), False)
     assert "ATTENTION  1 problem · 0 to do" in out and "could not be read: it did not answer" in out
     assert "VMS" not in out and out.rstrip().endswith(
-        "exit 2 · 1 source not read · sections: admin vms nas storage cluster apps tailscale backups · --json"
+        "sections: admin vms nas router storage cluster apps tailscale backups · --json\nexit 2 · 1 source not read"
     )
 
 
@@ -2872,6 +2878,410 @@ def test_just_status_shows_the_nas_as_just_status_nas_does(nas_found, every):
         assert len(alone["errors"]) == 4
 
 
+# ------------------------------------------------------------------------------------------------- router ---
+# What roles/opnsense's status read returns (library/opnsense_status.py), the shapes its unit tests prove against the
+# fake router's answers (tests/unit/test_opnsense_status.py).
+
+ROUTER_COMMANDS = {
+    "router": "just deploy router",
+    "router_privileges": "just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true",
+    "router_update": "the router's firmware page (scripts/runbooks/opnsense.md, section 3)",
+    "router_release": "the role's tests against the new series, then opnsense_tested_series",
+    "router_dhcp": "the takeover (scripts/runbooks/opnsense.md, section 8)",
+    "router_backup": "just deploy router -e opnsense_restore=latest, or -e opnsense_backup_accept=true",
+    "inventory": "add its group from inventory.example to inventory",
+}
+REVISION = "config-1792560000.1234.xml"
+
+
+def lease(name, address, leased=(), taken=False):
+    return {"name": name, "address": address, "leased": [{"address": a, "expire": NOW + 3600} for a in leased]} | {
+        "taken": taken
+    }
+
+
+def router_state(**more):
+    """A router after the DHCP takeover (ISC's plugin gone), its last update check three hours ago, every reserved
+    machine at its address and Home Assistant at one from the pool, its newest revision backed up."""
+    return {
+        "api_host": "192.0.2.1",
+        "date": iso(NOW + 2),
+        "read_at": datetime.fromtimestamp(NOW + 1.6, UTC).isoformat(),
+        "version": "26.7.8_2",
+        "release": "26.7.8",
+        "series": "26.7",
+        "plugins": ["os-tailscale"],
+        "updates": {
+            "checked": True,
+            "connection": "ok",
+            "packages": 0,
+            "sets": 0,
+            "needs_reboot": False,
+            "major": "",
+            "latest": "26.7.8_2",
+            "last_check": iso(NOW - 3 * 3600),
+        },
+        "system": {
+            "uptime": 12 * DAY + 3723,
+            "load": [0.21, 0.18, 0.12],
+            "memory": {"total": 8 * GIB, "used": 2 * GIB},
+            "disks": [{"mountpoint": "/", "type": "zfs", "used": 3 * GIB, "available": 97 * GIB}],
+        },
+        "services": {"unbound": "running", "dnsmasq": "running"},
+        "leases": [
+            lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.30"]),
+            lease("homeserver-worker-1", "192.0.2.31", ["192.0.2.31"]),
+            lease("homeassistant", "", ["192.0.2.120"]),
+            lease("truenas", "192.0.2.10", ["192.0.2.10"]),
+        ],
+        "backup": {
+            "router": {"id": REVISION, "time": 1792560000.1234},
+            "stored": {"id": REVISION, "time": 1792560000.1234},
+        },
+        "refused": [],
+        "errors": {},
+    } | more
+
+
+ROUTER_SETUP = {"nas": True, "cluster": True, "home_assistant": True, "router": True}
+
+
+def router_report(state=None, vms=None, tested=("26.7",), dhcp=True, types=("router",)):
+    """The report of the router alone, beside the Proxmox host's VMs by name and state (`vms`), which just status router
+    reads too."""
+    found = {"router": fs.router(router_state() if state is None else state, tested, dhcp)}
+    found["proxmox"] = {
+        "vms": [{"vmid": 300 + i, "name": n, "status": s} for i, (n, s) in enumerate((vms or {}).items())]
+    }
+    model = fs.report(found, ROUTER_SETUP, list(types), "2026-10-21 14:32 PDT", commands=ROUTER_COMMANDS, now=NOW)
+    return model, dict(fs.blocks(model)).get("router", [])
+
+
+def router_items(model):
+    return [(a["level"], a["subject"], a["text"], a["command"]) for a in model["attention"]]
+
+
+def test_the_router_is_read_from_its_status_read():
+    found = fs.router(router_state(), ["26.7"], dhcp=True)
+    assert found["address"] == "192.0.2.1" and found["version"] == "26.7.8_2" and found["series"] == "26.7"
+    # Its Date header two seconds ahead of this machine's clock halfway through the request, whole seconds.
+    assert found["clock_drift"] == 0 and found["isc"] is False and found["dnsmasq"] == "running"
+    assert found["refused"] == [] and found["errors"] == []
+    # Without the LAN's DHCP, neither Dnsmasq nor the leases are judged.
+    without = fs.router(router_state(), ["26.7"], dhcp=False)
+    assert without["dnsmasq"] is None and without["leases"] is None and without["dhcp"] is False
+
+
+def test_a_healthy_router_needs_nothing():
+    model, lines = router_report(vms={"homeserver-cp-1": "running", "homeassistant": "running"})
+    assert model["attention"] == [] and model["exit"] == 0
+    text = "\n".join(lines)
+    assert text.startswith("ROUTER  OPNsense 26.7.8_2 at 192.0.2.1 · up 12 d"), text
+    assert " Updates    none · checked 3 h ago" in text
+    assert " System     load 0.21 0.18 0.12 · memory 25% of 8.0 GiB · / " in text and " 3%" in text
+    assert " Services   Unbound running · Dnsmasq running" in text
+    assert " Leases     homeserver-cp-1 192.0.2.30 · homeserver-worker-1 192.0.2.31 · homeassistant 192.0.2.120" in text
+    assert " Backup     the running revision · made " in text
+
+
+@pytest.mark.parametrize("state", [{"msg": "cannot connect to 192.0.2.1:443: timed out"}, None])
+def test_a_router_not_read_is_a_source_not_read(state):
+    found = {"proxmox": {"vms": []}} | ({} if state is None else {"router": fs.router(state)})
+    model = fs.report(found, ROUTER_SETUP, ["router"], commands=ROUTER_COMMANDS, now=NOW)
+    why = (
+        "the router was not read"
+        if state is None
+        else "the router could not be read: cannot connect to 192.0.2.1:443: timed out"
+    )
+    assert router_items(model) == [("unread", "router", why, "")] and model["exit"] == 2
+    if state is not None:
+        assert dict(fs.blocks(model))["router"][0] == "ROUTER  not read"
+    # Without a router, nothing is missed.
+    assert fs.report({"proxmox": {"vms": []}}, ROUTER_SETUP | {"router": False}, ["router"])["exit"] == 0
+
+
+@pytest.mark.parametrize(
+    ("source", "types", "what"),
+    [
+        ("router", ["router"], "the router"),
+        ("nas", ["nas"], "the NAS"),
+        ("cluster", ["cluster"], "the cluster"),
+        ("proxmox", ["vms"], "the Proxmox host"),
+    ],
+)
+def test_a_source_the_inventory_has_no_host_for_says_so(source, types, what):
+    """An inventory made before the router group has no host for it: with opnsense_address set, the router is not read,
+    and the report says why rather than only that it was not."""
+    found = {} if source == "proxmox" else {"proxmox": {"vms": []}}
+    hosts = {"proxmox": ["homeserver"], "cluster": ["homeserver-cp-1"], "nas": ["truenas"], "router": ["opnsense"]}
+    model = fs.report(found, ROUTER_SETUP, types, commands=ROUTER_COMMANDS, now=NOW, hosts=hosts | {source: []})
+    text = f"{what} was not read: the inventory has no host for it"
+    assert [a for a in router_items(model) if a[:2] == ("unread", source)] == [
+        ("unread", source, text, ROUTER_COMMANDS["inventory"])
+    ]
+    # A host that reads it, and left nothing, is the plain case.
+    model = fs.report(found, ROUTER_SETUP, types, commands=ROUTER_COMMANDS, now=NOW, hosts=hosts)
+    assert [a for a in router_items(model) if a[:2] == ("unread", source)] == [
+        ("unread", source, f"{what} was not read", "")
+    ]
+
+
+def test_a_release_outside_the_tested_series_is_said():
+    """roles/opnsense changes the router's DNS and DHCP only on a series it was tested on (opnsense_tested_series)."""
+    state = router_state(version="27.1.2", series="27.1")
+    model, _ = router_report(state)
+    text = "the router runs OPNsense 27.1.2, of a series roles/opnsense was not tested on (26.7), "
+    text += "so just deploy router changes neither its DNS records nor its DHCP"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_release"])]
+    assert router_report(state, tested=("26.7", "27.1"))[0]["attention"] == []
+    assert router_report(state, tested=())[0]["attention"] == []
+
+
+def test_a_refused_privilege_names_what_is_not_read_and_how_to_grant_it():
+    state = router_state(
+        system=None, refused=[{"privilege": "Lobby: Dashboard", "parts": ["uptime", "memory", "disks"]}]
+    )
+    model, lines = router_report(state)
+    text = "the router's API key lacks Lobby: Dashboard, so its uptime, memory and disks are not read"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_privileges"])]
+    assert " Not read   uptime, memory and disks: its key lacks Lobby: Dashboard" in lines
+    assert not [line for line in lines if line.lstrip().startswith("System")]
+    assert lines[0] == "ROUTER  OPNsense 26.7.8_2 at 192.0.2.1"
+
+
+def test_a_refused_privilege_on_an_untested_series_names_no_grant_that_refuses():
+    """roles/opnsense's privilege stage refuses a grant on a series it was not tested on, so the report names no grant
+    there: the release's own item says what comes first."""
+    refused = [{"privilege": "Lobby: Dashboard", "parts": ["uptime", "memory", "disks"]}]
+    model, _ = router_report(router_state(version="27.1.2", series="27.1", system=None, refused=refused))
+    text = "the router's API key lacks Lobby: Dashboard, so its uptime, memory and disks are not read, and just deploy "
+    text += "router grants it only once the series is tested"
+    assert [item for item in router_items(model) if "Lobby" in item[2]] == [("todo", "router", text, "")]
+    assert [item[3] for item in router_items(model)] == [ROUTER_COMMANDS["router_release"], ""]
+
+
+@pytest.mark.parametrize(
+    ("updates", "line", "items"),
+    [
+        ({"checked": False, "latest": "26.7.8_2"}, " Updates    not checked since it booted", []),
+        (
+            {"packages": 3, "major": "27.1"},
+            " Updates    3 waiting · OPNsense 27.1 offered · checked 3 h ago",
+            [("todo", "router", "3 updates wait on the router, found 3 h ago", "router_update")],
+        ),
+        (
+            {"packages": 0, "sets": 1, "last_check": ""},
+            " Updates    1 waiting",
+            [("todo", "router", "1 update waits on the router", "router_update")],
+        ),
+        (
+            {"connection": "unresolved"},
+            " Updates    check failed: mirror unresolved · checked 3 h ago",
+            [("todo", "router", "the router's last update check failed: its mirror is unresolved", "router_update")],
+        ),
+    ],
+    ids=["never-checked", "packages", "sets-no-time", "check-failed"],
+)
+def test_what_the_last_update_check_found(updates, line, items):
+    state = router_state()
+    state["updates"] = updates if "latest" in updates else state["updates"] | updates
+    model, lines = router_report(state)
+    assert line in lines, lines
+    assert router_items(model) == [(lvl, s, t, ROUTER_COMMANDS[c]) for lvl, s, t, c in items]
+
+
+@pytest.mark.parametrize(
+    ("used", "level"), [(79, None), (80, "todo"), (89, "todo"), (90, "problem")], ids=["79", "80", "89", "90"]
+)
+def test_a_file_system_filling_up(used, level):
+    state = router_state()
+    state["system"]["disks"].append(
+        {"mountpoint": "/var/log", "type": "tmpfs", "used": used * GIB, "available": (100 - used) * GIB}
+    )
+    model, _ = router_report(state)
+    expected = (
+        [] if level is None else [(level, "router", f"the router's /var/log is {used}% full: {used} / 100 GiB", "")]
+    )
+    assert router_items(model) == expected
+
+
+@pytest.mark.parametrize(("drift", "item"), [(59, None), (-59, None), (60, "1 m ahead of"), (-61, "1 m behind")])
+def test_the_routers_clock_against_this_machines(drift, item):
+    state = router_state(date=iso(NOW + drift), read_at=iso(NOW))
+    model, lines = router_report(state)
+    if item is None:
+        assert model["attention"] == []
+        return
+    words = item.replace("1 m", f"{abs(drift)} s")
+    assert router_items(model) == [("todo", "router", f"the router's clock is {words} this machine's", "")]
+    assert any(f"clock {abs(drift)} s {'ahead' if drift > 0 else 'behind'}" in line for line in lines)
+
+
+def test_unbound_not_running_is_a_problem():
+    state = router_state(services={"unbound": "stopped", "dnsmasq": "running"})
+    model, lines = router_report(state)
+    text = "Unbound is stopped on the router, so the LAN's names do not resolve"
+    assert router_items(model) == [("problem", "router", text, "just deploy router")] and model["exit"] == 1
+    assert " Services   Unbound stopped · Dnsmasq running" in lines
+
+
+def test_before_the_takeover_isc_serves_and_no_lease_is_judged():
+    state = router_state(plugins=["os-isc-dhcp"], services={"unbound": "running", "dnsmasq": "disabled"})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30")]
+    model, lines = router_report(state)
+    text = "ISC's DHCP still serves the LAN: its takeover by Dnsmasq is not done"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_dhcp"])]
+    assert " Services   Unbound running · ISC's DHCP serves the LAN" in lines
+    assert " Leases     none yet, until the DHCP takeover" in lines
+
+
+def test_an_idle_isc_plugin_beside_a_running_dnsmasq_judges_the_leases():
+    """A takeover whose removal of os-isc-dhcp failed leaves the plugin installed beside a running Dnsmasq, the one way
+    roles/opnsense gets there, since it refuses every other run while the plugin is installed: Dnsmasq then serves the
+    LAN, and its leases are what matters. 2026-12-29's case must still be a problem."""
+    state = router_state(plugins=["os-isc-dhcp"])
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.130"])]
+    model, lines = router_report(state, vms={"homeserver-cp-1": "running"})
+    text = "the router leases it 192.0.2.130, not its reserved 192.0.2.30"
+    assert router_items(model) == [("problem", "homeserver-cp-1", text, "just deploy router")] and model["exit"] == 1
+    assert " Services   Unbound running · Dnsmasq running" in lines
+    assert " Leases     homeserver-cp-1 192.0.2.130, not 192.0.2.30" in lines
+
+
+def test_dnsmasq_stopped_after_the_takeover_is_a_problem_and_judges_no_lease():
+    state = router_state(services={"unbound": "running", "dnsmasq": "stopped"})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30")]
+    model, lines = router_report(state)
+    text = "Dnsmasq is stopped on the router, so the LAN's DHCP leases nothing"
+    assert router_items(model) == [("problem", "router", text, "just deploy router")]
+    assert " Leases     homeserver-cp-1 no lease" in lines
+
+
+def test_a_reserved_machine_leased_elsewhere_or_its_address_taken_is_a_problem():
+    """What happened on 2026-12-29: the router leased both nodes new addresses, and the cluster's API only timed out."""
+    state = router_state()
+    state["leases"] = [
+        lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.117"]),
+        lease("homeserver-worker-1", "192.0.2.31", ["192.0.2.118"], taken=True),
+        lease("homeassistant", "", ["192.0.2.120"]),
+    ]
+    model, lines = router_report(state, vms={"homeserver-cp-1": "running", "homeserver-worker-1": "running"})
+    assert router_items(model) == [
+        (
+            "problem",
+            "homeserver-cp-1",
+            "the router leases it 192.0.2.117, not its reserved 192.0.2.30",
+            "just deploy router",
+        ),
+        (
+            "problem",
+            "homeserver-worker-1",
+            "the router leases it 192.0.2.118, not its reserved 192.0.2.31",
+            "just deploy router",
+        ),
+        ("problem", "homeserver-worker-1", "its reserved address 192.0.2.31 is leased to another machine", ""),
+    ]
+    assert model["exit"] == 1
+    text = "\n".join(lines)
+    assert "homeserver-cp-1 192.0.2.117, not 192.0.2.30" in text
+    assert "homeserver-worker-1 192.0.2.118, not 192.0.2.31, which another machine holds" in text
+
+
+def test_the_lease_line_keeps_to_the_reports_width():
+    """The longest phrase, a machine leased elsewhere whose reserved address another holds, with the longest names and
+    addresses a home LAN has, wraps between its parts rather than past the report's width."""
+    state = router_state()
+    state["leases"] = [
+        lease(f"homeserver-worker-{n}-long-name", f"198.51.100.{200 + n}", [f"198.51.100.{100 + n}"], taken=True)
+        for n in range(3)
+    ]
+    _, lines = router_report(state)
+    assert max(len(line) for line in lines) <= fs.WIDTH, lines
+    text = "\n".join(lines)
+    assert "homeserver-worker-2-long-name 198.51.100.102, not 198.51.100.202" in text, text
+
+
+def test_a_reserved_machine_without_a_lease_is_a_thing_to_do_only_while_its_vm_runs():
+    """A running VM without a lease is a thing to do, a stopped one is only shown. A reserved machine that is no VM of
+    this setup's, the NAS or the Proxmox host, keeps the static address its reservation also holds and never asks
+    the DHCP, so having no lease is how it should be: shown dim, never a thing to do (they are read in the same run)."""
+    state = router_state()
+    state["leases"] = [
+        lease("homeserver-cp-1", "192.0.2.30"),
+        lease("homeserver-worker-1", "192.0.2.31"),
+        lease("truenas", "192.0.2.10"),
+        lease("pve", "192.0.2.2"),
+    ]
+    vms = {"homeserver-cp-1": "stopped", "homeserver-worker-1": "running"}
+    model, lines = router_report(state, vms=vms)
+    assert router_items(model) == [
+        ("todo", "homeserver-worker-1", "its VM runs, but the router has leased it no address", ""),
+    ]
+    text = "\n".join(lines)
+    assert "homeserver-cp-1 no lease, VM stopped" in text
+    assert "truenas no lease" in text and "pve no lease" in text
+    colored = "\n".join(dict(fs.blocks(model, color=True))["router"])
+    assert colored.count("\x1b[33m no lease") == 1, colored
+
+
+@pytest.mark.parametrize(
+    ("backup", "line", "item", "command"),
+    [
+        ({"stored": None}, " Backup     none yet", "the router's configuration has no backup yet", "router"),
+        (
+            {"stored": {"id": "config-1792500000.xml", "time": 1792500000.0, "in_history": True}},
+            " Backup     older than the running revision · made 19 h ago",
+            "the router's configuration changed since its newest backup",
+            "router",
+        ),
+        (
+            {"stored": {"id": "config-1792500000.xml", "time": 1792500000.0, "in_history": False}},
+            " Backup     not in the router's history · made 19 h ago",
+            "the router's history no longer holds its newest backup: it was restored or reinstalled since, or it has "
+            "made more revisions than it keeps, and just deploy router refuses to back it up",
+            "router_backup",
+        ),
+    ],
+    ids=["none", "changed", "diverged"],
+)
+def test_the_routers_backup_against_its_running_revision(backup, line, item, command):
+    """A router whose history lacks the newest backup is one the role's backup stage refuses (diverged), so the report
+    names the restore or the acceptance that stage names, never a just deploy router that refuses."""
+    state = router_state()
+    state["backup"] = state["backup"] | backup
+    model, lines = router_report(state)
+    assert line in lines
+    assert router_items(model) == [("todo", "router", item, ROUTER_COMMANDS[command])]
+
+
+def test_a_read_that_failed_is_said_among_the_reads_that_failed():
+    state = router_state(errors={"disks": "GET /api/diagnostics/system/system_disk: timed out"})
+    state["system"]["disks"] = None
+    model, _ = router_report(state)
+    assert dict(fs.blocks(model))["errors"] == [
+        " not read: the router's disks: GET /api/diagnostics/system/system_disk: timed out",
+        "",
+    ]
+
+
+def test_just_status_shows_the_router_as_just_status_router_does():
+    """The union of sections: the router's block, its items and counts are the same alone and with every section."""
+    state = router_state(updates={"checked": False, "latest": ""})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.117"])]
+    found = everything() | {"router": fs.router(state, ["26.7"], dhcp=True)}
+    alone, alone_model = blocks_of(found, ["router"])
+    whole, whole_model = blocks_of(found, [])
+    assert alone["router"] == whole["router"]
+    items = alone_model["attention"]
+    assert items and [a for a in whole_model["attention"] if a in items] == items
+    assert alone_model["counts"]["router"] == whole_model["counts"]["router"] == {"problem": 1, "todo": 0}
+
+
+def test_the_setup_line_names_the_router():
+    model = fs.report({}, {"nas": False, "router": True}, ["admin"])
+    assert dict(fs.blocks(model))["head"][0].endswith(" · Proxmox only + router")
+
+
 # ------------------------------------------------------------------------------------------------ backups ---
 # The shapes captured on 2026-10-21 from a Proxmox VE 9.2 host's nightly job: /cluster/backup (the listing, which
 # alone carries next-run), the vzdump runs, a run's log, the backups on the job's storage, and schedule-analyze.
@@ -3658,13 +4068,14 @@ def test_no_policy_line_without_its_read():
 
 # ------------------------------------------------------------------------------------- what is shown when ---
 
-EVERY_SETUP = {"nas": True, "cluster": True, "home_assistant": True}
+EVERY_SETUP = {"nas": True, "cluster": True, "home_assistant": True, "router": True}
 
 
 def everything():
     """Every source's findings, as status_merge puts the hosts' together: the Proxmox host's and its Tailscale, this
-    machine's view of the tailnet's DNS, the cluster's and its etcd snapshots, the probes, the NAS's."""
+    machine's view of the tailnet's DNS, the cluster's and its etcd snapshots, the probes, the NAS's, the router's."""
     return {
+        "router": fs.router(router_state(), ["26.7"], dhcp=True),
         "proxmox": backed_up(),
         "tailscale": tail_state(),
         "tailnet_dns": tailnet_dns({"homeserver.internal.": [{"Addr": "192.0.2.1"}]}),
@@ -3754,7 +4165,7 @@ def test_the_masked_text_has_no_address_and_the_report_keeps_them(color):
 
 def test_the_text_is_its_blocks_in_order():
     blocks, model = blocks_of(everything())
-    sections = ["admin", "vms", "nas", "storage", "cluster", "apps", "tailscale", "backups"]
+    sections = ["admin", "vms", "nas", "router", "storage", "cluster", "apps", "tailscale", "backups"]
     assert list(blocks) == ["head", *sections, "attention", "exit"]
     assert fs.text(model) == "\n".join(line for lines in blocks.values() for line in lines) + "\n"
     assert fs.text(model, True) == "\n".join(line for _, lines in fs.blocks(model, True) for line in lines) + "\n"
@@ -3764,7 +4175,9 @@ def test_the_text_is_its_blocks_in_order():
     assert model["counts"]["nas"] == {"problem": 0, "todo": 1} and list(model["counts"]) == sections
 
 
-@pytest.mark.parametrize("types", [(), ("apps",), ("cluster",), ("vms", "storage"), ("admin", "tailscale"), ("nas",)])
+@pytest.mark.parametrize(
+    "types", [(), ("apps",), ("cluster",), ("vms", "storage"), ("admin", "tailscale"), ("nas",), ("router",)]
+)
 def test_each_section_depends_only_on_its_sources(types):
     """A section is the same whatever the sources it is not worked out from say, read or not: just status's callback
     prints each as soon as its own are read, and the report play's text then has the same. A source no section shown
@@ -3804,3 +4217,4 @@ def test_the_sections_a_setup_can_have():
     assert fs.sections_expected(nothing) == ["admin", "vms", "storage", "tailscale", "backups"]
     assert fs.sections_expected(nothing | {"home_assistant": True}, ["apps", "cluster"]) == ["apps"]
     assert fs.sections_expected(EVERY_SETUP, ["nas", "vms"]) == ["vms", "nas"]
+    assert fs.sections_expected(nothing | {"router": True}, ["router", "nas"]) == ["router"]
