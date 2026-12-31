@@ -20,7 +20,7 @@ The repo targets exactly two setups, one host of each kind (hardware in `docs/MA
 |---|---|
 | `homeserver` | **Proxmox** hypervisor; the cluster runs in **Talos Linux** VMs on it, a control plane and a worker in both setups. Also on the tailnet, the one way in from outside, when `local.yml` sets `tailscale_enabled`, and the LAN's Tailscale subnet router when it gives `tailscale_advertise_routes` |
 | `truenas` | TrueNAS Community Edition; external storage for Proxmox's VM disks and backups and for the cluster's shared data. **Optional**: with no NAS address in `local.yml`, the NAS play ends by itself and everything stays on the Proxmox host |
-| `opnsense` | router and firewall; the LAN's DHCP reservations and the cluster's wildcard DNS record, by hand. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reads it through its API, backs its configuration up and restores it on request |
+| `opnsense` | router and firewall; the LAN's DHCP reservations, by hand. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reads it through its API, keeps the cluster's wildcard DNS record in its Unbound, backs its configuration up and restores it on request |
 
 The decisions behind the cluster are `docs/KUBERNETES-PLAN.md`, its work packages and their status
 `docs/KUBERNETES-IMPLEMENTATION.md` (both gitignored). Still open: the owner's steps in `TODO.md`, the running backlog:
@@ -82,7 +82,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
-| `opnsense` | the router through its API: its release checked, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked |
+| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked, change an object it did not mark as its own, bar the whole configuration in a restore it is asked for |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
 | `tailscale_policy` | the tailnet's whole policy, the host's entries and the user's own, rendered on the controller for the console | write to the tailnet, print the policy, write inside the repo |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
