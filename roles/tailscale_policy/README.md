@@ -70,6 +70,8 @@ in YAML. Merged into the base by these rules:
 - **A section spelt in another case** (`TagOwners`, `Tests`, `autoApprovers.Routes`) is refused, and so are two
   spellings of one key (`nodeAttrs` and `NodeAttrs`): Tailscale may match the policy's keys without regard to case, as
   Go's `encoding/json` does, and would then read `TagOwners` as `tagOwners`, replacing the project's entries there.
+  Names are compared case folded, not lowered, since Go folds a long s (U+017F) to an s: `tagOwners` spelt with one is
+  refused too.
 
 A section the base lacks in this setup comes after the base's sections, in the order given, and each place the extras
 begin carries a comment saying where they come from. Grants only add access, so an extra cannot narrow what the base
@@ -283,8 +285,8 @@ and the `ETag` after a write.
 one, a Mac over the tailnet, the host alone) and compares it with the runbook's policy, the text parsed back to the same
 data; checks the approver against `roles/proxmox_tailscale`'s `proxmox_tailscale_wider` and the routes refused against
 its `proxmox_tailscale_malformed_routes`, the NAS named once, a comment above every entry, the extras merged by each
-rule and marked where they begin, a section spelt in another case refused, and every refusal's message.
-`tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
+rule and marked where they begin, a section spelt in another case refused, a long s included, and every refusal's
+message. `tests/integration/test_tailnet_policy.py` runs `tailnet.yml`'s play (`tests/integration/tailnet.yml`, which
 `tests/policy/test_roles.py` holds to the real play) with a scratch `HOME`: check mode writes the file, 0600 in a 0700
 directory, a second run leaves it unchanged, the policy never reaches the output, NEXT STEPS says where it is, two
 setups on one machine render into directories of their own whose paths name no address, and a directory inside the

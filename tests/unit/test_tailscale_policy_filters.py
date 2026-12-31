@@ -368,6 +368,42 @@ def test_a_section_spelt_in_another_case_is_refused(extra, expected):
         assert error.startswith(text), error
 
 
+LONG_S = "\u017f"
+
+
+@pytest.mark.parametrize(
+    ("extra", "spelt", "canonical", "where"),
+    [
+        pytest.param({f"te{LONG_S}ts": []}, f"te{LONG_S}ts", "tests", "", id="tests"),
+        pytest.param({f"grant{LONG_S}": []}, f"grant{LONG_S}", "grants", "", id="grants"),
+        pytest.param(
+            {f"tagOwner{LONG_S}": {"tag:vms": ["autogroup:admin"]}},
+            f"tagOwner{LONG_S}",
+            "tagOwners",
+            "",
+            id="tag-owners",
+        ),
+        pytest.param(
+            {"autoApprovers": {f"route{LONG_S}": {LAN: ["tag:other"]}}},
+            f"route{LONG_S}",
+            "routes",
+            "'s autoApprovers",
+            id="approver-routes",
+        ),
+    ],
+)
+def test_a_section_spelt_as_go_folds_case_is_refused(extra, spelt, canonical, where):
+    """Go's encoding/json matches keys by Unicode's simple case folding, in which the long s (U+017F) is an s, though
+    str.lower() leaves it as it is: tagOwners spelt with one, folded, is tagOwners, and is refused, naming the spelling
+    to use."""
+    assert spelt.casefold() == canonical.casefold() and spelt.lower() != canonical.lower(), "the case in point"
+    (error,) = tp.errors(inputs(extra=extra))
+    assert error.startswith(f"tailscale_policy_extra{where} names {spelt}, which Tailscale may read as {canonical}"), (
+        error
+    )
+    assert error.endswith(f"write it {canonical}."), error
+
+
 def test_a_section_the_base_has_in_another_setup_still_merges():
     """Without a NAS the base has no ipsets: the extras' then is the section, after the base's."""
     data = rendered(inputs(nas=[], extra={"ipsets": {"ipset:other": ["add 198.51.100.0/24"]}}))

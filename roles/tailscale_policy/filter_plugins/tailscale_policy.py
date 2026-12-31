@@ -412,12 +412,13 @@ def _spelt(names, known, where, out):
     """The names refused for their case, each with a sentence in out. Tailscale may match the policy's keys without
     regard to case, as Go's encoding/json does: an extra spelt TagOwners would then be read as tagOwners and replace
     the project's entries there, and two spellings of one key would replace each other (README.md, "Your own
-    entries")."""
-    canonical = {name.lower(): name for name in known}
+    entries"). Compared case folded (str.casefold(), Unicode's case folding), not lowered: Go folds the long s
+    (U+017F) to an s, as casefold() does, where str.lower() leaves it as it is."""
+    canonical = {name.casefold(): name for name in known}
     seen = {}
     refused = set()
     for name in names:
-        folded = str(name).lower()
+        folded = str(name).casefold()
         if folded in canonical and name != canonical[folded]:
             out.append(
                 f"tailscale_policy_extra{where} names {name}, which Tailscale may read as {canonical[folded]}, as it "
