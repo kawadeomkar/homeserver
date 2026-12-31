@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -97,7 +98,7 @@ class EditError(Exception):
 class YamlKeys:
     """A YAML mapping's text, changed one top-level key at a time; every other line stays as it was."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str) -> None:
         self.lines = text.splitlines()
         self._parsed: tuple[str, Any] = ("", None)  # the text last read as YAML, and what it held
 
@@ -147,7 +148,7 @@ class YamlKeys:
             values = self.values()
             self.lines = self.lines[:start] + [line for k, v in values.items() for line in render(k, v)]
 
-    def _edit(self, key: str, change, expected: dict) -> None:
+    def _edit(self, key: str, change: Callable[[], None], expected: dict) -> None:
         """Make the change, or refuse it when the file would then read as anything but expected: a key written
         twice, say, whose last copy YAML keeps."""
         before = list(self.lines)
@@ -273,7 +274,7 @@ def show(value: Any) -> str:
 class Vault:
     """group_vars/all/local.vault.yml, decrypted in memory with .vault_pass and encrypted again whenever it changes."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.path = root / VAULT
         self.password_file = root / VAULT_PASS
         self.root = root
@@ -334,7 +335,7 @@ class Console:
         return getpass.getpass(prompt)
 
 
-def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, **kwargs)
 
 
@@ -347,7 +348,7 @@ def random_mac(taken: set[str]) -> str:
 
 # ------------------------------------------------------------------------------------------------------- init ---
 class Init:
-    def __init__(self, root: Path, console: Console, *, full: bool, interactive: bool):
+    def __init__(self, root: Path, console: Console, *, full: bool, interactive: bool) -> None:
         self.root = root
         self.console = console
         self.full = full
@@ -478,11 +479,11 @@ class Init:
         s: cfg.Setting,
         now: Any,
         suggestion: str | None,
-        parse,
+        parse: Callable[[str], Any],
         *,
         part: str = "",
         label: str = "",
-    ):
+    ) -> Any:
         """Ask until the answer is usable: KEEP, CLEAR or the value. part names a part of a composite setting."""
         if s.secret:
             shown = "set" if has_value(now) else "not set"

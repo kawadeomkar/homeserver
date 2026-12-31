@@ -47,6 +47,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -308,7 +309,7 @@ class _AnsibleTags(yaml.SafeLoader):
     its own), each read as the value it holds."""
 
 
-def _tagged(loader: yaml.SafeLoader, node: yaml.Node):
+def _tagged(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
     if isinstance(node, yaml.MappingNode):
         return loader.construct_mapping(node, deep=True)
     if isinstance(node, yaml.SequenceNode):

@@ -11,8 +11,10 @@ variable, and reads only the links and the old vault's path, never a vault.
 import importlib.util
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 from ansible.errors import AnsibleError
+from ansible.parsing.dataloader import DataLoader
 from ansible.plugins.vars import BaseVarsPlugin
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +34,7 @@ def refusal() -> str | None:
 
 
 class VarsModule(BaseVarsPlugin):
-    def get_vars(self, loader, path, entities):
+    def get_vars(self, loader: DataLoader, path: str, entities: list[Any]) -> dict[str, Any]:
         why = refusal()
         if why:
             raise AnsibleError(why)
