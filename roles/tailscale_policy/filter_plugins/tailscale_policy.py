@@ -709,11 +709,19 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
     else:
         return result
     result.update(action="refuse", kind=kind, setup=setup_name(found[0]) if found else "")
+    keep = 'tailscale_policy_extra in group_vars/all/local.yml (roles/tailscale_policy/README.md, "Your own entries")'
+    if kind == "another":
+        # The run lists none of that setup's entries (tasks/api.yml): they carry its addresses and its owner's login.
+        then = (
+            "This run lists none of them, since they carry that setup's addresses: see them in the admin console's "
+            f"Access controls, move what you mean to keep into {keep}, then replace it once"
+        )
+    else:
+        then = f"Move what you mean to keep into {keep} until just check tailnet shows only what you mean to change, "
+        then += "then replace it once"
     result["why"] = (
-        f"The tailnet's policy {why}. Move what you mean to keep into tailscale_policy_extra in "
-        'group_vars/all/local.yml (roles/tailscale_policy/README.md, "Your own entries") until just check tailnet '
-        "shows only what you mean to change, then replace it once with just deploy tailnet -e "
-        "tailscale_policy_overwrite=true. Nothing was written."
+        f"The tailnet's policy {why}. {then} with just deploy tailnet -e tailscale_policy_overwrite=true. Nothing was "
+        "written."
     )
     return result
 

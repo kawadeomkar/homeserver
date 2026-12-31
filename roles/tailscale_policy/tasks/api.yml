@@ -193,6 +193,14 @@
                                      if _tailscale_policy_restore else none) }}
       no_log: true
 
+    # Another setup's policy carries that setup's addresses and login: it is refused before any entry of it is shown.
+    # A policy this setup may write, with the switch, shows what the write changes first.
+    - name: api | Refuse another setup's policy, before showing any of it
+      ansible.builtin.assert:
+        that: _tailscale_policy_plan.kind != 'another'
+        fail_msg: "{{ _tailscale_policy_plan.why }}"
+        quiet: true
+
     - name: api | Show what the write changes
       ansible.builtin.debug:
         msg: "{{ [_tailscale_policy_head] + _tailscale_policy_plan.changes }}"

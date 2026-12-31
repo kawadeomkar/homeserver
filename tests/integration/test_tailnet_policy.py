@@ -369,8 +369,12 @@ def test_another_setup_s_policy_is_refused_naming_each_setup_as_its_directory(ap
     first, second = NAMES["192.0.2.20"], NAMES["192.0.2.30"]
     named = f"was written by another setup, {first}, not this one, {second} (each named by"
     assert rc != 0 and named in out, out[-3000:]
-    refusal = [line for line in out.splitlines() if "was written by another setup" in line]
-    assert len(refusal) == 2 and not any("192.0.2" in line for line in refusal), "the refusal names no address"
+    # Refused before what the write would change is listed: its tests entry names each setup's Proxmox host, and the
+    # owner's login with it.
+    carrying = [line.strip() for line in out.splitlines() if "192.0.2.20" in line or "192.0.2.30" in line]
+    assert not carrying, "\n".join(carrying)
+    assert LOGIN not in out and "writing it changes this" not in out, "no entry of the policy is shown"
+    assert "admin console's Access controls" in out, "the refusal says where to see what a write would replace"
     assert ("POST", "/tailnet/-/acl", "policy_file") not in calls(api), "nothing was written"
 
 

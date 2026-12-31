@@ -441,6 +441,7 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | api ¦ Refuse a backup that is not there | ansible.builtin.assert | True |
 | api ¦ Read the backup | ansible.builtin.slurp | True |
 | api ¦ Work out what to write | ansible.builtin.set_fact | False |
+| api ¦ Refuse another setup's policy, before showing any of it | ansible.builtin.assert | False |
 | api ¦ Show what the write changes | ansible.builtin.debug | True |
 | api ¦ Refuse a policy saved elsewhere since | ansible.builtin.assert | False |
 | api ¦ Have Tailscale check the new policy | ansible.builtin.uri | True |
@@ -511,25 +512,26 @@ classDef rescue stroke:#665352,stroke-width:2px;
   api___Find_the_backups3-->|Task| api___Refuse_a_backup_that_is_not_there4[api   refuse a backup that is not there<br>When: **tailscale policy restore   length   0**]:::task
   api___Refuse_a_backup_that_is_not_there4-->|Task| api___Read_the_backup5[api   read the backup<br>When: **tailscale policy restore   length   0**]:::task
   api___Read_the_backup5-->|Task| api___Work_out_what_to_write6[api   work out what to write]:::task
-  api___Work_out_what_to_write6-->|Task| api___Show_what_the_write_changes7[api   show what the write changes<br>When: **tailscale policy plan action     none  and <br>tailscale policy plan changes   length   0**]:::task
-  api___Show_what_the_write_changes7-->|Task| api___Refuse_a_policy_saved_elsewhere_since8[api   refuse a policy saved elsewhere since]:::task
-  api___Refuse_a_policy_saved_elsewhere_since8-->|Task| api___Have_Tailscale_check_the_new_policy9[api   have tailscale check the new policy<br>When: **tailscale policy plan action     write**]:::task
-  api___Have_Tailscale_check_the_new_policy9-->|Task| api___Check_Tailscale_s_answer10[api   check tailscale s answer<br>When: **tailscale policy plan action     write**]:::task
-  api___Check_Tailscale_s_answer10-->|Block Start| api___Write_the_new_policy__the_old_one_backed_up_first11_block_start_1[[api   write the new policy  the old one backed up<br>first<br>When: **tailscale policy plan action     write  and not<br>ansible check mode**]]:::block
-  api___Write_the_new_policy__the_old_one_backed_up_first11_block_start_1-->|Task| api___Make_the_backups__directory0[api   make the backups  directory]:::task
+  api___Work_out_what_to_write6-->|Task| api___Refuse_another_setup_s_policy__before_showing_any_of_it7[api   refuse another setup s policy  before<br>showing any of it]:::task
+  api___Refuse_another_setup_s_policy__before_showing_any_of_it7-->|Task| api___Show_what_the_write_changes8[api   show what the write changes<br>When: **tailscale policy plan action     none  and <br>tailscale policy plan changes   length   0**]:::task
+  api___Show_what_the_write_changes8-->|Task| api___Refuse_a_policy_saved_elsewhere_since9[api   refuse a policy saved elsewhere since]:::task
+  api___Refuse_a_policy_saved_elsewhere_since9-->|Task| api___Have_Tailscale_check_the_new_policy10[api   have tailscale check the new policy<br>When: **tailscale policy plan action     write**]:::task
+  api___Have_Tailscale_check_the_new_policy10-->|Task| api___Check_Tailscale_s_answer11[api   check tailscale s answer<br>When: **tailscale policy plan action     write**]:::task
+  api___Check_Tailscale_s_answer11-->|Block Start| api___Write_the_new_policy__the_old_one_backed_up_first12_block_start_1[[api   write the new policy  the old one backed up<br>first<br>When: **tailscale policy plan action     write  and not<br>ansible check mode**]]:::block
+  api___Write_the_new_policy__the_old_one_backed_up_first12_block_start_1-->|Task| api___Make_the_backups__directory0[api   make the backups  directory]:::task
   api___Make_the_backups__directory0-->|Task| api___Back_the_live_policy_up1[api   back the live policy up]:::task
   api___Back_the_live_policy_up1-->|Task| api___Write_the_policy__if_it_is_still_the_one_read2[api   write the policy  if it is still the one<br>read]:::task
   api___Write_the_policy__if_it_is_still_the_one_read2-->|Task| api___Check_the_write3[api   check the write]:::task
   api___Check_the_write3-->|Task| api___Read_the_policy_back4[api   read the policy back]:::task
   api___Read_the_policy_back4-->|Task| api___Count_the_backup_as_the_write_s__which_Tailscale_accepted5[api   count the backup as the write s  which<br>tailscale accepted<br>When: **tailscale policy back   tailscale policy api<br>error  read     length   0 or  tailscale policy<br>back json   default none      tailscale policy<br>plan data**]:::task
   api___Count_the_backup_as_the_write_s__which_Tailscale_accepted5-->|Task| api___Check_that_it_reads_back_as_written6[api   check that it reads back as written]:::task
-  api___Check_that_it_reads_back_as_written6-.->|End of Block| api___Write_the_new_policy__the_old_one_backed_up_first11_block_start_1
-  api___Check_that_it_reads_back_as_written6-->|Task| api___Read_the_console_s_lock12[api   read the console s lock<br>When: **tailscale policy lock   bool**]:::task
-  api___Read_the_console_s_lock12-->|Task| api___Turn_the_console_s_lock_on13[api   turn the console s lock on<br>When: **tailscale policy lock state     off  and not<br>ansible check mode**]:::task
-  api___Turn_the_console_s_lock_on13-->|Task| api___Report_the_policy_and_the_lock14[api   report the policy and the lock]:::task
-  api___Report_the_policy_and_the_lock14-->|Task| api___Record_what_is_left15[api   record what is left]:::task
-  api___Record_what_is_left15-.->|End of Block| api___Read_the_tailnet_s_policy__write_it_and_lock_it2_block_start_0
-  api___Record_what_is_left15-->End
+  api___Check_that_it_reads_back_as_written6-.->|End of Block| api___Write_the_new_policy__the_old_one_backed_up_first12_block_start_1
+  api___Check_that_it_reads_back_as_written6-->|Task| api___Read_the_console_s_lock13[api   read the console s lock<br>When: **tailscale policy lock   bool**]:::task
+  api___Read_the_console_s_lock13-->|Task| api___Turn_the_console_s_lock_on14[api   turn the console s lock on<br>When: **tailscale policy lock state     off  and not<br>ansible check mode**]:::task
+  api___Turn_the_console_s_lock_on14-->|Task| api___Report_the_policy_and_the_lock15[api   report the policy and the lock]:::task
+  api___Report_the_policy_and_the_lock15-->|Task| api___Record_what_is_left16[api   record what is left]:::task
+  api___Record_what_is_left16-.->|End of Block| api___Read_the_tailnet_s_policy__write_it_and_lock_it2_block_start_0
+  api___Record_what_is_left16-->End
 ```
 
 

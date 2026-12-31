@@ -132,7 +132,9 @@ which the console gives its two companions), `tasks/api.yml` runs after the file
    (each setup named by the hash its directory is named by), or a marker whose hash it no longer has (saved in the
    console, or by another tool, since). The run stops, having shown what the write would change, and says to move what
    is meant to stay into `tailscale_policy_extra` until `just check tailnet` shows only what is meant to change, then to
-   run `just deploy tailnet -e tailscale_policy_overwrite=true` once.
+   run `just deploy tailnet -e tailscale_policy_overwrite=true` once. A policy another setup wrote is refused before any
+   entry of it is shown, since its entries carry that setup's addresses and its owner's login: the refusal says to see
+   them in the admin console instead.
 5. **Tailscale's check**: `POST /acl/validate` with the new policy, which always answers 200: `{}` or nothing is good,
    anything else Tailscale's message (a failing test with its user and error), and the run stops.
 6. **A backup** of the live policy's HuJSON text, before the write, to `<tailscale_policy_dir>/backups/<UTC
@@ -290,19 +292,20 @@ repository, one another setup's `setup` file names and a route the host's play r
 written. With the client, against `tests/integration/fake_tailscale_api.py` (an HTTPS server on loopback with a CA of
 the test's own, written from the answers above): a hand-written policy refused, then taken over with the switch, backed
 up and locked, and a second run that only reads; a dry run with a read-only token that writes nothing; a save in the
-console, another setup's marker, named by its hash and never its address, a policy whose tests fail, a 412, a wrong
-client, a rate limit and a refused lock, each with its message and nothing written, a failed write's backup left
-`.pending` and passed over by `latest`, while a write Tailscale accepted whose read-back failed counts as made; a backup
-written back, by its name however the directory is spelt, and one cut short or holding JSON that is no object (a list,
-null, a string, a number) refused with the role's own message; NEXT STEPS after a dry run naming its switch, or the
-backup it found; a second setup's `latest` finding none of the first's backups, and refused before any call when given
-the first's directory; a lock with no link to give left alone, a second run changing nothing; and no call at all without
-the client. The secret and the tokens never reach the output. `tests/integration/test_status.py` reads the policy
-through `just status`'s play against the same fake, refused, taken over, matching and saved since, with three reads each
-and nothing written, names another setup's policy by its hash, never its address, never offers another setup's policy to
-paste, and says when the policy was last written after a write that failed, and nothing of it from a directory another
-setup's file names. `tests/policy/test_roles.py` checks `tailscale_settings_error`'s refusals, the shared values both
-roles read, and that `proxmox.yml` stops at this play's refusal of such a route, before the host's play starts.
+console, another setup's marker, refused before any entry of it is shown and named by its hash, so the run prints
+neither setup's address, a policy whose tests fail, a 412, a wrong client, a rate limit and a refused lock, each with
+its message and nothing written, a failed write's backup left `.pending` and passed over by `latest`, while a write
+Tailscale accepted whose read-back failed counts as made; a backup written back, by its name however the directory is
+spelt, and one cut short or holding JSON that is no object (a list, null, a string, a number) refused with the role's
+own message; NEXT STEPS after a dry run naming its switch, or the backup it found; a second setup's `latest` finding
+none of the first's backups, and refused before any call when given the first's directory; a lock with no link to give
+left alone, a second run changing nothing; and no call at all without the client. The secret and the tokens never reach
+the output. `tests/integration/test_status.py` reads the policy through `just status`'s play against the same fake,
+refused, taken over, matching and saved since, with three reads each and nothing written, names another setup's policy
+by its hash, never its address, never offers another setup's policy to paste, and says when the policy was last written
+after a write that failed, and nothing of it from a directory another setup's file names. `tests/policy/test_roles.py`
+checks `tailscale_settings_error`'s refusals, the shared values both roles read, and that `proxmox.yml` stops at this
+play's refusal of such a route, before the host's play starts.
 
 ## Reference
 
