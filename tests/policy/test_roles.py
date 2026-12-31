@@ -205,13 +205,13 @@ POLICY_SKIPPED = "no tailnet policy to render"
 
 def argspec_pass(tree, playbook="site.yml", *extra):
     """Run `playbook` with only the tasks tagged `always`: the argument-spec validation Ansible adds to each
-    role, and the roles' and playbooks' own input checks. truenas_info and opnsense_info, also always, would connect to
-    the NAS and the router."""
+    role, and the roles' and playbooks' own input checks. truenas_info, opnsense_info and opnsense_privileges, also
+    always, would connect to the NAS and the router."""
     return ansible_cli(
         tree,
         "ansible-playbook",
         *["-i", "inventory.example", playbook, "--tags", "__argspec_only__"],
-        *["--skip-tags", "truenas_info,opnsense_info", "-e", "ansible_connection=local"],
+        *["--skip-tags", "truenas_info,opnsense_info,opnsense_privileges", "-e", "ansible_connection=local"],
         *["-e", "vault_truenas_api_key=stub"],
         *["-e", "vault_opnsense_api_key=stub", "-e", "vault_opnsense_api_secret=stub"],
         *["-e", "vault_opnsense_backup_password=stub"],
@@ -2066,6 +2066,14 @@ ROUTER_LOCAL_YML = (
 )
 
 
+# local.yml's DHCP lines: the pool and the Proxmox host's MAC, with the cluster's nodes and their MACs.
+DHCP_LOCAL_YML = f'router_dhcp_range: 192.0.2.100-192.0.2.199\nproxmox_mac: "{mac(9)}"\n'
+CLUSTER_PART_MACS = (
+    PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML)
+    + f'kubernetes_node_macs: {{homeserver-cp-1: "{mac(1)}", homeserver-worker-1: "{mac(2)}"}}\n'
+)
+
+
 def test_router_play_passes_its_checks(tmp_path):
     """With the router section, router.yml's role validates its arguments and passes its own input checks; the
     connection itself (opnsense_info) is left out here."""
@@ -2097,6 +2105,30 @@ def test_the_routers_dns_records_follow_the_cluster(tmp_path, local_yml, records
     """With a cluster, the router answers every name under the apps' domain with Traefik's address
     (group_vars/router/dns.yml); without one, it keeps no record of its own, which deletes one a cluster left."""
     assert resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dns_records") == records
+
+
+def test_the_routers_dhcp_follows_the_machines(tmp_path):
+    """With router_dhcp_range, the router's Dnsmasq gets the pool and a host entry for each machine this repo knows:
+    the nodes and the Proxmox host at their addresses, Home Assistant by name (group_vars/router/dhcp.yml)."""
+    local_yml = PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS
+    local_yml += f'haos_mac: "{mac(3)}"\n'
+    dhcp = resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dhcp")
+    assert {k: v for k, v in dhcp.items() if k != "hosts"} == {
+        "interface": "lan",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.199",
+        "domain": "lan.internal",
+        "lease_time": 86400,
+        "host_lease_time": 604800,
+    }
+    assert [(h["name"], h["mac"], h["address"]) for h in dhcp["hosts"]] == [
+        ("homeserver-cp-1", mac(1), "192.0.2.30"),
+        ("homeserver-worker-1", mac(2), "192.0.2.31"),
+        ("homeassistant", mac(3), ""),
+        ("pve", mac(9), "192.0.2.20"),
+    ]
+    tree = example_tree(tmp_path / "none", PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML)
+    assert resolve_on(tree, "opnsense", "opnsense_dhcp is none") is True
 
 
 def test_router_play_ends_without_an_address(tmp_path):
@@ -2147,12 +2179,88 @@ def test_router_play_ends_without_an_address(tmp_path):
             "but no kubernetes_node_addresses, which usually means it is misspelt",
             id="misspelt-cluster",
         ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "truenas_mail_server: smtp.example.org\n",
+            (),
+            "sets truenas_mail_server but neither truenas_static_address nor truenas_bootstrap_address",
+            id="nas-settings-without-a-nas",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "haos_vmid: 310\n",
+            (),
+            "sets haos_vmid but no haos_mac, which usually means it is misspelt",
+            id="misspelt-home-assistant",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.100"),
+            (),
+            "router_dhcp_range in group_vars/all/local.yml must be the pool as two IPv4 addresses",
+            id="dhcp-range-not-a-range",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "198.51.100.100-198.51.100.199"),
+            (),
+            "The router would reserve 192.0.2.20 for pve, outside router_dhcp_range's /24",
+            id="dhcp-reserved-outside",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + f'truenas_mac: "{mac(8)}"\ntruenas_static_address: 192.0.2.20/24\n',
+            (),
+            "The router would reserve 192.0.2.20 for both",
+            id="dhcp-address-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS.replace(mac(1), mac(9)),
+            (),
+            f"homeserver-cp-1 and pve have the same MAC, {mac(9)}",
+            id="dhcp-mac-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace(mac(9), "nope"),
+            (),
+            "proxmox_mac must be a MAC written as six pairs of hex digits joined by colons, not nope",
+            id="dhcp-mac-format",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=homeserver.internal"),
+            "router_dhcp_domain is homeserver.internal, the apps' domain too",
+            id="dhcp-domain-is-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=lan.homeserver.internal"),
+            "router_dhcp_domain is lan.homeserver.internal, under the apps' domain homeserver.internal",
+            id="dhcp-domain-under-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.35-192.0.2.199")
+            + CLUSTER_PART_MACS,
+            (),
+            "router_dhcp_range 192.0.2.35-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40-192.0.2.49",
+            id="dhcp-pool-over-metallb",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.45-192.0.2.199")
+            + CLUSTER_PART_MACS.replace("192.0.2.40-192.0.2.49", "192.0.2.40/29"),
+            (),
+            "router_dhcp_range 192.0.2.45-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40/29",
+            id="dhcp-pool-over-metallb-cidr",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + f'proxmox_mac: "{mac(9)}"\n',
+            (),
+            "sets proxmox_mac but no router_dhcp_range, which usually means it is misspelt",
+            id="dhcp-mac-without-range",
+        ),
     ],
 )
 def test_router_settings_that_make_no_sense_are_refused(tmp_path, local_yml, extra, message):
     """Refused before the role runs, by the play on localhost, so an inventory without the router group cannot hide
-    them. The cluster's settings are refused too: the DNS record follows them, and a misspelt
-    kubernetes_node_addresses would read as no cluster and delete it."""
+    them. The cluster's, the NAS's and Home Assistant's settings are refused too: the DNS record and the DHCP hosts
+    follow them, and a misspelt kubernetes_node_addresses would read as no cluster and delete the record."""
     rc, out = argspec_pass(example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + local_yml), "router.yml", *extra)
     assert rc != 0, out[-3000:]
     assert message in out and "TASK [opnsense :" not in out, out[-3000:]

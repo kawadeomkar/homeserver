@@ -283,6 +283,7 @@ def fill(value):
         ("size_or_none", "0", 0),
         ("app_list", "media, Nextcloud", ["media", "nextcloud"]),
         ("app_list", "none", []),
+        ("dhcp_range", "{n}.50 - {n}.150", "{n}.50-{n}.150"),
     ],
 )
 def test_answers_are_read_as_the_playbooks_want_them(kind, text, value):
@@ -307,6 +308,10 @@ def test_answers_are_read_as_the_playbooks_want_them(kind, text, value):
         ("positive_int", "0"),
         ("size_or_none", "-1"),
         ("app_list", ","),
+        ("dhcp_range", "{n}.50"),
+        ("dhcp_range", "{n}.150-{n}.50"),
+        ("dhcp_range", "{n}.50-198.51.100.150"),
+        ("hw_mac", "00:11:22:33:44"),
     ],
 )
 def test_a_bad_answer_is_refused(kind, text):
@@ -317,6 +322,14 @@ def test_a_bad_answer_is_refused(kind, text):
 def test_a_universally_administered_mac_is_refused():
     with pytest.raises(ValueError, match="locally administered"):
         cfg.PARSERS["mac"](":".join(["00", "11", "22", "33", "44", "55"]))
+
+
+def test_a_machines_own_mac_is_any_unicast_mac_in_lower_case():
+    """The NAS's and the host's MACs are their network cards', which a vendor gave: universally administered."""
+    vendor = ":".join(["00", "1B", "21", "3A", "4C", "5D"])
+    assert cfg.PARSERS["hw_mac"](vendor.replace(":", "-")) == vendor.lower()
+    with pytest.raises(ValueError, match="second digit even"):
+        cfg.PARSERS["hw_mac"](":".join(["01", "00", "5e", "00", "00", "01"]))
 
 
 def test_a_repository_address_with_credentials_is_refused():

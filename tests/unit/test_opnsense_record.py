@@ -5,14 +5,23 @@ import importlib.util
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
 
 ROLE = Path(__file__).resolve().parents[2] / "roles" / "opnsense"
-spec = importlib.util.spec_from_file_location("opnsense_record", ROLE / "module_utils" / "opnsense_record.py")
-record = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(record)
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+record = load("opnsense_record", ROLE / "module_utils" / "opnsense_record.py")
 
 
 def test_a_record_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
@@ -62,3 +71,19 @@ def test_load_and_forget(tmp_path):
         record.load(str(path), "the record")
     assert record.forget(str(path)) == "" and not path.exists()
     assert record.forget(str(path)) == "" and record.forget("") == ""
+
+
+def test_the_dhcp_records_are_synced_before_their_rename(tmp_path, monkeypatch):
+    """The fourth review's #6: opnsense_dhcp wrote takeover.json and restart.json through a temporary file it never
+    synced, so a controller that lost power could leave an empty record. It writes them through this module now."""
+    for name in ("opnsense_api", "opnsense_dnsmasq", "opnsense_record"):
+        load(f"ansible.module_utils.{name}", ROLE / "module_utils" / f"{name}.py")
+    dhcp = load("opnsense_dhcp", ROLE / "library" / "opnsense_dhcp.py")
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda handle: events.append("fsync") or real_fsync(handle))
+    monkeypatch.setattr(os, "replace", lambda source, target: events.append("replace") or real_replace(source, target))
+    for name in ("takeover.json", "restart.json"):
+        events.clear()
+        dhcp.write_record(str(tmp_path / name), {"restart": ["Dnsmasq"]}, "writing")
+        assert events[:2] == ["fsync", "replace"], (name, events)
