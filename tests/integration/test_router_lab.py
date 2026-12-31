@@ -7,12 +7,16 @@ its record (L3), what Dnsmasq and Unbound then serve (L4, L5), a run that change
 a reboot (L7), the fallback, which deletes the record (L8), the refusals (L9), the firmware job's timing and the resume
 from the record (L11), the apps' domain (L12), a real put-back (L13), a takeover killed after ISC stopped (L14) and a
 reboot after a failed removal (L15). L13 to L15 start from ISC's DHCP, restored from the last record's backup.
+L16, the NAT plan's lab test, keeps the rule for direct tailnet connections under its own tag, whatever the DHCP is:
+added, a second run, drift set back, turned off; after L1 alone it runs too (-k 'l1_ or l16').
 
 Run, on the testing VM only: pytest tests/integration/test_router_lab.py --router-lab -x
 Without --router-lab every test here is skipped (conftest.py), so just test and CI never boot the lab.
 """
 
 import contextlib
+import csv
+import io
 import ipaddress
 import json
 import os
@@ -650,3 +654,105 @@ def test_l15_a_reboot_after_a_failed_removal(lab):
         rc, out = play(lab, opnsense_dhcp_takeover=True, **cluster(lab))
         assert rc == 0
     assert router_lab.ISC_PLUGIN not in installed(lab) and record(lab)["phase"] == "removed"
+
+
+# The NAT plan's lab test (docs/OPNSENSE-NAT-PLAN.md): the stage alone, by its tag, with the privileges it reaches.
+NAT = ("--tags", "opnsense_nat")
+SNAT = ("page-filter-snat-api", "Firewall: NAT: Source NAT")
+MARKER = "homeserver: tailnet direct connections (roles/opnsense)"
+
+
+def direct(lab):
+    """Tailscale on the Proxmox host, at its address on the lab's prefix: the router keeps the rule."""
+    return {"proxmox_address": lab.host(20), "tailscale_enabled": True}
+
+
+def snat_rules(lab):
+    """Every source NAT rule, through the export the stage reads, as the role's key reads it."""
+    text = key_api(lab).download("/api/firewall/source_nat/download_rules").decode("utf-8-sig")
+    return list(csv.DictReader(io.StringIO(text), delimiter=";"))
+
+
+def ours(lab):
+    return [r for r in snat_rules(lab) if r["description"] == MARKER]
+
+
+def snat_mode(lab):
+    general = key_api(lab).get("/api/firewall/source_nat/get")["filter"]["general"]["snat_mode"]
+    return next(k for k, v in general.items() if isinstance(v, dict) and v.get("selected") in (1, "1"))
+
+
+def pf_nat(lab):
+    """The NAT rules pf runs, which a rule saved and not applied, or applied in Automatic mode, is not among."""
+    return lab.router.shell("pfctl -s nat")
+
+
+def loaded(lab):
+    host = lab.host(20)
+    return [line for line in pf_nat(lab).splitlines() if f"from {host} port = 41641" in line]
+
+
+def test_l16_the_rule_for_direct_tailnet_connections_is_added_kept_set_back_and_turned_off(lab):
+    # The privilege, granted as root by the role, the stage's alone.
+    with pytest.raises(router_lab.api.OPNsenseAuthError):
+        key_api(lab).get("/api/firewall/source_nat/get")
+    rc, out = play(lab, args=NAT, **direct(lab))
+    assert rc != 0 and f"lacks {SNAT[1]}" in out, out[-3000:]
+    rc, out = play(lab, args=GRANT, opnsense_grant_privileges=True, **direct(lab))
+    assert rc == 0 and f"Granted {router_lab.LAB_USER} {SNAT[1]}" in out, out[-3000:]
+    mode, before = snat_mode(lab), snat_rules(lab)
+    print(f"L16: outbound NAT {mode}, {len(before)} source NAT rules; pf runs:\n{pf_nat(lab)}")
+    assert mode == "automatic" and ours(lab) == [] and loaded(lab) == []
+
+    rc, out = play(lab, check=True, args=NAT, **direct(lab))
+    assert rc == 0 and "Would add the rule for direct tailnet connections" in out, out[-3000:]
+    assert snat_rules(lab) == before and snat_mode(lab) == "automatic"
+
+    rc, out = play(lab, args=NAT, **direct(lab))
+    assert rc == 0 and changed(out) >= 1 and "Added the rule for direct tailnet connections" in out, out[-3000:]
+    (rule,) = ours(lab)
+    print(f"L16: the role's rule as the router exports it: {json.dumps(rule)}")
+    assert (rule["enabled"], rule["interface"], rule["protocol"], rule["source_net"], rule["source_port"]) == (
+        "1",
+        "wan",
+        "UDP",
+        lab.host(20),
+        "41641",
+    )
+    assert rule["endpoint-independent"] == "1" and rule["staticnatport"] == "0"
+    assert snat_mode(lab) == "hybrid"
+    (line,) = loaded(lab)
+    print(f"L16: pf runs: {line}")
+    assert line.endswith("endpoint-independent")
+    # The automatic rules stay, now beside the role's: Hybrid.
+    assert len(pf_nat(lab).splitlines()) > 1
+    undo = re.search(r"just deploy router -e opnsense_restore=(\S+)", out)
+    assert undo, out[-3000:]
+
+    rc, out = play(lab, args=NAT, **direct(lab))
+    assert rc == 0 and changed(out) == 0, out[-3000:]
+    assert "The router keeps the rule for direct tailnet connections" in out
+
+    # Changed by hand, as root's session may: the port and Endpoint Independent, applied.
+    web = lab.router.root()
+    answer = web.post(
+        f"/api/firewall/source_nat/set_rule/{rule['@uuid']}",
+        {"rule": {"source_port": "41642", "endpoint-independent": "0"}},
+    )
+    assert answer.get("result") == "saved", answer
+    assert web.post("/api/firewall/source_nat/apply").get("status", "").strip() == "OK"
+    assert loaded(lab) == []
+    rc, out = play(lab, args=NAT, **direct(lab))
+    assert rc == 0 and "Set the rule for direct tailnet connections back" in out, out[-3000:]
+    assert "set back source_port: 41642 → 41641, endpoint-independent: 0 → 1" in out
+    assert [r["source_port"] for r in ours(lab)] == ["41641"] and loaded(lab)[0].endswith("endpoint-independent")
+    rc, out = play(lab, args=NAT, **direct(lab))
+    assert rc == 0 and changed(out) == 0, out[-3000:]
+
+    # Turned off: the role's rule off, kept, the mode left Hybrid; the next run changes nothing.
+    rc, out = play(lab, args=NAT, opnsense_tailscale_direct=False, **direct(lab))
+    assert rc == 0 and "turned the role's rule off" in out, out[-3000:]
+    assert [r["enabled"] for r in ours(lab)] == ["0"] and loaded(lab) == [] and snat_mode(lab) == "hybrid"
+    rc, out = play(lab, args=NAT, opnsense_tailscale_direct=False, **direct(lab))
+    assert rc == 0 and changed(out) == 0 and "the role's rule is off." in out, out[-3000:]
+    print(f"L16: turned off, pf runs:\n{pf_nat(lab)}")
