@@ -43,10 +43,10 @@
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-ls(?<build>\\d+)$"
     },
     {
-      "description": "LinuxServer.io Jellyfin: x.y.zubuNNNN-lsN, the Ubuntu release a compatibility, never a version",
+      "description": "LinuxServer.io Jellyfin: x.yubuNNNN-lsN, before 12 x.y.zubuNNNN-lsN, the Ubuntu release a compatibility, never a version",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["/linuxserver\\/jellyfin$/"],
-      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?<compatibility>ubu\\d+)-ls(?<build>\\d+)$"
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?(?<compatibility>ubu\\d+)-ls(?<build>\\d+)$"
     },
     {
       "description": "LinuxServer.io MariaDB: x.y.z-rN-lsN",

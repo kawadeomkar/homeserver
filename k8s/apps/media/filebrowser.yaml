@@ -59,7 +59,7 @@ spec:
               mountPath: /mnt/v
       containers:
         - name: filebrowser
-          image: ghcr.io/gtsteffaniak/filebrowser:2.0.0-stable@sha256:9d42f635e32913d7daf05259428b6c70061cfdca3affc9602b4c31717e0a4bae
+          image: ghcr.io/gtsteffaniak/filebrowser:2.1.1-stable@sha256:a4b5a66f29307f288f38e418a0bf0ed0bd28b47f0993131339d84de07550022b
           env:
             - name: FILEBROWSER_CONFIG
               value: /config/config.yaml

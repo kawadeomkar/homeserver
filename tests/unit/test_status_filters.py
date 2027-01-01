@@ -857,7 +857,7 @@ def stats(memory_used, memory_available, var_used, var_total, volumes=()):
 SUSPENDED_AT = NOW - 2 * 86400
 DEPLOYMENTS = [
     deployment("homepage", "homepage", "ghcr.io/gethomepage/homepage:v1.13.2@sha256:ab12", "apps-homepage", 2),
-    deployment("media", "jellyfin", "docker.io/linuxserver/jellyfin:10.11.11ubu2404-ls42@sha256:cd34", "apps-media"),
+    deployment("media", "jellyfin", "docker.io/linuxserver/jellyfin:12.4ubu2604-ls65@sha256:cd34", "apps-media"),
     deployment(
         "media",
         "sonarr",
@@ -1095,7 +1095,7 @@ def test_the_apps_and_what_finds_them():
     assert apps["grafana"]["version"] == "13.2.3" and apps["grafana"]["kustomization"] == ""
     assert {a: apps[a]["version"] for a in ("homepage", "jellyfin", "sonarr", "nextcloud")} == {
         "homepage": "v1.13.2",
-        "jellyfin": "10.11.11",
+        "jellyfin": "12.4",
         "sonarr": "4.0.19",
         "nextcloud": "34.0.2",
     }
