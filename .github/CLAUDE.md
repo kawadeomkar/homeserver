@@ -7,7 +7,8 @@ CI, the ruleset that guards `main`, and Dependabot. Claude Code loads this file 
 
 `.github/workflows/ci.yml` runs on every pull request into `main` and every push to it (a pull request stacked on
 another branch gets no CI until it is retargeted), splitting `just lint`'s and `just
-test`'s types between its jobs (`tests/policy/test_github.py` checks that each type runs somewhere):
+test`'s types between its jobs (`tests/policy/test_github.py` checks that each type runs somewhere, and that the labs,
+which need a testing VM, run nowhere):
 
 - `just lint` with every type but the documentation and the Kubernetes checks;
 - `just lint docs` in a job of its own (`docs`: the role references and the modules' documentation), so a stale page

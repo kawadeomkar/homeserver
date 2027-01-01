@@ -7,12 +7,14 @@ also lets a job be skipped only if it is skipped on pushes alone, so no pull req
 """
 
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,7 +77,8 @@ def test_each_type_is_a_recipe_and_each_recipe_a_type():
     text = JUSTFILE.read_text()
     for recipe in ("lint", "test", "fix"):
         recipes = re.findall(rf"^{recipe}-([a-z0-9]+)(?: [^:\n]*)?:", text, re.M)
-        assert recipes and sorted(recipes) == sorted(justfile_types(recipe)), recipe
+        types = justfile_types(recipe) + (justfile_types("lab") if recipe == "test" else [])
+        assert recipes and sorted(recipes) == sorted(types), recipe
         assert re.search(rf"^\[arg\('types', pattern={recipe}_types[ )]", text, re.M), recipe
     assert set(justfile_types("k8s")) <= set(justfile_types("lint"))
 
@@ -97,6 +100,24 @@ def test_ci_runs_every_lint_and_test_type():
                         ran[goal].update(justfile_types("k8s") if kind == "k8s" else [kind])
     for goal, types in ran.items():
         assert types == set(justfile_types(goal)), goal
+
+
+def test_the_labs_run_only_when_named_and_only_where_a_vm_can_boot():
+    """A lab boots a real product and downloads it, so just test alone and CI (above) never start one: it is no type of
+    test_types, every lab file carries the marker conftest.py skips without --lab, and just test lab refuses a machine
+    without /dev/kvm before it runs anything."""
+    assert not set(justfile_types("lab")) & set(justfile_types("test"))
+    labs = sorted((ROOT / "tests" / "integration").glob("test_*_lab.py"))
+    assert labs
+    for lab in labs:
+        assert re.search(r"^pytestmark = pytest\.mark\.lab$", lab.read_text(), re.M), lab.name
+    if sys.platform == "linux" and Path("/dev/kvm").exists():
+        pytest.skip("this machine can boot a lab, so just test lab would start them")
+    env = {**os.environ, "VENV": str(Path(sys.executable).parents[1]), "CI": "1"}
+    result = subprocess.run(["just", "test", "lab"], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run it on the testing VM" in result.stderr
+    assert "Lab:" not in result.stdout
 
 
 def test_every_job_installs_just_first_at_a_version_the_justfile_takes():
