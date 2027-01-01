@@ -686,7 +686,8 @@ Without the filter, the sections are shown at the end, and the callback says so 
   the kept answer used while the key holds and only for the simulation, and a key that cannot be made only running it.
 - `tests/unit/test_status_write_json.py`: the action plugin that writes the report and the kept answer: its modes, the
   text the copy module wrote, a dry run that writes nothing, and a failed write that leaves the old report whole.
-- `tests/unit/test_status_probe.py`: the probe, against servers in the test's process.
+- `tests/unit/test_status_probe.py`: the probe, against servers in the test's process, and in a process of its own with
+  a lookup that takes a minute, which neither its answer nor its end may wait for.
 - `tests/policy/test_roles.py`: `test_status_reads_only_through_status_read` keeps every other task of the role to a
   short list of modules, delegated to localhost alone, and the report entry point's two writes, its own action, to
   `status_report_file` and `status_upgrades_kept_file` alone; `test_status_reads_the_nas_as_its_play_reaches_it`, that

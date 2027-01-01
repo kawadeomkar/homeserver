@@ -6,8 +6,11 @@ trusted, a name that does not resolve, a server that never answers, and one that
 """
 
 import importlib.util
+import json
 import socket
 import ssl
+import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -152,6 +155,33 @@ def test_a_name_that_does_not_resolve():
     )
     assert given["resolved"] == [] and given["dns"] and given["address"] == "127.0.0.1"
     assert alone["status"] is None and alone["error"] == "app.homeserver.invalid does not resolve"
+
+
+# The module in a process of its own, as Ansible runs it, where every lookup takes a minute.
+SLOW_LOOKUP = """
+import importlib.util, json, socket, sys, time
+spec = importlib.util.spec_from_file_location("status_probe", sys.argv[1])
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+socket.getaddrinfo = lambda *args, **kwargs: time.sleep(60)
+print(json.dumps(probe.resolve("app.homeserver.internal", 1)))
+"""
+
+
+def test_a_slow_lookup_holds_neither_the_answer_nor_the_process_past_the_timeout():
+    """The system's resolver has its own, longer timeouts, and a lookup under way cannot be called off: the module says
+    so and ends without it. Before, it waited for the lookup and only then said there was no answer within 1 s."""
+    run = subprocess.run(
+        [sys.executable, "-c", SLOW_LOOKUP, str(MODULE)], capture_output=True, text=True, timeout=30, check=True
+    )
+    assert json.loads(run.stdout) == [[], "no answer within 1 s"]
+
+
+def test_a_name_no_lookup_takes_is_said_at_once():
+    """A label longer than DNS allows: Python refuses it before asking, with an error that is no OSError."""
+    start = time.monotonic()
+    found, why = status_probe.resolve("a" * 64 + ".homeserver.internal", 30)
+    assert found == [] and "label" in why and time.monotonic() - start < 10
 
 
 def free_port():
