@@ -114,6 +114,11 @@ class Lab:
             "metadata": {"name": "lab-probe", "namespace": namespace},
             "spec": spec,
         }
+        # A new namespace takes no pod until the controller manager, which a slow host restarts, has given it this.
+        account = ("get", "serviceaccount", "default", "-n", namespace)
+        talos_lab.wait_for(
+            f"default service account in {namespace}", lambda: self.station.kubectl(*account, check=False)[0] == 0, 180
+        )
         self.station.kubectl("apply", "-f", "-", stdin=json.dumps(pod))
         self.station.kubectl("wait", "--for=condition=Ready", "pod/lab-probe", "-n", namespace, "--timeout=180s")
 
