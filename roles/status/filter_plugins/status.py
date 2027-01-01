@@ -696,7 +696,7 @@ def _ago(seconds):
 
 
 def short_version(text):
-    """A release as people say it: 10.11.11 from 10.11.11ubu2404-ls42, 11.4.12 from 11.4.12-r0-ls224."""
+    """A release as people say it: 12.4 from 12.4ubu2604-ls65, 11.4.12 from 11.4.12-r0-ls224."""
     found = VERSION.match(str(text or ""))
     return found.group(0) if found else str(text or "")[:12]
 

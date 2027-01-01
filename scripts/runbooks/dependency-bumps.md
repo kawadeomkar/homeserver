@@ -26,7 +26,9 @@ value: a version bumped alone fails CI's download check, a policy test or the ro
 - Until Renovate runs, every container image under `k8s/`, its tag and digest together (`k8s/CLAUDE.md`, "Every image
   is pinned by tag and digest"), and the charts' versions, each with its digest (or csi-driver-nfs's commit and path)
   and the images its release pins ("Every chart is pulled by something its publisher cannot move"). FileBrowser
-  Quantum publishes security releases often.
+  Quantum publishes security releases often. Read each release's notes for what it changes for an installed app, and
+  start the app's group in the lab cluster before the merge (`--lab-apps`, `tests/CLAUDE.md`): the lab starts new
+  installations, so back up what an upgrade would migrate.
 - local-path-provisioner's vendored manifest, which stays a hand bump
   (`k8s/infrastructure/controllers/common/local-path/README.md`), and Intel's GPU plugin
   (`k8s/infrastructure/gpu/README.md`).

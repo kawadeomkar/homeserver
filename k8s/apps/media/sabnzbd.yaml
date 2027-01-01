@@ -59,7 +59,7 @@ spec:
         # LinuxServer.io: starts as root, and s6 drops to PUID and PGID; it needs the default capabilities, but not
         # NET_RAW, whose raw sockets nothing here opens and which would let it forge its neighbours' packets.
         - name: sabnzbd
-          image: docker.io/linuxserver/sabnzbd:5.0.4-ls263@sha256:f12cb77b4e16d2d60fc8226e433daf69884e83874d90447c6ff1d57ef4247d6f
+          image: docker.io/linuxserver/sabnzbd:5.2.1-ls291@sha256:dfadf85afbfbc13e93454e6f281cfdfc0ede61f91430274c095d35905862466b
           env:
             - name: PUID
               value: "1000"
