@@ -399,7 +399,14 @@ def seed(path, **more):
     state["vms"]["301"]["pending"] = {"memory": 16384}
     state["content"] = {
         "local-lvm": [
-            {"volid": f"local-lvm:vm-{vmid}-disk-{n}", "vmid": vmid, "content": "images", "size": size * GIB}
+            {
+                "volid": f"local-lvm:vm-{vmid}-disk-{n}",
+                "vmid": vmid,
+                "content": "images",
+                "format": "raw",
+                "size": size * GIB,
+                "ctime": fake_pve.made_at({"type": "lvmthin"}),
+            }
             for vmid, n, size in [(300, 0, 32), (301, 0, 32), (301, 1, 20), (301, 2, 100), (310, 0, 32)]
         ]
     }

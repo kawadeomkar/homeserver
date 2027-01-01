@@ -40,8 +40,9 @@ import fake_truenas  # noqa: E402
 import test_status as seeds  # noqa: E402
 from ansible.module_utils import contract_reads as reads  # noqa: E402
 
-# The cluster's nodes, at local.yml.example's addresses.
+# The cluster's nodes and the Proxmox host, at local.yml.example's addresses.
 NODES = [seeds.CONTROL_PLANE, "192.0.2.31"]
+PROXMOX = "192.0.2.20"
 POLICY = """// A tailnet's policy in the shape roles/tailscale_policy renders.
 {
   "tagOwners": {"tag:example": ["autogroup:admin"]},
@@ -73,8 +74,10 @@ def seed_nas(path):
             "dismissed": False,
         }
     ]
-    # An alert service as roles/truenas makes one, and a network change waiting for its check-in, which a NAS answers
-    # with the seconds left and otherwise with null, a type that says nothing.
+    # An alert service as roles/truenas makes one, and one it never touches, whose attributes are not all text, as a
+    # real NAS's were on 2026-12-31: of TrueNAS's kinds, only an SNMP trap has a number and a boolean among them. And a
+    # network change waiting for its check-in, which a NAS answers with the seconds left, and otherwise with null,
+    # which the read allows.
     fake.s["alert_services"] = [
         {
             "id": 1,
@@ -83,9 +86,20 @@ def seed_nas(path):
             "attributes": {"type": "Mail", "email": "admin@example.com"},
             "level": "WARNING",
             "enabled": True,
-        }
+        },
+        {
+            "id": 2,
+            "name": "traps",
+            "type__title": "SNMP Trap",
+            "attributes": {"type": "SNMPTrap", "host": "192.0.2.50", "port": 162, "v3": False, "community": None},
+            "level": "CRITICAL",
+            "enabled": False,
+        },
     ]
     fake.s["checkin_waiting"] = 60
+    # The Macs' shares refuse the Proxmox host's address, as group_vars/nas/timemachine.yml makes them.
+    for share in fake.s["smb_shares"]:
+        share["options"]["hostsdeny"] = [PROXMOX]
     fake.save()
 
 
