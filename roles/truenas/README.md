@@ -77,11 +77,13 @@ without failing the read (its part then null, and why in `unread`): every disk's
 (`disk.temperatures` with `[]` and `true`, from the kernel's sensors, which TrueNAS keeps five minutes), and the
 addresses that have the NFS shares mounted, with how many live clients each is (`nfs.get_nfs3_clients`, and
 `nfs.get_nfs4_clients` asked for each client's address and status alone, a client that no longer renews its lease
-left out; their ports and everything else left out). No disk's serial or
-model is in what it reports, TrueNAS's alerts included: their texts quote them (Disk Temperature Is Too Hot and the
-SMART alerts a disk's serial, Pool Status Is Not Healthy a gone disk's model and serial), so each serial and model it
-knows, `disk.details`' and a gone disk's in a pool's topology, and the NAS's own serial, is replaced by the disk's
-device name, or left out where it has none. Given the PCs' shares by name (`truenas_status_veeam_shares`, empty by
+left out; their ports and everything else left out). No disk's serial or model is in what it returns, with `status`
+or without, since a run with `-v` prints the whole result: of each disk it keeps the name and the pool it is in.
+TrueNAS's alerts are no exception: their texts quote them (Disk Temperature Is Too Hot and the SMART alerts a disk's
+serial, Pool Status Is Not Healthy a gone disk's model and serial), so each serial and model it knows,
+`disk.details`' and a gone disk's in a pool's topology, and the NAS's own serial, is replaced by the disk's device
+name, or left out where it has none. One it cannot know stays: an alert about a disk that was in no pool and has been
+taken out since. Given the PCs' shares by name (`truenas_status_veeam_shares`, empty by
 default, which TrueNAS cannot tell from any other plain share), it also reports when each one's newest Veeam Agent
 backup file was written, after the reads above: the share and each folder directly in it listed
 (`filesystem.listdir`, names and types alone), and each `.vbk` and `.vib` in them read (`filesystem.stat`), never the

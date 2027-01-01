@@ -44,12 +44,14 @@ role reads. For each path of the fake's answer:
 - the machine answered **a value outside a named enumeration**: the value, when it is a plain word as states are.
 
 Nothing is said where nothing can be told: below an empty list or mapping on the machine, a type the fake only ever
-answers as null or empty, and a path the read's entry calls `optional`. A read whose two answers share no path at all
-(an empty list on either side, or no answer to merge, as the guest agents' with no VM running) is reported as having
-**nothing to compare**, which side, and is counted neither the same nor a difference; it does not fail the run. So the
-fakes are seeded with one of everything (`tests/integration/contract_fakes.py`, from `test_status.py`'s seeds), and
-the fakes against themselves must compare something in every read. A machine that answers more than its fake is no
-difference, and its extra keys are not named.
+answers as null or empty, a path the read's entry calls `optional`, which the machine may leave out (a VM's pending
+change), and null at a path it calls `nullable` (a network change's check-in when none waits), and only null: an
+optional path answered null is still a difference, since a role may test for the key. A read whose two answers share
+no path at all (an empty list on either side, or no answer to merge, as the guest agents' with no VM running) is
+reported as having **nothing to compare**, which side, and is counted neither the same nor a difference; it does not
+fail the run. So the fakes are seeded with one of everything (`tests/integration/contract_fakes.py`, from
+`test_status.py`'s seeds), and the fakes against themselves must compare something in every read. A machine that
+answers more than its fake is no difference, and its extra keys are not named.
 
 ## What leaves the machine
 
@@ -80,5 +82,14 @@ missing.
 the collapsing, and `tests/integration/test_contracts.py` runs the real playbook with a second set of fakes as the
 machines: the same fakes show nothing and compare something in every read, one field renamed, one type changed and one
 key removed show exactly those three paths, an empty answer is said as nothing to compare, and a run that reads no
-machine fails. **It has not run against a real machine yet**: the first run is the owner's, after the merge, and may
-find that the machines leave out something a fake always answers, which belongs in the read's `optional`.
+machine fails.
+
+## What the first run found
+
+The owner's first run, on 2026-12-31, against TrueNAS 25.10.7, Proxmox VE 9 and the router, found 23 differences, none
+a role's bug: each role either read none of those fields or already read what the machine answered. The fakes were
+wrong, and were made to answer as the machines do: a dataset property's `parsed` typed (booleans, numbers, and a size
+unset as null, its `value` too), a RAIDZ's or mirror's path null, an alert service whose attributes are not all text
+beside the one the role makes, the Macs' shares refusing the Proxmox host, the host's day history without memory
+fields, a VM's memory as text, an LVM-thin volume's ctime as text, and no boot id in the router's system time. A VM's
+pending change became `optional`, and the check-in's seconds `nullable`. The cluster's reads wait for its VMs to run.

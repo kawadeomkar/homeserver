@@ -874,7 +874,6 @@ def system_answer(state, path):
             "uptime": uptime_text(status["uptime"]),
             "datetime": router_time(state, now),
             "boottime": router_time(state, now - status["uptime"]),
-            "bootid": "4a5e1e4b-0000-4000-8000-000000000001",
             "config": router_time(state, float(running(state)["time"])),
             "loadavg": status["loadavg"],
         }
