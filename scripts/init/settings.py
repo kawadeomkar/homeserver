@@ -11,6 +11,7 @@ Pure data and parsing, no input or output: init.py asks the questions.
 
 import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -118,7 +119,7 @@ def _split(text: str) -> list[str]:
     return [p for p in re.split(r"[,\s]+", text.strip()) if p]
 
 
-def _list_of(parse):
+def _list_of(parse: Callable[[str], Any]) -> Callable[[str], list]:
     def parse_list(text: str) -> list:
         items = _split(text)
         if not items:
@@ -342,7 +343,7 @@ def _fingerprint(text: str) -> str:
     return ":".join(hexes[i : i + 2] for i in range(0, 64, 2)).upper()
 
 
-def _choice(*options):
+def _choice(*options: str) -> Callable[[str], str]:
     def parse(text: str) -> str:
         value = text.strip().upper()
         if value not in options:
