@@ -1,0 +1,49 @@
+---
+argument_specs:
+  main:
+    short_description: Compare one machine's answers with its fake's
+    description:
+      - Makes the fixed list of reads of the system contracts_system names (module_utils/contract_reads.py), each one a
+        role's code makes too, and compares each answer's shape, its key paths and types, with its fake's.
+      - Only reads, and leaves what it found, never a value, in the fact contracts_result.
+      - A machine that does not answer is recorded, not a failure.
+      - The defaults do nothing.
+    options: &options
+      contracts_system:
+        type: str
+        choices: ["", nas, proxmox, router, tailnet, cluster]
+        default: ""
+        description: What this host is read as; empty reads nothing.
+      contracts_only:
+        type: list
+        elements: str
+        choices: [nas, proxmox, router, tailnet, cluster]
+        default: []
+        description: The systems this run compares; empty means every one.
+      contracts_fakes:
+        type: dict
+        default: {}
+        description: The shapes of the fakes' answers, by system and read, as tests/integration/contract_fakes.py prints them.
+      contracts_connection:
+        type: dict
+        default: {}
+        no_log: true
+        description: How contract_read reaches the system, by its options' names, the credentials among them.
+      contracts_timeout:
+        type: int
+        default: 30
+        description: Seconds each read may take.
+      contracts_found:
+        type: dict
+        default: {}
+        description: What the report entry point prints, each system's reads as contract_read returns them.
+      contracts_next_command:
+        type: str
+        default: ""
+        description: What NEXT STEPS adds under a machine that differs from its fake.
+  report:
+    short_description: Print what was found on every machine
+    description:
+      - Prints each difference, records what is left to do for NEXT STEPS, and fails when an answer differs or a read
+        had none.
+    options: *options
