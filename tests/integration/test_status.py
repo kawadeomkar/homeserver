@@ -1362,13 +1362,11 @@ def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path
 # going unread.
 NAS_READS = {
     "auth.login_with_api_key",
-    "network.configuration.config",
     "disk.details",
     "system.info",
     "system.version",
     "system.ready",
     "interface.websocket_interface",
-    "interface.websocket_local_ip",
     "interface.query",
     "interface.has_pending_changes",
     "pool.query",

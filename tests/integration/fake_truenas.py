@@ -558,9 +558,6 @@ class FakeTrueNAS:
     def m_interface_websocket_interface(self):
         return self.iface("eno1")
 
-    def m_interface_websocket_local_ip(self):
-        return self.s["address"]
-
     def m_interface_has_pending_changes(self):
         return self.s["interface_snapshot"] is not None
 
