@@ -3,9 +3,9 @@
 How the suite is laid out and what it proves. Claude Code loads this file when it works on a file under `tests/`;
 each role's README says which fakes and test playbooks cover it, and what the fakes were written from.
 
-## The four types
+## The types
 
-`just test` runs four types, each on its own (`just test unit policy`):
+`just test` runs four types, each on its own (`just test unit policy`), and a fifth, `lab`, only when named (below):
 
 - **unit** (`tests/unit/`): the modules, filters and scripts in process, with the modules' coverage (`.coveragerc`). A
   report, not a gate, since it sees only the in-process tests and not the modules the idempotence tests run inside
@@ -46,6 +46,38 @@ holding a copy of `ansible.cfg` alone runs (`tests/policy/helpers.py`'s `example
 included). It also writes each test's start and end as JSON lines to the file `HOMESERVER_LIVE_PYTEST` names, for
 the live drawing of `just test` (`filter_plugins/CLAUDE.md`). `tests/vt.py` is a terminal that replays what a live run
 wrote, for the tests that run one on a pseudo-terminal.
+
+## The labs
+
+A lab is a file `tests/integration/test_*_lab.py`, marked `lab`, that boots a real product from a pinned, checksummed
+image in QEMU, on a bridge with no uplink, runs this repo's playbook or role against it and checks what the product
+then does. A fake and the role it tests can agree with each other and both be wrong; a lab is the referee that shares
+neither's assumptions. `lab_vm.py` holds what labs share (the VMs, the bridge, the checked downloads), and each lab a
+module of its own beside its tests:
+
+- the router: `test_router_lab.py` with `router_lab.py`, `router.yml`'s role against OPNsense's nano image.
+
+`just test lab` runs every lab, one after another, on **the testing VM only**: it refuses a machine without `/dev/kvm`.
+One lab alone is `pytest tests/integration/test_router_lab.py --lab -x -v -s`; an option for a lab goes through just in
+the environment (`PYTEST_ADDOPTS='--talos-iso-sha256 <sum>' just test lab`). Never run two at once: the testing VM has
+8 GiB, and one lab takes up to most of it. A lab downloads its product, so it is never run in CI: neither `just test`
+alone nor any job names it (`test_github.py` checks), and without `--lab` its tests are skipped. No address is written
+in a lab: it reads them, or chooses them, as it runs. Its nodes, keys and passwords are made per run and stay on the
+testing VM. A lab's tests run in file order, each from the state the one before left.
+
+A change to a role or path a lab covers runs that lab before its pull request is offered, and the description quotes
+what it printed.
+
+## The owner's proof after a merge
+
+No test reaches the real machines, so each merged change is closed there by the owner, read-only but for the deploy
+itself. For each playbook the change reaches (`filter_plugins/live_recipes.py` declares each playbook's roles):
+
+1. `just check <playbook>` before deploying shows exactly the change the pull request describes, and nothing else;
+2. after `just deploy <playbook>`, `just check <playbook>` shows no change;
+3. the `just status` section the change touches reads clean (`just status nas`, say).
+
+A pull request that changes a role ends with these commands, filled in.
 
 ## What the policy tests hold
 

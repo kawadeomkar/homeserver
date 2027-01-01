@@ -12,8 +12,8 @@ added, a second run, drift set back, turned off; after L1 alone it runs too (-k 
 tailscaled's traffic on the router's pf: the states made before the rule dropped by the next run, and those each of
 the role's changes makes stale (-k 'l1_ or l16 or l17').
 
-Run, on the testing VM only: pytest tests/integration/test_router_lab.py --router-lab -x
-Without --router-lab every test here is skipped (conftest.py), so just test and CI never boot the lab.
+Run, on the testing VM only: just test lab, or this lab alone, pytest tests/integration/test_router_lab.py --lab -x
+Without --lab every test here is skipped (conftest.py), so just test and CI never boot the lab.
 """
 
 import contextlib
@@ -37,6 +37,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import lab_vm  # noqa: E402
 import router_lab  # noqa: E402
 from test_idempotence import PLAYBOOK as ANSIBLE_PLAYBOOK  # noqa: E402
 from test_idempotence import SMALL_SIZES, run  # noqa: E402
@@ -46,7 +47,7 @@ dnsmasq = router_lab._load(
     "ansible.module_utils.opnsense_dnsmasq", router_lab.ROLE / "module_utils" / "opnsense_dnsmasq.py"
 )
 
-pytestmark = pytest.mark.router_lab
+pytestmark = pytest.mark.lab
 
 PLAYBOOK = "router.yml"
 
@@ -62,7 +63,7 @@ class Lab:
     backups: Path
     backup_password: str = field(repr=False)
     clients: dict = field(default_factory=dict)
-    talos_mac: str = field(default_factory=router_lab.random_mac)
+    talos_mac: str = field(default_factory=lab_vm.random_mac)
     fallback: str = ""
     machines: list = field(default_factory=list)
 
@@ -87,7 +88,7 @@ class Lab:
 @pytest.fixture(scope="module")
 def lab(tmp_path_factory):
     work = tmp_path_factory.mktemp("lab")
-    router_lab.prepare_host()
+    lab_vm.prepare_host(router_lab.PACKAGES)
     base, version = router_lab.updated_disk(work)
     print(f"lab router: OPNsense {version}, from {router_lab.IMAGE} updated within its series")
     backups, backup_password = work / "backups", secrets.token_urlsafe(24)
@@ -310,11 +311,11 @@ def test_l4_dnsmasq_and_unbound_render_the_roles_settings(lab):
 
 def test_l5_the_node_gets_its_address_and_name_and_another_client_does_not_get_its_name(lab, request):
     accepted = request.config.getoption("talos_iso_sha256")
-    iso = router_lab.talos_iso(accepted)
-    pinned = router_lab._pin("kubernetes_iso_sha256")
+    iso = lab_vm.talos_iso(accepted)
+    pinned = lab_vm.pin("kubernetes_iso_sha256")
     given = f"given in place of the pin {pinned}" if accepted else "the pin"
     print(f"L5: the Talos ISO {iso.name}, SHA-256 {accepted or pinned}: {given}")
-    talos = router_lab.Machine(
+    talos = lab_vm.Machine(
         lab.work, "talos", None, memory=2048, mac=lab.talos_mac, extra=["-cdrom", str(iso), "-boot", "d"]
     )
     lab.machines.append(talos)
@@ -486,7 +487,7 @@ def test_l11_the_takeover_waits_for_its_own_removal_after_one_that_failed(lab):
 
 
 def test_l12_the_apps_wildcard_answers_for_a_dhcp_domain_under_it(lab):
-    apps = router_lab._pin("kubernetes_domain_default")
+    apps = lab_vm.pin("kubernetes_domain_default")
     domain = f"lan.{apps}"
     lab.client("worker").renew()
     rc, _ = play(lab, router_settings_error="", router_dhcp_domain=domain, **cluster(lab))

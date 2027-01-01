@@ -106,7 +106,7 @@ just init                         # git hooks, then each setting asked for, and 
                                   # just install first when the virtualenv lacks the tooling
 just lock                         # update poetry.lock after editing pyproject.toml (packages named after it: those too)
 just lint                         # every linter; or some of lock yaml ansible python docs github manifests charts talos
-just test                         # every test; or some of unit policy gitleaks idempotence
+just test                         # every test; or some of unit policy gitleaks idempotence (lab, on a testing VM: tests/CLAUDE.md)
 just fix                          # what lint can fix: the Python's formatting, the roles' REFERENCE.md; or python, docs
 just check truenas && just deploy truenas
 just check router                 # the OPNsense router's release, its DNS record and DHCP, and whether it changed since its newest backup (scripts/runbooks/opnsense.md)

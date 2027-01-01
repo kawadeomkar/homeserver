@@ -69,6 +69,8 @@ virtualenv_found := quote(bin / 'python') + " -c 'import sys; sys.exit(sys.prefi
 lint_types := 'lock|yaml|ansible|python|docs|github|manifests|charts|talos'
 k8s_types := 'manifests|charts|talos'
 test_types := 'unit|policy|gitleaks|idempotence'
+# test's type that runs only when named, never with just test alone or in CI: the labs, which need the testing VM.
+lab_types := 'lab'
 fix_types := 'python|docs'
 
 # The playbooks check and deploy take, and suspend's and resume's options, each written once for every recipe that
@@ -221,9 +223,9 @@ lint *types: _venv
 # its jobs, --pytest-args='-m cluster' (the VM, backup, Talos and Flux playbooks) and --pytest-args='-m "not cluster"'.
 # The other types leave it out: a marker or a shard meant for these would select nothing there, or replace the marker
 # that keeps the policy and gitleaks tests apart. Run pytest itself to narrow those.
-[arg('types', pattern=test_types)]
+[arg('types', pattern=test_types + '|' + lab_types)]
 [arg('pytest_args', long='pytest-args', help="idempotence: more for its pytest, e.g. --pytest-args='-m cluster'")]
-[doc('Every test, the failures named at the end; types: unit policy gitleaks idempotence')]
+[doc('Every test, the failures named at the end; types: unit policy gitleaks idempotence, and lab only when named, on the testing VM')]
 [group('code')]
 [no-exit-message]
 test pytest_args='' *types: _venv
@@ -403,6 +405,22 @@ test-gitleaks:
 [private]
 test-idempotence pytest_args='':
     {{ bin }}/pytest -q -n auto --dist worksteal {{ pytest_args }} tests/integration
+
+# The labs: a role against the real product, booted in QEMU (tests/CLAUDE.md, "The labs"), on the testing VM alone. One
+# lab after another, since the testing VM holds one at a time, each stopping at its first failure, since a lab's tests
+# each start from what the one before left; the next lab still runs. -s keeps what a lab prints, its evidence, in the
+# log. One lab alone: pytest <its file> --lab -x -v -s.
+[private]
+[script]
+test-lab:
+    if [ "$(uname -s)" != Linux ] || [ ! -e /dev/kvm ]; then
+      echo "just test lab boots real products in QEMU, so it needs Linux with /dev/kvm: run it on the testing VM" >&2; exit 1
+    fi
+    rc=0
+    for lab in tests/integration/test_*_lab.py; do
+      echo "Lab: $lab"; {{ bin }}/pytest --lab -x -v -s --durations=0 "$lab" || rc=1
+    done
+    exit $rc
 
 # ruff's safe fixes, then its formatting, then a check that reports only what neither could fix (a long line the
 # formatter wrapped is fixed, though the first pass saw it).

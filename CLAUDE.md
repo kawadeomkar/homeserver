@@ -193,7 +193,7 @@ keeps this file to 200 lines and 40,000 characters, and every other `CLAUDE.md` 
 | a role's design, refusals, history and tests | `roles/<role>/README.md`; the conventions every role keeps, `roles/CLAUDE.md` |
 | the manifests, Flux, the apps, storage, networking, monitoring, the GPU, Renovate | `k8s/CLAUDE.md` |
 | the output engine, NEXT STEPS, the live region | `filter_plugins/CLAUDE.md` |
-| the test types, the fakes, the policy tests | `tests/CLAUDE.md` |
+| the test types, the fakes, the labs against real products, the owner's proof after a merge, the policy tests | `tests/CLAUDE.md` |
 | CI's jobs, the ruleset, Dependabot | `.github/CLAUDE.md` |
 | what to read or know on paths a directory cannot cover (a role's group_vars, Poetry, the hooks, the linters) | `.claude/rules/`, a small file with `paths:`, in words and never an `@import`, which loads in every session |
 | a procedure followed by hand | `scripts/runbooks/` |

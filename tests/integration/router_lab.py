@@ -1,11 +1,10 @@
 """The lab router for test_router_lab.py: OPNsense in a QEMU VM inside the testing VM, where a second DHCP server
-breaks nothing (roles/opnsense/README.md, "The lab").
+breaks nothing (tests/CLAUDE.md, "The labs").
 
-Everything here runs on the testing VM (~/.claude/tools/test-vm.sh), never on the Mac or in CI: it installs QEMU,
-makes a Linux bridge with no uplink, and boots the release's nano image on it, the router's LAN on the bridge and its
-WAN on QEMU's own user-mode network, for package downloads. No address is written here: the router's LAN address is
-read from its console as it boots, and every other lab address is a host of that prefix, which the harness refuses
-when the testing VM's own network uses it.
+The VMs, the bridge and the checked downloads are lab_vm.py's, on the testing VM alone. The release's nano image boots
+with the router's LAN on the bridge and its WAN on QEMU's own user-mode network, for package downloads. No address is
+written here: the router's LAN address is read from its console as it boots, and every other lab address is a host of
+that prefix, which the harness refuses when the testing VM's own network uses it.
 
 The image is the release's, its SHA-256 pinned below (scripts/runbooks/dependency-bumps.md). It is older than the
 role's floor, and the role never updates a router, so the harness updates it within its series through the router's
@@ -19,23 +18,20 @@ disk again. The key, its user's password and the backup password are made per ru
 from __future__ import annotations
 
 import contextlib
-import getpass
-import hashlib
 import importlib.util
 import ipaddress
 import json
-import os
 import re
 import secrets
-import shutil
 import socket
-import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lab_vm import BRIDGE, REPO, LabError, Machine, download, random_mac, sh
+
 ROLE = REPO / "roles" / "opnsense"
 
 RELEASE = "26.7"
@@ -45,7 +41,6 @@ IMAGE_URL = f"https://pkg.opnsense.org/releases/{RELEASE}/{IMAGE}"
 IMAGE_SHA256 = "28d5e2f37e40d87468a924e3006ef10e2ddc6de485b85333d9e3958c84d0cb9d"
 
 CACHE = Path.home() / ".cache" / "router-lab"
-BRIDGE = "br-lab"
 FACTORY_ROOT_PASSWORD = "opnsense"
 LOGIN_PATH = "/diag_backup.php"
 LAB_USER = "homeserver"
@@ -63,8 +58,6 @@ LOGIN = re.compile(r"login:")
 # The banner each boot prints before that summary: "*** <host>: OPNsense 26.7.8_2 (amd64) ***".
 BANNER = re.compile(r"OPNsense (\d+\.\d+[0-9._]*) \(amd64")
 PACKAGES = {
-    "qemu-system-x86_64": "qemu-system-x86",
-    "qemu-img": "qemu-utils",
     "bunzip2": "bzip2",
     "dig": "dnsutils",
     "busybox": "busybox",
@@ -84,28 +77,6 @@ api = _load("ansible.module_utils.opnsense_api", ROLE / "module_utils" / "opnsen
 crypt = _load("ansible.module_utils.opnsense_crypt", ROLE / "module_utils" / "opnsense_crypt.py")
 
 
-class LabError(Exception):
-    pass
-
-
-def sh(*cmd, sudo=False, check=True, timeout=900):
-    """Run a command and return its output; sudo -n, since the testing VM's account has passwordless sudo."""
-    full = [*(["sudo", "-n"] if sudo else []), *map(str, cmd)]
-    proc = subprocess.run(full, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    if check and proc.returncode:
-        said = (proc.stderr or proc.stdout).strip()[-1500:]
-        raise LabError(f"{' '.join(full)} exited {proc.returncode}: {said}")
-    return proc.stdout
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def release_tuple(version):
     """(26, 7, 8) of "26.7.8_2"; () of what is no release."""
     found = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", str(version or ""))
@@ -118,49 +89,12 @@ def floor():
     return re.search(r'^opnsense_min_version:\s*"?([0-9.]+)"?', text, re.M)[1]
 
 
-def prepare_host():
-    """QEMU, the KVM device and the bridge, on the testing VM."""
-    if sys.platform != "linux" or not Path("/dev/kvm").exists():
-        raise LabError("the lab needs Linux with /dev/kvm: run it on the testing VM (test-vm.sh run)")
-    missing = sorted({package for tool, package in PACKAGES.items() if not shutil.which(tool)})
-    if missing:
-        sh("apt-get", "-o", "DPkg::Lock::Timeout=600", "update", "-q", sudo=True, timeout=1800)
-        sh("apt-get", "-o", "DPkg::Lock::Timeout=600", "install", "-yq", *missing, sudo=True, timeout=1800)
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        sh("chmod", "0666", "/dev/kvm", sudo=True)
-    if not Path(f"/sys/class/net/{BRIDGE}").exists():
-        sh("ip", "link", "add", BRIDGE, "type", "bridge", sudo=True)
-    sh("ip", "link", "set", BRIDGE, "up", sudo=True)
-
-
-def tap(name):
-    """A tap device on the bridge that this account's QEMU may open."""
-    if not Path(f"/sys/class/net/{name}").exists():
-        sh("ip", "tuntap", "add", "dev", name, "mode", "tap", "user", getpass.getuser(), sudo=True)
-    sh("ip", "link", "set", name, "master", BRIDGE, "up", sudo=True)
-    return name
-
-
-def random_mac():
-    """A random address in QEMU's own range, so no two lab machines share QEMU's default one."""
-    return "52:54:00:" + ":".join(f"{b:02x}" for b in secrets.token_bytes(3))
-
-
 def image():
     """The release's nano image, raw, downloaded once and checked against the pin."""
-    CACHE.mkdir(parents=True, exist_ok=True)
     raw = CACHE / IMAGE.removesuffix(".bz2")
     if raw.exists():
         return raw
-    packed = CACHE / IMAGE
-    if not packed.exists() or _sha256(packed) != IMAGE_SHA256:
-        part = CACHE / (IMAGE + ".part")
-        sh("curl", "-fsSL", "--retry", "3", "-o", part, IMAGE_URL, timeout=3600)
-        got = _sha256(part)
-        if got != IMAGE_SHA256:
-            part.unlink()
-            raise LabError(f"{IMAGE_URL} has SHA-256 {got}, not the pinned {IMAGE_SHA256}")
-        part.rename(packed)
+    packed = download(IMAGE_URL, CACHE / IMAGE, IMAGE_SHA256)
     sh("bunzip2", "-k", "-f", packed, timeout=1800)
     return raw
 
@@ -170,82 +104,6 @@ def overlay(base, path):
     path.unlink(missing_ok=True)
     sh("qemu-img", "create", "-q", "-f", "qcow2", "-b", base, "-F", "qcow2", path)
     return path
-
-
-class Machine:
-    """One QEMU VM: its console in a file, its monitor on a socket, its first NIC on the lab's bridge."""
-
-    def __init__(self, work, name, disk, memory=2048, cpus=2, wan=False, extra=(), mac=None):
-        self.work, self.name, self.disk = Path(work), name, disk
-        self.memory, self.cpus, self.wan, self.extra = memory, cpus, wan, list(extra)
-        self.console_path = self.work / f"{name}.console"
-        self.serial_path = self.work / f"{name}.serial"
-        self.monitor_path = self.work / f"{name}.monitor"
-        self.mac = mac or random_mac()
-        self.proc = None
-
-    def start(self):
-        self.console_path.write_text("")
-        nic = tap(f"tap-{self.name}"[:15])
-        cmd = [
-            *("qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", str(self.cpus), "-m", str(self.memory)),
-            # The console on a socket a reader may connect to, and everything it prints in a file as well.
-            *("-display", "none", "-serial", "chardev:console"),
-            *("-chardev", f"socket,id=console,path={self.serial_path},server=on,wait=off,logfile={self.console_path}"),
-            *("-monitor", f"unix:{self.monitor_path},server,nowait"),
-            *("-netdev", f"tap,id=lan,ifname={nic},script=no,downscript=no"),
-            *("-device", f"virtio-net-pci,netdev=lan,mac={self.mac}"),
-        ]
-        if self.disk:
-            cmd += ["-drive", f"file={self.disk},if=virtio,format=qcow2"]
-        if self.wan:
-            cmd += ["-netdev", "user,id=wan", "-device", f"virtio-net-pci,netdev=wan,mac={random_mac()}"]
-        log = (self.work / f"{self.name}.qemu.log").open("w")
-        self.proc = subprocess.Popen(cmd + self.extra, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-
-    def console(self):
-        return self.console_path.read_text(errors="replace") if self.console_path.exists() else ""
-
-    def wait_console(self, pattern, timeout, after=0):
-        """The first match of `pattern` in the console past offset `after`, waiting up to `timeout` seconds."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            found = pattern.search(self.console(), after)
-            if found:
-                return found
-            if self.proc and self.proc.poll() is not None:
-                raise LabError(f"{self.name}'s QEMU exited {self.proc.returncode}: {self._qemu_log()}")
-            time.sleep(2)
-        raise LabError(
-            f"{self.name}'s console showed no {pattern.pattern!r} in {timeout} s: ...{self.console()[-1500:]}"
-        )
-
-    def _qemu_log(self):
-        path = self.work / f"{self.name}.qemu.log"
-        return path.read_text(errors="replace")[-800:] if path.exists() else ""
-
-    def monitor(self, command):
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(10)
-            conn.connect(str(self.monitor_path))
-            conn.sendall(command.encode() + b"\n")
-            time.sleep(1)
-
-    def stop(self, timeout=240):
-        """Power the VM off through ACPI, as its power button would, and kill it only if it does not go."""
-        if not self.proc or self.proc.poll() is not None:
-            return
-        try:
-            self.monitor("system_powerdown")
-            self.proc.wait(timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            self.proc.kill()
-            self.proc.wait(timeout=30)
-
-    def kill(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-            self.proc.wait(timeout=30)
 
 
 class Router(Machine):
@@ -623,39 +481,6 @@ class Client:
         if self.ns in sh("ip", "netns", "list"):
             sh("ip", "link", "del", self.peer, sudo=True, check=False)
             sh("ip", "netns", "del", self.ns, sudo=True, check=False)
-
-
-def _pin(name):
-    text = (REPO / "group_vars" / "all" / "kubernetes.yml").read_text()
-    return re.search(rf"^{name}:\s*(\S+)", text, re.M)[1]
-
-
-def talos_iso(sha256=None):
-    """The ISO the cluster's VMs first boot, at the repo's pins (talos_version, kubernetes_iso_schematic and
-    kubernetes_iso_sha256 in group_vars/all/kubernetes.yml), from the Image Factory as the Proxmox host fetches it.
-    `sha256`, given, is accepted in place of the pinned one (--talos-iso-sha256); each is cached under its own name."""
-    version, schematic = _pin("talos_version"), _pin("kubernetes_iso_schematic")
-    sha256 = sha256 or _pin("kubernetes_iso_sha256")
-    path = CACHE / f"talos-{version}-{schematic[:8]}-{sha256[:12]}-metal-amd64.iso"
-    if path.exists():
-        return path
-    part = path.with_suffix(".part")
-    sh(
-        "curl",
-        "-fsSL",
-        "--retry",
-        "3",
-        "-o",
-        part,
-        f"https://factory.talos.dev/image/{schematic}/{version}/metal-amd64.iso",
-        timeout=3600,
-    )
-    got = _sha256(part)
-    if got != sha256:
-        part.unlink()
-        raise LabError(f"the Talos ISO has SHA-256 {got}, not the pinned {sha256}")
-    part.rename(path)
-    return path
 
 
 def revoke(web, privilege, username):
