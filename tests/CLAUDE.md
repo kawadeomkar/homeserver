@@ -64,13 +64,17 @@ downloads), and each lab a module of its own beside its tests:
 - the cluster: `test_talos_lab.py` with `talos_lab.py`, `roles/talos` and `roles/flux_bootstrap` through just's own
   recipes against two nodes booted from the pinned Talos ISO, and the platform and Homepage from `k8s/` on them.
 
-`just test lab` runs every lab, one after another, on **the testing VM only**: it refuses a machine without `/dev/kvm`.
-One lab alone is `pytest tests/integration/test_router_lab.py --lab -x -v -s`; an option for a lab goes through just in
-the environment (`PYTEST_ADDOPTS='--talos-iso-sha256 <sum>' just test lab`). Never run two at once: the testing VM has
-8 GiB, and one lab takes up to most of it. A lab downloads its product, so it is never run in CI: neither `just test`
-alone nor any job names it (`test_github.py` checks), and without `--lab` its tests are skipped. No address is written
-in a lab: it reads them, or chooses them, as it runs. Its nodes, keys and passwords are made per run and stay on the
-testing VM. A lab's tests run in file order, each from the state the one before left.
+`just test lab` runs every lab, one after another, on **the testing VM only**: it refuses a machine without
+`/dev/kvm`. One lab alone is `pytest tests/integration/test_router_lab.py --lab -x -v -s`; an option for a lab goes
+through just in the environment (`PYTEST_ADDOPTS='--talos-iso-sha256 <sum>' just test lab`). The apps have a run of
+their own: `pytest tests/integration/test_talos_lab.py --lab --lab-apps media,nextcloud -x -v -s` builds one cluster,
+then starts each group of `k8s/apps` it names from the commit under test, one after another. A change to
+`k8s/apps/<group>/` runs it for the group before its pull request is offered, and an image bump before it merges,
+since Flux deploys `main` at once. Never run two at once: the testing VM has 8 GiB, and one lab takes up to most of
+it. A lab downloads its product, so it is never run in CI: neither `just test` alone nor any job names it
+(`test_github.py` checks), and without `--lab` its tests are skipped. No address is written in a lab: it reads them,
+or chooses them, as it runs. Its nodes, keys and passwords are made per run and stay on the testing VM. A lab's tests
+run in file order, each from the state the one before left.
 
 A change to a role or path a lab covers runs that lab before its pull request is offered, and the description quotes
 what it printed.
