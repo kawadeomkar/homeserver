@@ -21,10 +21,11 @@ import re
 import textwrap
 
 # The policy's sections whose entries are named (a mapping) and those whose entries are a list. A section of
-# autoApprovers is one or the other too. Any other top-level key passes through as given.
-MAPPINGS = ("tagOwners", "groups", "hosts", "ipsets", "postures")
+# autoApprovers is one or the other too. Any other key passes through as given.
+MAPPINGS = ("tagOwners", "groups", "hosts", "ipsets", "postures", "autoApprovers")
 LISTS = ("grants", "ssh", "tests", "nodeAttrs", "acls")
-APPROVERS = {"routes": "map", "exitNode": "list"}
+SECTIONS = dict.fromkeys(MAPPINGS, "mapping") | dict.fromkeys(LISTS, "list")
+APPROVERS = {"routes": "mapping", "exitNode": "list"}
 
 EXTRA = "From tailscale_policy_extra in group_vars/all/local.yml."
 HEADER = (
@@ -100,13 +101,6 @@ def _ipv4(text):
         return None
 
 
-def _network(text):
-    try:
-        return ipaddress.IPv4Network(str(text).strip())
-    except ValueError:
-        return None
-
-
 def _cidr(text):
     """text as an IPv4 network in CIDR form, or None unless it is written as ipaddress writes that network back: a
     prefix length, and no blank, netmask, leading zero, trailing newline or host bits. roles/proxmox_tailscale takes
@@ -119,33 +113,11 @@ def _cidr(text):
     return network if str(network) == text else None
 
 
-def _wider(routes, bits):
-    """Each route bits wider, as roles/proxmox_tailscale advertises it (its proxmox_tailscale_wider), each once."""
-    out = []
-    for route in routes:
-        network = _network(route)
-        if network is None:
-            continue
-        text = str(network.supernet(prefixlen_diff=bits)) if 0 < bits <= network.prefixlen else str(network)
-        if text not in out:
-            out.append(text)
-    return out
-
-
 def _input_errors(inputs):
     out = []
-    names = {
-        "tag": "tailscale_policy_tag",
-        "routes": "tailscale_policy_routes",
-        "wider": "tailscale_policy_routes_wider",
-        "nas": "tailscale_policy_nas",
-        "proxmox_address": "tailscale_policy_proxmox_address",
-        "macs": "tailscale_policy_macs",
-        "login": "tailscale_policy_login",
-    }
     for key in ("routes", "nas", "macs"):
         if not isinstance(inputs.get(key), list):
-            out.append(f"{names[key]} must be a list, not {json.dumps(inputs.get(key))}.")
+            out.append(f"tailscale_policy_{key} must be a list, not {json.dumps(inputs.get(key))}.")
     tag = str(inputs.get("tag") or "")
     if not TAG.match(tag):
         out.append(
@@ -163,7 +135,7 @@ def _input_errors(inputs):
     if not isinstance(wider, int) or isinstance(wider, bool) or wider < 0:
         out.append(f"tailscale_policy_routes_wider must be a whole number of bits, 0 or more, not {json.dumps(wider)}.")
     else:
-        short = [r for r in routes if r not in bad and _network(r).prefixlen < wider]
+        short = [r for r in routes if r not in bad and _cidr(r).prefixlen < wider]
         if short:
             out.append(
                 f"tailscale_policy_routes_wider is {wider} bits, more than the prefix length of {', '.join(short)}: "
@@ -211,8 +183,10 @@ def base(inputs):
     """The project's policy for these inputs, as a Section: scripts/runbooks/tailscale.md's section 1, the variant
     the settings make (routes or the host alone, a NAS or none, Macs that back up over the tailnet or none)."""
     tag = str(inputs["tag"])
-    routes = [str(_network(r)) for r in inputs["routes"]]
+    routes = inputs["routes"]
     wider = inputs["wider"]
+    # As roles/proxmox_tailscale advertises them (its proxmox_tailscale_wider), each once.
+    advertised = dict.fromkeys(str(_cidr(r).supernet(prefixlen_diff=wider)) for r in routes)
     nas = list(dict.fromkeys(_ipv4(a) for a in inputs["nas"])) if routes else []
     macs = [{"name": str(m["name"]), "address": _ipv4(m["address"])} for m in inputs["macs"]] if nas else []
     proxmox = _ipv4(inputs.get("proxmox_address") or "")
@@ -239,7 +213,7 @@ def base(inputs):
                 "autoApprovers",
                 "map",
                 [f"The host's route is approved as soon as it is advertised, after a reinstall too: {how}."],
-                [Section("routes", "map", entries=[_value(p, [tag]) for p in _wider(routes, wider)])],
+                [Section("routes", "map", entries=[_value(p, [tag]) for p in advertised])],
             )
         )
     if macs:
@@ -396,18 +370,6 @@ def _merge_map(section, given, where, out):
             )
 
 
-def _merge_section(section, name, kind, given, where, out):
-    if kind == "map":
-        if not isinstance(given, dict):
-            out.append(f"tailscale_policy_extra's {where} must be a mapping, not a {_kind(given)}.")
-        else:
-            _merge_map(section, given, where, out)
-    elif not isinstance(given, list):
-        out.append(f"tailscale_policy_extra's {where} must be a list, not a {_kind(given)}.")
-    else:
-        section.entries.extend(_value(None, entry, extra=True) for entry in given)
-
-
 def _spelt(names, known, where, out):
     """The names refused for their case, each with a sentence in out. Tailscale may match the policy's keys without
     regard to case, as Go's encoding/json does: an extra spelt TagOwners would then be read as tagOwners and replace
@@ -437,59 +399,41 @@ def _spelt(names, known, where, out):
 
 def merge(policy, extra):
     """The extras merged into the base, in place, and the list of what was refused (README.md, "Your own entries")."""
-    out = []
     if not isinstance(extra, dict):
         return [f"tailscale_policy_extra must be a mapping of the policy's sections, not a {_kind(extra)}."]
-    have = {section.key: section for section in policy.entries}
-    refused = _spelt(extra, (*MAPPINGS, *LISTS, "autoApprovers"), "", out)
-    for name, given in extra.items():
-        if name in refused:
-            continue
-        kind = "map" if name in MAPPINGS else "list" if name in LISTS else None
-        if name == "autoApprovers":
-            if not isinstance(given, dict):
-                out.append(f"tailscale_policy_extra's autoApprovers must be a mapping, not a {_kind(given)}.")
-                continue
-            approvers = have.get(name)
-            if approvers is None:
-                approvers = Section(name, "map", extra=True)
-                policy.entries.append(approvers)
-                have[name] = approvers
-            inner = {entry.key: entry for entry in approvers.entries}
-            wrong_case = _spelt(given, APPROVERS, "'s autoApprovers", out)
-            for key, value in given.items():
-                if key in wrong_case:
-                    continue
-                where = f"autoApprovers.{key}"
-                if key not in inner:
-                    if key in APPROVERS and _kind(value) != ("mapping" if APPROVERS[key] == "map" else "list"):
-                        want = "a mapping" if APPROVERS[key] == "map" else "a list"
-                        out.append(f"tailscale_policy_extra's {where} must be {want}, not a {_kind(value)}.")
-                    else:
-                        approvers.entries.append(_value(key, value, extra=True))
-                elif key in APPROVERS:
-                    _merge_section(inner[key], key, APPROVERS[key], value, where, out)
-                elif inner[key].data() != value:
-                    out.append(f"tailscale_policy_extra sets {where}, which the project's entries set too.")
-        elif name in have and kind:
-            _merge_section(have[name], name, kind, given, name, out)
-        elif name in have:
-            if have[name].data() != given:
-                out.append(
-                    f"tailscale_policy_extra sets {name}, which the project's entries set to another value: remove it "
-                    "from tailscale_policy_extra."
-                )
-        elif kind == "map" and not isinstance(given, dict):
-            out.append(f"tailscale_policy_extra's {name} must be a mapping, not a {_kind(given)}.")
-        elif kind == "list" and not isinstance(given, list):
-            out.append(f"tailscale_policy_extra's {name} must be a list, not a {_kind(given)}.")
-        elif kind:
-            section = Section(name, kind, extra=True)
-            _merge_section(section, name, kind, given, name, out)
-            policy.entries.append(section)
-        else:
-            policy.entries.append(_value(name, given, extra=True))
+    out = []
+    _merge_into(policy, extra, SECTIONS, "", out)
     return out
+
+
+def _merge_into(section, given, kinds, within, out):
+    """The extras' keys merged into the policy, or into its autoApprovers (within: "autoApprovers."). kinds: what each
+    key Tailscale names must be."""
+    have = {entry.key: entry for entry in section.entries}
+    refused = _spelt(given, kinds, "'s autoApprovers" if within else "", out)
+    for key, value in given.items():
+        name, kind = f"{within}{key}", kinds.get(key)
+        if key in refused:
+            continue
+        if kind and _kind(value) != kind:
+            out.append(f"tailscale_policy_extra's {name} must be a {kind}, not a {_kind(value)}.")
+            continue
+        if kind and key not in have and not within:
+            have[key] = Section(key, "map" if kind == "mapping" else "list", extra=True)
+            section.entries.append(have[key])
+        if key not in have:
+            section.entries.append(_value(key, value, extra=True))
+        elif name == "autoApprovers":
+            _merge_into(have[key], value, APPROVERS, "autoApprovers.", out)
+        elif kind == "mapping":
+            _merge_map(have[key], value, name, out)
+        elif kind == "list":
+            have[key].entries.extend(_value(None, entry, extra=True) for entry in value)
+        elif have[key].data() != value:
+            out.append(
+                f"tailscale_policy_extra sets {name}, which the project's entries set to another value: remove it "
+                "from tailscale_policy_extra."
+            )
 
 
 def render(inputs):
@@ -564,58 +508,25 @@ def read_marker(hujson_text):
     return (found.group(1), found.group(2)) if found else None
 
 
-def _outside_strings(hujson_text, step):
-    """hujson_text with step(text, i) applied at each index outside a JSON string: step returns (what to keep, the
-    next index)."""
-    out, i, n = [], 0, len(hujson_text)
-    while i < n:
-        if hujson_text[i] == '"':
-            j = i + 1
-            while j < n and hujson_text[j] != '"':
-                j += 2 if hujson_text[j] == "\\" else 1
-            out.append(hujson_text[i : j + 1])
-            i = j + 1
-        else:
-            kept, i = step(hujson_text, i)
-            out.append(kept)
-    return "".join(out)
-
-
-def _comment(text, i):
-    if text.startswith("//", i):
-        end = text.find("\n", i)
-        return "", len(text) if end < 0 else end
-    if text.startswith("/*", i):
-        end = text.find("*/", i + 2)
-        return "", len(text) if end < 0 else end + 2
-    return text[i], i + 1
-
-
-def _trailing_comma(text, i):
-    if text[i] == "," and text[i + 1 :].lstrip(" \t\r\n")[:1] in ("]", "}"):
-        return "", i + 1
-    return text[i], i + 1
-
-
-def _strip(hujson_text):
-    """HuJSON as JSON: its comments dropped, then each comma before a closing bracket, outside strings."""
-    return _outside_strings(_outside_strings(hujson_text, _comment), _trailing_comma)
+# A JSON string, kept whole (to the end of the text, when it is cut short), or what HuJSON adds outside one: a comment,
+# then a comma before a closing bracket.
+_STRING = r'("(?:\\.|[^"\\])*(?:"|\\?\Z))'
+_COMMENT = re.compile(_STRING + r"|//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+_TRAILING_COMMA = re.compile(_STRING + r"|,(?=[ \t\r\n]*[\]}])", re.S)
 
 
 def hujson(hujson_text):
     """A HuJSON text as data. Raises ValueError, with JSON's message, for one that does not parse."""
-    return json.loads(_strip(hujson_text))
-
-
-def _entry(value):
-    return _line(value) if isinstance(value, (dict, list)) else json.dumps(value, ensure_ascii=False)
+    for added in (_COMMENT, _TRAILING_COMMA):
+        hujson_text = added.sub(lambda found: found.group(1) or "", hujson_text)
+    return json.loads(hujson_text)
 
 
 def changes(old, new):
     """What differs between two policies as parsed JSON, by section and entry, one line each: what a write would
     change in old to make it new."""
     out = []
-    for key in list(new) + [k for k in old if k not in new]:
+    for key in dict.fromkeys([*new, *old]):
         out.extend(_section_changes(key, old, new))
     return out
 
@@ -626,28 +537,31 @@ def _section_changes(name, old, new):
     if before == after:
         return []
     if key not in old:
-        return [f"{name}: added, {_entry(after)}"]
+        return [f"{name}: added, {_line(after)}"]
     if key not in new:
-        return [f"{name}: removed, {_entry(before)}"]
+        return [f"{name}: removed, {_line(before)}"]
     if isinstance(before, dict) and isinstance(after, dict):
         if name == "autoApprovers":
-            inner = list(after) + [k for k in before if k not in after]
-            return [line for k in inner for line in _section_changes(f"{name}.{k}", before, after)]
+            return [
+                line
+                for k in dict.fromkeys([*after, *before])
+                for line in _section_changes(f"{name}.{k}", before, after)
+            ]
         out = []
-        for inner in list(after) + [k for k in before if k not in after]:
+        for inner in dict.fromkeys([*after, *before]):
             if inner not in before:
-                out.append(f"{name}: + {inner} {_entry(after[inner])}")
+                out.append(f"{name}: + {inner} {_line(after[inner])}")
             elif inner not in after:
-                out.append(f"{name}: - {inner} {_entry(before[inner])}")
+                out.append(f"{name}: - {inner} {_line(before[inner])}")
             elif before[inner] != after[inner]:
-                out.append(f"{name}: {inner} {_entry(before[inner])} becomes {_entry(after[inner])}")
+                out.append(f"{name}: {inner} {_line(before[inner])} becomes {_line(after[inner])}")
         return out
     if isinstance(before, list) and isinstance(after, list):
         gone = [entry for entry in before if entry not in after]
         added = [entry for entry in after if entry not in before]
-        out = [f"{name}: - {_entry(entry)}" for entry in gone] + [f"{name}: + {_entry(entry)}" for entry in added]
+        out = [f"{name}: - {_line(entry)}" for entry in gone] + [f"{name}: + {_line(entry)}" for entry in added]
         return out or [f"{name}: the same entries in another order"]
-    return [f"{name}: {_entry(before)} becomes {_entry(after)}"]
+    return [f"{name}: {_line(before)} becomes {_line(after)}"]
 
 
 def plan(live_text, live, inputs, overwrite=False, restore=None):
@@ -670,11 +584,8 @@ def plan(live_text, live, inputs, overwrite=False, restore=None):
             return {"action": "refuse", "why": why, "kind": "", "changes": [], "text": "", "data": None}
         body = restore
     else:
-        policy, out = render(inputs)
-        if out:
-            raise ValueError(" ".join(out))
-        data = policy.data()
-        body = text(policy, marker(_ipv4(inputs["proxmox_address"]), data))
+        body = policy_text(inputs)
+        data = hujson(body)
     live = _plain(live) if isinstance(live, dict) else {}
     result = {"action": "none", "why": "", "kind": "", "changes": changes(live, data), "text": body, "data": data}
     if restore is not None:
