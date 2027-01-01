@@ -334,6 +334,17 @@ role out of the node, leaving only its console in Proxmox and a reinstall.
   reaches the output, makes real client certificates with openssl, so the expiry check runs, and fails a flag it
   does not list, as an unexpected command fails the test. The tests run with `HOME` set to their own directory, and
   `talos_config_dir` and the secrets bundle are the test's own, never the owner's.
+- **The Talos lab** (`tests/integration/test_talos_lab.py` with `talos_lab.py`, on the testing VM alone;
+  `tests/CLAUDE.md`, "The labs") runs `just deploy kubernetes`, `just talos-upgrade` and `just etcd-snapshot`, with this
+  repository's group_vars, against two real nodes booted from the pinned ISO in QEMU: the install from maintenance mode
+  on the disk in slot `scsi0` and a second run that changes nothing (T1), drift put back without a reboot (T4),
+  Talos's `AlreadyExists` to a second bootstrap (T5), the nodes' firewall from the LAN and from the pod network, and a
+  rule that closes 50000 tried with `apply-config --mode try` and taken back by the node (T6), the upgrade from the
+  patch release before the pins, one node down at a time after a snapshot (T7), and etcd lost, the bootstrap refused and
+  the cluster recovered from the snapshot as `scripts/runbooks/dead-worker.md` does it, the worker's reboot included
+  (T8). Only the fakes cover the
+  GPU schematic, a node that must be reinstalled (`talos_reinstall`), a disk selector that matches nothing, the
+  certificates' renewal, another cluster's credentials, and the pins' refusals.
 
 ## Reference
 
