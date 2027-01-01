@@ -89,6 +89,8 @@ option_args_help := "ansible-playbook's, after --: before it, just reads a word 
 # reads its exit code from.
 status_sections := 'admin|vms|nas|router|storage|cluster|apps|tailscale|backups'
 status_report := '.cache/status/report.json'
+# What contracts compares with its fake.
+contract_systems := 'nas|proxmox|router|tailnet|cluster'
 
 # The vault: git-ignored, at a path no commit ever held. Until 2026-10-20 it was committed as group_vars/all/vault.yml.
 vault := 'group_vars/all/local.vault.yml'
@@ -557,6 +559,25 @@ status json='' mask='' *sections:
     if [ "$rc" -ne 0 ] || [ ! -s {{ status_report }} ]; then echo "just status: the run failed (ansible-playbook exited $rc)" >&2; exit 3; fi
     if [ -n "$json" ]; then cat {{ status_report }}; fi
     exit "$({{ bin }}/python -c 'import json, sys; print(json.load(open(sys.argv[1]))["exit"])' {{ status_report }})"
+
+# contracts reads the machines and the fakes the tests run on, and changes nothing (contracts.yml), a dry run as status
+# is. The machines to compare come first, checked here before anything runs, and ansible-playbook's arguments follow
+# them from the first word that begins with -. It ends with ansible-playbook's code: 0 when every answer has its fake's
+# shape, another when one differs or was not read. The log in logs/ holds no more than the screen does.
+[arg('systems', help="some of nas proxmox router tailnet cluster; then ansible-playbook's arguments")]
+[doc("Whether the machines' answers still have the shapes of the tests' fakes, read without changing anything; some of: nas proxmox router tailnet cluster")]
+[group('machines')]
+[no-exit-message]
+[script]
+contracts *systems:
+    systems=()
+    while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do
+      [[ $1 =~ ^({{ contract_systems }})$ ]] || { echo "just contracts knows no $1: it takes {{ replace(contract_systems, '|', ' ') }}" >&2; exit 3; }
+      systems+=("$1"); shift
+    done
+    extra=()
+    [ ${#systems[@]} -eq 0 ] || extra=(-e "{\"types\": \"$(IFS=,; echo "${systems[*]}")\"}")
+    exec {{ self }} _playbook contracts contracts --check ${extra[@]+"${extra[@]}"} ${@+"$@"}
 
 # Every playbook run. A missing playbook binary means just found a Python other than the project's virtualenv, or one
 # not yet installed: say so, rather than leave the shell's "No such file or directory" and a dangling latest.log. Then

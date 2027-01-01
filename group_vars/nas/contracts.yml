@@ -1,0 +1,10 @@
+---
+# just contracts (contracts.yml, roles/contracts) on the NAS: its API, reached as roles/truenas reaches it
+# (connection.yml), its certificate pinned by local.yml. Without a NAS it reads nothing.
+contracts_system: "{{ 'nas' if nas_present else '' }}"
+contracts_connection:
+  hosts: "{{ truenas_api_hosts }}"
+  port: "{{ truenas_api_port | default(443) }}"
+  key: "{{ truenas_api_key }}"
+  validate_certs: "{{ truenas_validate_certs | default(false) }}"
+  cert_sha256: "{{ truenas_api_cert_sha256 | default('', true) }}"

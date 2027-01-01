@@ -1,0 +1,4 @@
+---
+# just contracts (contracts.yml, roles/contracts) on the Proxmox host, over the SSH connection.yml gives: pvesh get and
+# the guest agents' reads, on the host itself, which need no address and no key.
+contracts_system: proxmox

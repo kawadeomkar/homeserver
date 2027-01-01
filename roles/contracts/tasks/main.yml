@@ -1,0 +1,39 @@
+---
+# Reads the host the play runs on as contracts_system names it, and leaves how its answers' shapes differ from its
+# fake's in the fact contracts_result, which the report entry point (report.yml) prints with the other hosts'. Nothing
+# here changes anything: contract_read makes the reads on its own fixed list and takes none from here.
+
+- name: Compare the machine's answers with its fake's
+  when: contracts_system | length > 0 and (contracts_only | length == 0 or contracts_system in contracts_only)
+  block:
+    - name: Refuse a system whose fake was not read
+      ansible.builtin.assert:
+        that: contracts_system in contracts_fakes
+        fail_msg: "contracts_fakes holds no shapes for {{ contracts_system }}, so there is nothing to compare with."
+        quiet: true
+
+    - name: Make the reads and compare their shapes
+      contract_read:  # noqa: args
+        system: "{{ contracts_system }}"
+        fakes: "{{ contracts_fakes[contracts_system] }}"
+        hosts: "{{ contracts_connection.hosts | default(omit) }}"
+        port: "{{ contracts_connection.port | default(omit) }}"
+        key: "{{ contracts_connection.key | default(omit) }}"
+        secret: "{{ contracts_connection.secret | default(omit) }}"
+        validate_certs: "{{ contracts_connection.validate_certs | default(omit) }}"
+        cert_sha256: "{{ contracts_connection.cert_sha256 | default(omit) }}"
+        url: "{{ contracts_connection.url | default(omit) }}"
+        ca: "{{ contracts_connection.ca | default(omit) }}"
+        nodes: "{{ contracts_connection.nodes | default(omit) }}"
+        talosconfig: "{{ contracts_connection.talosconfig | default(omit) }}"
+        timeout: "{{ contracts_timeout }}"
+      # A Proxmox host that does not answer SSH is a machine not read, as one that refuses a read is.
+      ignore_unreachable: true
+      register: contracts_read
+
+    - name: Keep what was found
+      ansible.builtin.set_fact:
+        contracts_result: >-
+          {{ {contracts_system: contracts_read.reads
+              if contracts_read.reads is defined
+              else [{'name': 'every read', 'by': [], 'unread': 'the machine did not answer'}]} }}

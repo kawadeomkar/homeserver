@@ -33,6 +33,10 @@ never finishing a job, and refusing an interface commit, which must discard the 
 check-in, after which TrueNAS rolls the address back by itself. The fakes cannot prove the real machines behave the
 same, so still run check mode against the real machine first.
 
+`just contracts` is the owner's check of that: the same fixed reads made of each real machine and of its fake, as
+`contract_fakes.py` seeds it, and their shapes compared (`roles/contracts/README.md`). A new read in a role, or a new
+answer in a fake, belongs in its list, `roles/contracts/module_utils/contract_reads.py`, with a seed that shows it.
+
 A test playbook under `tests/integration/` that stands in for a real one (`router.yml`, `homeassistant.yml`) runs the
 real play's vars, pre-tasks and roles, and `tests/policy/test_roles.py` checks that they match. The idempotence tests
 read NEXT STEPS' records from the default callback's custom stats (`next_steps` in `test_idempotence.py`), and the tests

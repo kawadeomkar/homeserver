@@ -22,9 +22,8 @@ The repo targets exactly two setups, one host of each kind (hardware in `docs/MA
 | `truenas` | TrueNAS Community Edition; external storage for Proxmox's VM disks and backups and for the cluster's shared data. **Optional**: with no NAS address in `local.yml`, the NAS play ends by itself and everything stays on the Proxmox host |
 | `opnsense` | router and firewall. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reaches it through its API, keeps the cluster's wildcard DNS record in its Unbound and, with `router_dhcp_range`, the LAN's DHCP on its Dnsmasq (taken over from ISC's once, when asked), backs its configuration up and restores it on request; without it, all by hand |
 
-The decisions behind the cluster are `docs/KUBERNETES-PLAN.md`, its work packages and their status
-`docs/KUBERNETES-IMPLEMENTATION.md` (both gitignored). Still open: the owner's steps in `TODO.md`, the running backlog:
-the router's DHCP cutover, a servers VLAN, the CA on each device.
+The cluster's decisions are `docs/KUBERNETES-PLAN.md`, its work packages' status `docs/KUBERNETES-IMPLEMENTATION.md`
+(both gitignored). Still open, in `TODO.md`: the router's DHCP cutover, a servers VLAN, the CA on each device.
 
 **History.** It began as manifests for one Ubuntu host on k3s; `docs/ISSUES.md` and `docs/MIGRATION-TRIAGE.md`
 (gitignored) audited that tree. A branch that still has hostPaths under `/opt`, NodePorts, k3s's bundled Traefik or
@@ -45,7 +44,7 @@ just check truenas                # dry run with --diff of one playbook (truenas
 just check / just deploy          # every playbook in order, the NAS first (site.yml, which leaves the router out); name site to pass anything with it (just check site --tags truenas_nfs)
 just talos-upgrade                # move the running cluster to the pins: etcd snapshot, nodes, Kubernetes; --check shows the plan; just etcd-snapshot takes a snapshot alone
 just suspend                      # every app to zero, Flux told to leave it, then Home Assistant's VM shut down; just resume brings them back; --only, --all (the cluster's VMs too), --check
-just status                       # what runs, where to reach it and what needs doing, read-only; sections named after it; --json; exit 0 ok, 1 problem, 2 unread, 3 failed
+just status                       # what runs, where to reach it and what needs doing, read-only; sections named after it; --json; exit 0 ok, 1 problem, 2 unread, 3 failed; just contracts: do the machines still answer in the shapes the tests' fakes do
 ```
 
 A recipe takes what it acts on as arguments and reads nothing from the environment but `VENV`, `VIRTUAL_ENV` and
@@ -77,7 +76,7 @@ playbook, since Ansible skips a link to a missing file without a word.
 
 ## Architecture
 
-Fourteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
+Fifteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
 
 | Role | What it does | What it never does |
 |---|---|---|
@@ -93,6 +92,7 @@ Fourteen roles, run by the playbooks at the top of the tree. The inventory has f
 | `haos_onboard` | a new Home Assistant's owner account, through its onboarding API | touch one that has an owner |
 | `talos` | Talos on the nodes, from the controller: install, configuration drift, bootstrap once | reboot a node to apply, upgrade outside `just talos-upgrade`, bootstrap twice |
 | `flux_bootstrap` | the Flux Operator, the age key, the cluster's settings and the FluxInstance | change the synced path unless told |
+| `contracts` | `just contracts`: whether the machines' answers still have the shapes of the tests' fakes | change what it reads, say a value or a name of the machine's |
 | `app_scale` | `just suspend` and `just resume`: the apps to zero and back, out of Flux's hands meanwhile | touch the platform, claims, Services or Ingresses |
 | `status` | `just status`: what runs and what needs doing, through an exact list of reads, the NAS and the router through their roles' `status` entry points | change what it reads, or read a secret |
 
