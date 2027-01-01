@@ -211,13 +211,11 @@ class ScriptedAPI:
     """Answers each method as TrueNAS 25.10's reference documents it, times as {"$date": milliseconds}."""
 
     ANSWERS: ClassVar[dict] = {
-        "network.configuration.config": {"hostname": "truenas", "domain": "local", "state": {}},
         "disk.details": {"used": [{"name": "sda", "serial": SERIAL, "model": "SSD", "size": TIB}], "unused": []},
         "system.version": "TrueNAS-25.10.7",
         "system.ready": True,
         "system.info": {"hostname": "truenas", "uptime_seconds": 86400.5, "system_serial": SERIAL},
         "interface.websocket_interface": {"name": "eno1"},
-        "interface.websocket_local_ip": "192.0.2.10",
         "interface.query": [],
         "interface.has_pending_changes": False,
         "pool.query": [
@@ -491,22 +489,16 @@ def test_status_reports_the_nas_health_in_the_same_login():
         ],
         "snapshot_tasks": [
             {
-                "id": 7,
                 "dataset": "persistent/nextcloud",
                 "enabled": True,
-                "lifetime_value": 2,
-                "lifetime_unit": "DAY",
                 "schedule": {"minute": "0", "hour": "*", "dom": "*", "month": "*", "dow": "*"},
                 "state": "ERROR",
                 "last_run": "2026-10-20T23:00:00+00:00",
                 "error": "out of space",
             },
             {
-                "id": 8,
                 "dataset": "persistent/proxmox/vm",
                 "enabled": True,
-                "lifetime_value": 1,
-                "lifetime_unit": "DAY",
                 "schedule": {"minute": "0", "hour": "*"},
                 "state": "PENDING",
                 "last_run": None,
@@ -542,8 +534,9 @@ def test_status_reports_the_nas_health_in_the_same_login():
         "veeam_backups": [],
         "unread": {},
     }
+    # Nowhere in the result, which a run with -v prints whole, not its status alone.
     for secret in (SERIAL, MODEL, VDEV_NAME, LINK_ADDRESS, CLIENT_NAME, OPEN_FILE):
-        assert secret not in repr(result["status"]), secret
+        assert secret not in repr(result), secret
     assert api.calls.count("system.info") == 1 and api.calls.count("pool.query") == 1
     # The reads that may fail on their own come last, the temperatures of every disk with their thresholds.
     assert api.calls[-3:] == ["disk.temperatures", "nfs.get_nfs3_clients", "nfs.get_nfs4_clients"]
@@ -883,12 +876,10 @@ def test_without_status_nothing_more_is_asked():
     status_reads |= {"filesystem.listdir", "filesystem.stat"}
     assert not status_reads & set(api.calls)
     assert [share["name"] for share in result["smb_shares"]] == ["tm-laptop", "files"]
-    assert result["smb_shares"][0] == {
-        "name": "tm-laptop",
-        "path": "/mnt/persistent/timemachine/laptop",
-        "purpose": "TIMEMACHINE_SHARE",
-        "enabled": True,
-    }
+    assert result["smb_shares"][0] == {"name": "tm-laptop", "enabled": True}
+    assert result["disks"] == [{"name": "sda"}]
+    assert result["pools"] == [{"name": "persistent"}, {"name": "ephemeral"}]
+    assert SERIAL not in repr(result)
     assert (result["smb_users"], result["api_user"]) == (["api-admin"], "api-admin")
     assert HASH not in repr(result)
     assert result["hostname"] == "truenas" and result["datasets"] == [
@@ -978,9 +969,6 @@ def test_each_interface_with_its_type_mtu_and_speed_and_never_its_mac():
     assert result["interfaces"] == [
         {
             "name": "eno1",
-            "ipv4_dhcp": False,
-            "ipv6_auto": False,
-            "aliases": [],
             "addresses": [],
             "link_state": "LINK_STATE_UP",
             "type": "PHYSICAL",

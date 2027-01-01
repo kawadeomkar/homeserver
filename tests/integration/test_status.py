@@ -399,7 +399,14 @@ def seed(path, **more):
     state["vms"]["301"]["pending"] = {"memory": 16384}
     state["content"] = {
         "local-lvm": [
-            {"volid": f"local-lvm:vm-{vmid}-disk-{n}", "vmid": vmid, "content": "images", "size": size * GIB}
+            {
+                "volid": f"local-lvm:vm-{vmid}-disk-{n}",
+                "vmid": vmid,
+                "content": "images",
+                "format": "raw",
+                "size": size * GIB,
+                "ctime": fake_pve.made_at({"type": "lvmthin"}),
+            }
             for vmid, n, size in [(300, 0, 32), (301, 0, 32), (301, 1, 20), (301, 2, 100), (310, 0, 32)]
         ]
     }
@@ -1362,13 +1369,11 @@ def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path
 # going unread.
 NAS_READS = {
     "auth.login_with_api_key",
-    "network.configuration.config",
     "disk.details",
     "system.info",
     "system.version",
     "system.ready",
     "interface.websocket_interface",
-    "interface.websocket_local_ip",
     "interface.query",
     "interface.has_pending_changes",
     "pool.query",
