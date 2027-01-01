@@ -69,8 +69,10 @@ results:
 """
 
 import ipaddress
+import queue
 import socket
 import ssl
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
@@ -88,21 +90,28 @@ USER_AGENT = "homeserver-status"
 
 
 def resolve(host, timeout):
-    """(addresses, why) for a host name as this machine resolves it; an address resolves to itself."""
+    """(addresses, why) for a host name as this machine resolves it; an address resolves to itself. The system's
+    resolver keeps its own, longer timeouts, and a lookup under way cannot be called off, so it runs in a daemon
+    thread, which neither this function nor the process's end waits for. An executor's thread holds up both."""
     try:
         ipaddress.IPv4Address(host)
         return [host], ""
     except ValueError:
         pass
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(socket.getaddrinfo, host, None, socket.AF_INET, socket.SOCK_STREAM)
+    answer = queue.SimpleQueue()
+
+    def look_up():
         try:
-            found = future.result(timeout=timeout)
-        except TimeoutError:
-            return [], f"no answer within {timeout} s"
-        except OSError as exc:
-            return [], exc.strerror or str(exc)
-    return sorted({entry[4][0] for entry in found}), ""
+            answer.put((socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM), ""))
+        except (OSError, UnicodeError) as exc:  # UnicodeError: a name no lookup takes, such as one with a long label
+            answer.put(([], getattr(exc, "strerror", None) or str(exc)))
+
+    threading.Thread(target=look_up, daemon=True).start()
+    try:
+        found, why = answer.get(timeout=timeout)
+    except queue.Empty:
+        return [], f"no answer within {timeout} s"
+    return sorted({entry[4][0] for entry in found}), why
 
 
 def certificate(der):

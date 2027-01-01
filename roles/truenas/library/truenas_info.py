@@ -89,11 +89,11 @@ version:
   type: str
   returned: success
 smb_shares:
-  description: The SMB shares, by name, with their path, purpose and whether they are enabled.
+  description: The SMB shares, by name, and whether each is enabled.
   type: list
   elements: dict
   returned: success
-  sample: [{name: tm-laptop, path: /mnt/persistent/timemachine/laptop, purpose: TIMEMACHINE_SHARE, enabled: true}]
+  sample: [{name: tm-laptop, enabled: true}]
 smb_users:
   description: The names of the local users that are SMB logins, TrueNAS's own built-in users left out.
   type: list
@@ -141,9 +141,8 @@ status:
     alerts:
       - {klass: SMARTTestFailed, level: CRITICAL, text: "...", datetime: "2026-10-20T08:00:00+00:00"}
     snapshot_tasks:
-      - {id: 1, dataset: persistent/proxmox/vm, enabled: true, schedule: {minute: "0", hour: "*", dom: "*",
-         month: "*", dow: "*"}, lifetime_value: 1, lifetime_unit: DAY, state: FINISHED,
-         last_run: "2026-10-21T21:00:01+00:00", error: ""}
+      - {dataset: persistent/proxmox/vm, enabled: true, schedule: {minute: "0", hour: "*", dom: "*", month: "*",
+         dow: "*"}, state: FINISHED, last_run: "2026-10-21T21:00:01+00:00", error: ""}
     time_machine:
       - {name: tm-laptop, dataset: persistent/timemachine/laptop, dataset_found: true, enabled: true,
          used: 412316860416, quota: 2199023255552, snapshots_used: 21474836480,
@@ -510,7 +509,7 @@ def health(api, info, pools, datasets, smb_shares=(), info_at=None, details=None
         ],
         "snapshot_tasks": [
             {
-                **pick(t, ["id", "dataset", "enabled", "lifetime_value", "lifetime_unit"]),
+                **pick(t, ["dataset", "enabled"]),
                 "schedule": pick(t.get("schedule") or {}, ["minute", "hour", "dom", "month", "dow"]),
                 "state": (t.get("state") or {}).get("state") or "",
                 "last_run": _date((t.get("state") or {}).get("datetime")),
@@ -538,7 +537,9 @@ def health(api, info, pools, datasets, smb_shares=(), info_at=None, details=None
 
 
 def gather(api, importable, status=False, veeam_shares=()):
-    network = api.call("network.configuration.config")
+    """What the role and just status read of the NAS, each answer cut to the fields one of them uses. A run with -v
+    prints the whole result, so it keeps no disk's serial or model, nor the NAS's own; an alert's text may still quote
+    those of a disk the NAS no longer lists (without_serials)."""
     disks = api.call("disk.details", {"type": "BOTH"})
     before = time.time()
     info = api.call("system.info")
@@ -552,11 +553,9 @@ def gather(api, importable, status=False, veeam_shares=()):
         "ready": api.call("system.ready"),
         "hostname": info.get("hostname"),
         "websocket_interface": (api.call("interface.websocket_interface") or {}).get("name"),
-        "websocket_local_ip": api.call("interface.websocket_local_ip"),
         "interfaces": [
             {
-                **pick(iface, ["name", "ipv4_dhcp", "ipv6_auto"]),
-                "aliases": [_address(a) for a in iface["aliases"]],
+                "name": iface["name"],
                 "addresses": [_address(a) for a in iface["state"]["aliases"]],
                 "link_state": iface["state"].get("link_state"),
                 # PHYSICAL for a port; a bridge, a VLAN or a link aggregation is another. Its MTU, and the speed
@@ -567,31 +566,14 @@ def gather(api, importable, status=False, veeam_shares=()):
             }
             for iface in api.call("interface.query")
         ],
-        "network": {
-            **pick(network, ["hostname", "domain", "ipv4gateway", "nameserver1", "nameserver2", "nameserver3"]),
-            "effective": network.get("state", {}),
-        },
         "network_pending_changes": api.call("interface.has_pending_changes"),
-        "pools": [
-            {
-                **pick(p, ["id", "name", "guid", "status", "healthy", "path"]),
-                "autotrim": (p.get("autotrim") or {}).get("rawvalue"),
-            }
-            for p in pools
-        ],
-        "disks": [
-            pick(d, ["name", "serial", "model", "size", "imported_zpool", "exported_zpool"])
-            for kind in ("used", "unused")
-            for d in disks.get(kind, [])
-        ],
+        "pools": [pick(p, ["name"]) for p in pools],
+        "disks": [pick(d, ["name", "imported_zpool"]) for kind in ("used", "unused") for d in disks.get(kind, [])],
         "services": {s["service"]: pick(s, ["enable", "state"]) for s in api.call("service.query")},
         "system_dataset": pick(api.call("systemdataset.config"), ["pool", "pool_set"]),
         "datasets": [d["id"] for d in datasets],
-        "nfs_shares": [
-            pick(s, ["id", "path", "hosts", "networks", "enabled", "ro", "maproot_user", "maproot_group"])
-            for s in api.call("sharing.nfs.query")
-        ],
-        "smb_shares": [pick(s, ["name", "path", "purpose", "enabled"]) for s in smb_shares],
+        "nfs_shares": [pick(s, ["path", "enabled"]) for s in api.call("sharing.nfs.query")],
+        "smb_shares": [pick(s, ["name", "enabled"]) for s in smb_shares],
     }
     if not status:
         # Names alone: user.query also holds each user's password hashes, which select leaves out.

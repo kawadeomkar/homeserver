@@ -355,7 +355,7 @@ def test_truenas_role_is_idempotent(nas):
 
     # Drift behind the role's back, in every stage that corrects things.
     s["datasets"]["ephemeral/proxmox/vm"]["sync"] = fake_truenas.prop("standard", "LOCAL")
-    s["datasets"]["ephemeral/proxmox"]["quota"] = fake_truenas.prop("0", "DEFAULT")
+    s["datasets"]["ephemeral/proxmox"]["quota"] = fake_truenas.prop("0", "DEFAULT", "quota")
     s["shares"][0]["hosts"] = ["127.0.0.99"]
     services["ssh"].update(enable=True, state="RUNNING")
     s["nfs"]["protocols"] = ["NFSV4"]
