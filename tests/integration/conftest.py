@@ -20,6 +20,13 @@ def pytest_addoption(parser):
         help="the lab only: the Talos ISO's SHA-256 to accept in place of kubernetes_iso_sha256, when the Image "
         "Factory serves another build of the pinned version and schematic",
     )
+    parser.addoption(
+        "--lab-apps",
+        metavar="GROUP[,GROUP]",
+        help="the Talos lab only: run these app groups of k8s/apps (media, nextcloud, photoprism, frigate), one after "
+        "another, from the commit under test on a new cluster, in place of the lab's other tests but the build's "
+        "(T1, T2, T9)",
+    )
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -8,9 +8,12 @@ make a new cluster (T5); the nodes' firewall, and a rule tried first with apply-
 talos-upgrade to the pins (T7); etcd lost, the bootstrap refused, and the cluster recovered from just etcd-snapshot's
 snapshot (T8).
 
+With --lab-apps and groups of k8s/apps, it is another run: the same build (T1, T2), then each group from the commit
+under test, started, answering and closed to strangers (T9), and removed before the next: the worker has room for one.
+
 Every run is just's own recipe with the repository's own playbooks and group_vars: the lab gives only what local.yml
 would (talos_lab.py's local_settings). Run, on the testing VM only: just test lab, or this lab alone,
-pytest tests/integration/test_talos_lab.py --lab -x -v -s
+pytest tests/integration/test_talos_lab.py --lab -x -v -s (and --lab-apps media,nextcloud for app groups)
 """
 
 import json
@@ -43,6 +46,9 @@ BEHIND = {
         f"{SCHEMATIC}:{PREVIOUS_TALOS}": talos_lab.PREVIOUS_INSTALLER_DIGEST,
     },
 }
+# What a new installation of an app says before its steps in scripts/runbooks/first-run.md, in place of a page: a fresh
+# SABnzbd refuses every host name not on its list, its own Ingress's too. Any other 403 may be Traefik's own refusal.
+BEFORE_FIRST_RUN = {"sabnzbd": ("403", "Hostname verification failed")}
 BUSYBOX = re.search(
     r"image: (\S+/busybox:\S+@sha256:\w+)",
     (lab_vm.REPO / "k8s/infrastructure/storage/local/directories.yaml").read_text(),
@@ -114,14 +120,41 @@ class Lab:
             "metadata": {"name": "lab-probe", "namespace": namespace},
             "spec": spec,
         }
+        # A new namespace takes no pod until the controller manager, which a slow host restarts, has given it this.
+        account = ("get", "serviceaccount", "default", "-n", namespace)
+        talos_lab.wait_for(
+            f"default service account in {namespace}", lambda: self.station.kubectl(*account, check=False)[0] == 0, 180
+        )
         self.station.kubectl("apply", "-f", "-", stdin=json.dumps(pod))
         self.station.kubectl("wait", "--for=condition=Ready", "pod/lab-probe", "-n", namespace, "--timeout=180s")
 
 
+def app_groups(config):
+    """The groups --lab-apps names, none without it."""
+    return [group for group in (config.getoption("lab_apps") or "").split(",") if group]
+
+
+def pytest_generate_tests(metafunc):
+    """T9 once for each group; without one, pytest skips it."""
+    if "group" in metafunc.fixturenames:
+        metafunc.parametrize("group", app_groups(metafunc.config))
+
+
+@pytest.fixture(autouse=True)
+def _which_run(request):
+    """A run of app groups is the build and T9 alone."""
+    if app_groups(request.config) and request.node.name.split("_")[1] not in ("t1", "t2", "t9"):
+        pytest.skip("--lab-apps runs T1, T2 and T9 alone")
+
+
 @pytest.fixture(scope="module")
 def lab(tmp_path_factory, request):
+    groups = app_groups(request.config)
+    assert set(groups) <= set(talos_lab.APP_GROUPS), f"--lab-apps {groups}: of {talos_lab.APP_GROUPS}"
     for private in ("group_vars/all/local.yml", "group_vars/all/local.vault.yml", ".vault_pass", "inventory"):
         assert not (lab_vm.REPO / private).exists(), f"{private} is here: the lab runs in a clone without real settings"
+    if groups:
+        talos_lab.SIZES[WORKER]["memory_mib"] = talos_lab.APPS_WORKER_MIB
     work = tmp_path_factory.mktemp("lab")
     lab_vm.prepare_host({**talos_lab.PACKAGES, **({} if talos_lab.OVMF.exists() else {"ovmf": "ovmf"})})
     network = talos_lab.Network(work)
@@ -130,7 +163,7 @@ def lab(tmp_path_factory, request):
         network.up()
         station = talos_lab.Workstation(work, network)
         station.prepare()
-        repository = talos_lab.Repository(work, station)
+        repository = talos_lab.Repository(work, station, groups)
         context = talos_lab.tls_context(repository.certificate, repository.key)
         git = talos_lab.git_handler(repository.root)
         servers.append(talos_lab.serve(network.gateway, talos_lab.GIT_PORT, git, context))
@@ -149,7 +182,7 @@ def lab(tmp_path_factory, request):
         network.down()
 
 
-def test_t1_the_nodes_install_from_maintenance_mode_and_a_second_run_changes_nothing(lab):
+def test_t1_the_nodes_install_from_maintenance_mode_and_a_second_run_changes_nothing(lab, request):
     for name, address in lab.network.nodes.items():
         talos_lab.wait_for(f"{name} in maintenance mode", lambda a=address: answers(a, 50000) == "open", 300)
     with talos_lab.trusting(lab.repository):
@@ -163,6 +196,8 @@ def test_t1_the_nodes_install_from_maintenance_mode_and_a_second_run_changes_not
         disk = lab.station.talos_json(name, "systemdisk")["spec"]["diskID"]
         links = lab.station.talos_json(name, "disk", disk)
         assert any(link.endswith("_drive-scsi0") for link in links["spec"]["symlinks"]), links
+    if app_groups(request.config):
+        return  # the cluster is all a run of app groups wants of this
     boots, cluster = lab.boot_ids(), lab.cluster_id()
     for recipe in ("deploy", "check"):
         code, out = lab.station.just(recipe, "kubernetes", extra=BEHIND)
@@ -172,14 +207,14 @@ def test_t1_the_nodes_install_from_maintenance_mode_and_a_second_run_changes_not
 
 
 def test_t2_flux_applies_the_platform_and_homepage_from_the_commit_under_test(lab):
-    assert lab.repository.changed == [talos_lab.CA_FILE]
+    assert sorted(lab.repository.changed) == sorted(lab.repository.replaced)
     source = lab.station.kube_json("get", "gitrepository", "flux-system", "-n", "flux-system")
     assert source["spec"]["url"] == lab.station.flux_url
     assert source["status"]["artifact"]["revision"] == f"refs/heads/main@sha1:{lab.repository.commit}"
     assert lab.unready() == []
     print(lab.station.kubectl("get", "kustomizations,helmreleases", "-A"))
     print(lab.station.kubectl("get", "pods", "-A", "-o", "wide"))
-    tracked = yaml.safe_load_all((lab_vm.REPO / "k8s/clusters/local/infrastructure.yaml").read_text())
+    tracked = yaml.safe_load_all((lab.repository.tree / talos_lab.INFRASTRUCTURE).read_text())
     wanted = {o["metadata"]["name"] for o in tracked} | {"apps-homepage", "flux-system"}
     names = {o["metadata"]["name"] for o in lab.station.kube_json("get", "kustomizations", "-A")["items"]}
     assert names == wanted
@@ -427,3 +462,89 @@ def test_t8_a_lost_etcd_is_recovered_from_a_snapshot_never_bootstrapped_anew(lab
     code, out = lab.station.just("deploy", "kubernetes", extra=WAIT)
     assert code == 0 and changed(out) == 0
     print("T8: with the worker rebooted, every deployment is available and a run changes nothing")
+
+
+def group_ready(lab, group):
+    found = lab.station.kubectl("get", "kustomization", f"apps-{group}", "-n", "flux-system", "-o", "json", check=False)
+    conditions = json.loads(found[1]).get("status", {}).get("conditions", []) if found[0] == 0 else []
+    return any(c["type"] == "Ready" and c["status"] == "True" for c in conditions)
+
+
+def restarts(lab, group):
+    return {
+        f"{pod['metadata']['name']}/{c['name']}": c["restartCount"]
+        for pod in lab.station.kube_json("get", "pods", "-n", group)["items"]
+        for c in pod["status"].get("containerStatuses", [])
+    }
+
+
+def what_they_say(lab, group):
+    """For a group that did not become ready: what Flux, the worker and each of its containers say of it, one that
+    crashed as it ended too."""
+    kubectl = lab.station.kubectl
+    print(kubectl("get", "kustomizations", "-A", check=False)[1])
+    print(kubectl("describe", "node", WORKER, check=False)[1][-3000:])
+    print(kubectl("describe", "pods", "-n", group, check=False)[1][-12000:])
+    for name in sorted({key.partition("/")[0] for key in restarts(lab, group)}):
+        for which in ((), ("--previous",)):
+            said = kubectl("logs", name, "-n", group, "--all-containers", "--tail=40", *which, check=False)[1]
+            print(f"== {' '.join((name, *which))}\n{said}")
+
+
+def test_t9_an_app_group_starts_answers_and_is_closed_to_strangers(lab, group):
+    kubectl, kube_json = lab.station.kubectl, lab.station.kube_json
+    # In place of the group before, or of Homepage, which T2 had: the worker has room for one, and Homepage would roll
+    # out again beside it for its tiles. The role waits for every Kustomization, this one's images and first start
+    # included, and fails if one is not ready by then.
+    started = time.monotonic()
+    wanted = {"kubernetes_apps": [group], "flux_bootstrap_wait_timeout": "20m"}
+    code, _ = lab.station.just("deploy", "kubernetes", extra={**BEHIND, **wanted})
+    if code or not group_ready(lab, group):
+        what_they_say(lab, group)
+        pytest.fail(f"{group} is not ready: what each app says of itself is above")
+    others = [other for other in talos_lab.PINS["kubernetes_app_groups"] if other != group]
+    talos_lab.wait_for(
+        "other group's pod gone",
+        lambda: not any(kube_json("get", "pods", "-n", other)["items"] for other in others),
+        180,
+    )
+    print(f"T9: {group} ready, {time.monotonic() - started:.0f} s from the start of the run that added it")
+    print(kubectl("get", "pods", "-n", group, "-o", "wide"))
+    # An app may restart until its database answers, which starts beside it; once ready, none may.
+    settled = restarts(lab, group)
+    print(f"T9: restarts while starting: {sum(settled.values())}", {k: n for k, n in settled.items() if n} or "")
+    deployments = kube_json("get", "deployments", "-n", group)["items"]
+    assert deployments and all(d["status"].get("availableReplicas") == d["spec"]["replicas"] for d in deployments)
+
+    # Each as a device on the LAN opens it: through Traefik, its certificate the cluster's CA's.
+    ca = lab.station.work / "ca.crt"
+    ingresses = kube_json("get", "ingresses", "-n", group)["items"]
+    hosts = sorted(rule["host"] for ingress in ingresses for rule in ingress["spec"]["rules"])
+    assert hosts
+    for host in hosts:
+        code, answer = lab.station.run(
+            *("curl", "-sS", "--max-time", "30", "--cacert", ca, "-w", "\n%{http_code} %{ssl_verify_result}"),
+            *("--resolve", f"{host}:443:{lab.network.lb_traefik}", f"https://{host}/"),
+            check=False,
+        )
+        page, _, last = answer.rpartition("\n")
+        status, _, verified = last.partition(" ")
+        expected, said = BEFORE_FIRST_RUN.get(host.partition(".")[0], ("", ""))
+        new = bool(expected) and status == expected and said in page
+        print(f"T9: {host}: {last}{f', {said!r}, as a new installation says' if new else ''}")
+        # A page, a redirect to one, or a request to log in: the app itself, not Traefik without one (404, 502, 503).
+        assert code == 0 and verified == "0" and (new or status[0] in "23" or status == "401"), (host, answer[-500:])
+
+    # Nothing but Traefik, Homepage and the group reaches its Services; Frigate's second one is for the whole LAN.
+    kubectl("create", "namespace", "lab-stranger", check=False)  # there from the group before, if any
+    lab.probe_pod("lab-stranger")
+    services = [s for s in kube_json("get", "services", "-n", group)["items"] if s["spec"]["type"] == "ClusterIP"]
+    assert services
+    for service in services:
+        for port in service["spec"]["ports"]:
+            connected, took = lab.reaches("lab-stranger", service["spec"]["clusterIP"], port["port"])
+            print(f"T9: a stranger to {service['metadata']['name']}:{port['port']}: {connected}, after {took:.1f} s")
+            assert not connected and took >= 5
+    memory = lab.station.talosctl(WORKER, "read", "/proc/meminfo")
+    print("T9: the worker's", re.search(r"MemAvailable:.*", memory)[0])
+    assert restarts(lab, group) == settled, "a container restarted after its group was ready"

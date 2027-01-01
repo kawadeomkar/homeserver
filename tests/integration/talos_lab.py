@@ -9,7 +9,8 @@ The VMs, the bridge and the checked downloads are lab_vm.py's. What the home has
   drops whatever a node sends to a private network, so that nothing in the lab can reach a real machine;
 - the Proxmox host's address, a second one on the bridge, which the apps' NetworkPolicies deny;
 - the Git repository Flux syncs: the commit under test, over HTTPS, as its main. One commit on top replaces the
-  *.sops.yaml files the platform needs, which only the owner's age key opens, with the lab's own under the lab's key;
+  *.sops.yaml files the platform and the app groups under test need, which only the owner's age key opens, with the
+  lab's own under the lab's key, and for app groups leaves monitoring out, which they have no room beside;
 - the cluster's secrets bundle, its age key and its CA, made as the runbooks make them.
 
 No address is written here: the lab's network is drawn from the range set aside for testing between networks
@@ -62,6 +63,9 @@ CACHE = lab_vm.ISO_CACHE
 PACKAGES = {"dnsmasq": "dnsmasq-base", "nft": "nftables", "age-keygen": "age"}
 OVMF = Path("/usr/share/OVMF")
 CA_FILE = "k8s/infrastructure/tls/homeserver-ca.sops.yaml"
+INFRASTRUCTURE = "k8s/clusters/local/infrastructure.yaml"
+# The app groups the lab can run, one at a time on one cluster (--lab-apps); Homepage is in every run, before them.
+APP_GROUPS = [group for group in PINS["kubernetes_app_groups"] if group != "homepage"]
 GIT_PORT, METRICS_PORT = 8443, 9100
 # What fits the testing VM's 8 GiB beside QEMU: the control plane at the least the role takes, the worker with what the
 # platform needs (its requests come to about 2.4 GiB).
@@ -69,6 +73,10 @@ SIZES = {
     CONTROLPLANE: {"cores": 2, "memory_mib": 2048, "system_disk_gib": 10},
     WORKER: {"cores": 4, "memory_mib": 3584, "system_disk_gib": 32, "data_disk_gib": 40},
 }
+# The worker's memory in a run of app groups (--lab-apps): beside the platform without monitoring or Homepage, which
+# asks for up to 1 GiB, the largest group, media, asks for 2.3 GiB. It leaves the testing VM under 1 GiB, so no other
+# run has it.
+APPS_WORKER_MIB = 4352
 # First octet, second octet, prefix: the networks a lab node may never send to.
 PRIVATE = ((10, 0, 8), (172, 16, 12), (192, 168, 16), (100, 64, 10), (169, 254, 16))
 
@@ -373,7 +381,7 @@ def certificate_authority(domain):
 class Repository:
     """The commit under test, served to Flux as the main of a repository of the lab's own."""
 
-    def __init__(self, work, station):
+    def __init__(self, work, station, groups=()):
         self.root = Path(work) / "git"
         self.root.mkdir()
         self.station = station
@@ -382,8 +390,11 @@ class Repository:
         self.tested = sh("git", "-C", REPO, "rev-parse", "HEAD").strip()
         sh("git", "clone", "-q", "--no-checkout", REPO, self.tree)
         self.git("checkout", "-q", "-B", "main", self.tested)
-        self.encrypt(CA_FILE, key)
-        self.git("commit", "-q", "-am", "test(labs): the lab's own CA, under the lab's own age key")
+        self.seal(CA_FILE, {"tls.crt": self.ca, "tls.key": key})
+        self.replaced = [CA_FILE, *(path for group in groups for path in self.app_secrets(group))]
+        if groups:
+            self.leave_out("infra-monitoring")
+        self.git("commit", "-q", "-am", "test(labs): the lab's own Secrets, under the lab's own age key")
         self.commit = self.git("rev-parse", "HEAD").strip()
         self.changed = self.git("diff", "--name-only", self.tested, self.commit).split()
         sh("git", "clone", "-q", "--bare", self.tree, self.root / "homeserver.git")
@@ -410,15 +421,36 @@ class Repository:
         who = ("-c", "user.name=lab", "-c", "user.email=lab@example.invalid", "-c", "commit.gpgsign=false")
         return sh("git", "-C", self.tree, *who, *args)
 
-    def encrypt(self, path, key):
-        """The Secret of `path` with the lab's CA in it, encrypted by sops for the lab's age key, the tracked file's own
+    def leave_out(self, name):
+        """One Kustomization of the platform's, never applied. Suspending it in the cluster would do for Flux, but its
+        Ready condition then stays a generation behind, and the role's wait for every Kustomization waits for it."""
+        path = self.tree / INFRASTRUCTURE
+        documents = re.split(r"^---\n", path.read_text(), flags=re.M)
+        kept = [d for d in documents if ((yaml.safe_load(d) or {}).get("metadata") or {}).get("name") != name]
+        assert len(kept) == len(documents) - 1, f"{name} is not one document of {INFRASTRUCTURE}"
+        path.write_text("---\n".join(kept))
+        self.replaced.append(INFRASTRUCTURE)
+
+    def app_secrets(self, group):
+        """The group's Secrets made anew as k8s/README-secrets.md makes them, their paths: the database and its user
+        named after the group, one password for the database in both Secrets that hold it, and everything else drawn."""
+        database = secrets.token_urlsafe(24)
+        known = {
+            **{"MYSQL_DATABASE": group, "MYSQL_USER": group, "MYSQL_PASSWORD": database},
+            "PHOTOPRISM_DATABASE_PASSWORD": database,
+        }
+        paths = sorted(str(p.relative_to(self.tree)) for p in (self.tree / "k8s/apps" / group).glob("*.sops.yaml"))
+        for path in paths:
+            keys = yaml.safe_load((self.tree / path).read_text())["data"]
+            self.seal(path, {key: known.get(key) or secrets.token_urlsafe(24) for key in keys})
+        return paths
+
+    def seal(self, path, values):
+        """The Secret of `path` with `values` in it, encrypted by sops for the lab's age key, the tracked file's own
         name, namespace and type kept."""
         tracked = yaml.safe_load((self.tree / path).read_text())
         tracked.pop("sops")
-        tracked["data"] = {
-            "tls.crt": base64.b64encode(self.ca.encode()).decode(),
-            "tls.key": base64.b64encode(key.encode()).decode(),
-        }
+        tracked["data"] = {key: base64.b64encode(value.encode()).decode() for key, value in values.items()}
         recipient = sh("age-keygen", "-y", self.station.age_key).strip()
         sealed = self.station.run(
             *("sops", "--config", "/dev/null", "--encrypt", "--age", recipient),
