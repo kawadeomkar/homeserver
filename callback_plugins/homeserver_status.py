@@ -31,7 +31,6 @@ requirements:
 import importlib.util
 import os
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -207,7 +206,7 @@ class CallbackModule(CallbackBase):
         self._color = os.environ.get("STATUS_COLOR") == "1"
         self._mask = bool(os.environ.get("STATUS_MASK"))
         # Display's own lock, which the live lines' thread holds while it draws them from what the hosts found.
-        self._lock = getattr(self._display, "_lock", None) or threading.RLock()
+        self._lock = self._display._lock
         self._basedir = Path.cwd()
         self._live = None
         self._progress = None

@@ -34,6 +34,7 @@ from pathlib import Path
 
 from ansible import constants as C
 from ansible import context
+from ansible.module_utils.parsing.convert_bool import boolean
 from ansible.utils import display as ansible_display
 from ansible.utils.vars import load_extra_vars
 
@@ -146,7 +147,7 @@ def title_of(playbook, cli, given=None):
         for variable, option in recipe.options:
             value = (given or {}).get(variable)
             if isinstance(value, bool) or value in (None, ""):
-                words += [option] if view.truthy(value) else []
+                words += [option] if boolean(value, strict=False) else []
             else:
                 words.append(f"{option} {text.one_line(str(value), 60)}")
     else:
@@ -160,19 +161,11 @@ def title_of(playbook, cli, given=None):
     return " ".join(words)
 
 
-def setup_name():
-    """The named setup this checkout links to, or "" for its own files, as the log's name says it."""
-    try:
-        return _script("run_log", "run_log.py").setup_name(ROOT)
-    except Exception:  # noqa: BLE001 - the header names the setup when it can; vars_plugins/setup_links.py refuses
-        return ""
-
-
 # --- what a play compiled to -------------------------------------------------------------------------------------
-def tasks_of(blocks, out, play=None, search=()):
+def tasks_of(blocks, out, play, search):
     """Each task a play compiled to, as (its ID, its role's name or None, meta), blocks' rescue and always included,
     and only those --tags and --skip-tags leave, as the play's iterator filters them. meta: file, the task file it
-    comes from; include, for an include whose file is literal, how many tasks it will announce."""
+    comes from; listed, for an include whose file is literal, the tasks it will announce."""
     for block in blocks:
         for part in (block.block, block.rescue, block.always):
             for item in part or []:
@@ -185,8 +178,8 @@ def tasks_of(blocks, out, play=None, search=()):
 
 
 def _include_meta(task, search):
-    """For an include whose file a playbook names literally: the count of the tasks it will announce, the file, each
-    of its tasks (name and file, as task_file will see them), and an included role's name."""
+    """For an include whose file a playbook names literally: each task it will announce (name and file, as task_file
+    will see them), and an included role's name."""
     args = getattr(task, "args", None) or {}
     try:
         if task.action in INCLUDE_TASKS:
@@ -197,8 +190,7 @@ def _include_meta(task, search):
             path = os.path.normpath(target if os.path.isabs(target) else os.path.join(base, target))
             if not os.path.isfile(path):
                 return {}
-            listed = view.task_list(path)
-            return {"include": len(listed), "included": path, "listed": listed}
+            return {"listed": view.task_list(path)}
         if task.action in INCLUDE_ROLE:
             name, tasks_from = args.get("name"), args.get("tasks_from")
             if not isinstance(name, str) or "{{" in name or "{{" in str(tasks_from or ""):
@@ -206,16 +198,13 @@ def _include_meta(task, search):
             path = view.role_tasks_file(name.split(".")[-1], tasks_from, search)
             if not path:
                 return {}
-            listed = view.task_list(path, imports_own=True)
-            return {"include": len(listed), "included": path, "listed": listed, "role": name.split(".")[-1]}
+            return {"listed": view.task_list(path, imports_own=True), "role": name.split(".")[-1]}
     except Exception:  # noqa: BLE001 - a count is a nicety: an include whose file cannot be read is counted as it runs
         return {}
     return {}
 
 
 def tagged_in(task, play):
-    if play is None:
-        return True
     try:
         return bool(task.evaluate_tags(play.only_tags, play.skip_tags, all_vars={}))
     except Exception:  # noqa: BLE001 - tags that need a variable to say: counted, as a run may reach them
@@ -259,11 +248,6 @@ def task_file(task):
         return own
     base = os.path.dirname(str(outer.get_path() or "").split(":", 1)[0])
     return os.path.normpath(os.path.join(base, target))
-
-
-def from_include(task):
-    """Whether a task came from a dynamic include, whose tasks the include's count covers."""
-    return _include_of(task) is not None
 
 
 def _include_of(task):
@@ -314,36 +298,6 @@ def given_options(playbook, recipe):
     return {variable: extra[variable] for variable, _option in recipe.options if variable in extra}
 
 
-def rescued(task, play=None):
-    """Whether a block's rescue takes the task's failure: the task is among that block's own tasks, at any depth, and
-    the rescue has a task the play's tags leave. Any link between the task and the block may be the one the block
-    lists: a static import puts the file's own block there, under a TaskInclude that no block lists."""
-    below, node = [], task
-    while node is not None:
-        below.append(getattr(node, "_uuid", None))
-        parent = getattr(node, "_parent", None)
-        if parent is not None and getattr(parent, "rescue", None) and _keeps(parent.rescue, play):
-            ids = set(below)
-            if not ids & (_uuids(parent.rescue) | _uuids(parent.always)) and ids & _uuids(parent.block):
-                return True
-        node = parent
-    return False
-
-
-def _uuids(items):
-    return {getattr(item, "_uuid", None) for item in items or []}
-
-
-def _keeps(items, play):
-    for item in items or []:
-        if hasattr(item, "block"):
-            if any(_keeps(part, play) for part in (item.block, item.rescue, item.always)):
-                return True
-        elif tagged_in(item, play):
-            return True
-    return False
-
-
 def relative(path):
     """A path as a person reads it here: relative to the working directory when under it."""
     try:
@@ -366,6 +320,14 @@ def log_line(path, host):
     return 0
 
 
+def terminal_width():
+    # A pseudo-terminal nobody gave a size reads 0 columns, and is printed to as a pipe is.
+    try:
+        return os.get_terminal_size(sys.stdout.fileno()).columns or 100
+    except (OSError, ValueError, AttributeError):
+        return 100
+
+
 class Engine:
     """One drawn run: the callback's events in; the region, the run's own words and the summary out."""
 
@@ -379,7 +341,6 @@ class Engine:
             frame=self._frame,
             live=self.mode == "live",
             color=not C.ANSIBLE_NOCOLOR,
-            to_log=True,
             on_fault=self.release,
         )
         self.released = False  # let go after a fault: the callback prints classically from then on
@@ -391,31 +352,17 @@ class Engine:
         self._blank = False  # whether the last line the run printed of its own was blank
 
     # --- what the run says, and where it goes --------------------------------------------------------------
-    def say(self):
-        return self.out.say()
-
     def print(self, lines):
         """Lines of the run's own, (coloured, plain) each: the colour to the screen, the plain text to the log."""
         if lines:
             self.out.print(lines)
             self._blank = not lines[-1][1].strip()
 
-    def _width(self):
-        # A pseudo-terminal nobody gave a size reads 0 columns, and is printed to as a pipe is.
-        try:
-            return os.get_terminal_size(sys.stdout.fileno()).columns or 100
-        except (OSError, ValueError, AttributeError):
-            return 100
-
-    @staticmethod
-    def _now():
-        return time.monotonic()
-
     def _wrapped(self, head, lines, style=""):
         """head, then lines wrapped under where head ends, whole, never cut: (coloured, plain) pairs for print. A line
         keeps its own indent, its wrapped pieces under where its words start."""
         column = screen.width(head)
-        room = max(20, self._width() - 1 - column)
+        room = max(20, terminal_width() - 1 - column)
         out = []
         for number, line in enumerate(lines):
             indent = len(line) - len(line.lstrip(" "))
@@ -430,7 +377,7 @@ class Engine:
         with self.display._lock:
             if self.run is None:
                 return []
-            now = self._now()
+            now = time.monotonic()
             self.out.title(self.run.title_text(now))
             # A column short: a line as wide as the terminal leaves the cursor on its last column, which the
             # region's erase to the end of the line would take with it.
@@ -439,7 +386,7 @@ class Engine:
     def _after(self):
         """After each event: off a terminal, a line for each step that ended; live, a redraw now."""
         if self.mode == "lines":
-            ended = self.run.ended_lines(self._now(), self._width())
+            ended = self.run.ended_lines(time.monotonic(), terminal_width())
             if ended:
                 self.print([(line, line) for line in ended])
         else:
@@ -470,10 +417,10 @@ class Engine:
         given = given_options(playbook, recipe)
         self.run = view.Run(
             title_of(playbook, cli, given),
-            self._now(),
+            time.monotonic(),
             check=bool(cli.get("check")),
             log=self.log,
-            setup=setup_name(),
+            setup=_script("run_log", "run_log.py").setup_name(ROOT),
             recipe=recipe,
             options=given,
         )
@@ -502,18 +449,19 @@ class Engine:
 
     def play_start(self, play):
         with self.display._lock:
-            self.run.play_start(play._uuid, self._now())
+            self.run.play_start(play._uuid, time.monotonic())
             self._after()
 
     def task_start(self, task):
         with self.display._lock:
             play = getattr(self.cb, "_play", None)
-            counted = task._uuid in self.run.plan or from_include(task)
+            # A dynamic include's count covers the tasks it brings.
+            counted = task._uuid in self.run.plan or _include_of(task) is not None
             self.run.task(
                 task._uuid,
                 drawn_name(task),
                 role_of(task),
-                self._now(),
+                time.monotonic(),
                 play=play._uuid if play is not None else None,
                 hidden=bool(getattr(task, "implicit", False)) or task.action in ARGUMENT_CHECKS,
                 file=task_file(task),
@@ -540,7 +488,7 @@ class Engine:
     # --- results -------------------------------------------------------------------------------------------
     def _result(self, result, outcome):
         with self.display._lock:
-            self.run.result(result.task._uuid, result.host.get_name(), outcome, self._now())
+            self.run.result(result.task._uuid, result.host.get_name(), outcome, time.monotonic())
             self._after()
 
     def ok(self, result, changed=False):
@@ -593,7 +541,7 @@ class Engine:
         self.print(self._wrapped([("  ", ""), (label.ljust(view.LABEL), "b")], lines))
 
     def failed(self, result, ignore_errors=False):
-        outcome = "ignored" if ignore_errors else "rescued" if rescued(result.task, self.cb._play) else "failed"
+        outcome = "ignored" if ignore_errors else "failed"
         self._result(result, outcome)
         if outcome == "failed":
             self._failure(result, "")
@@ -618,7 +566,7 @@ class Engine:
         with self.display._lock:
             task = self.run.find(result.task._uuid)
             where = self.run.where(task) if task is not None else ""
-            took = f" ({screen.duration(task.seconds(self._now()))})" if task is not None else ""
+            took = f" ({screen.duration(task.seconds(time.monotonic()))})" if task is not None else ""
             name = task.name if task is not None else drawn_name(result.task)
             origin = task.path if task is not None else ""
         refusal = result.task.action in ASSERT_ACTIONS
@@ -669,7 +617,7 @@ class Engine:
             delay = 0
         with self.display._lock:
             attempt, total = result.result.get("attempts", 0), result.result.get("retries", 0)
-            self.run.tried(result.task._uuid, self._now(), attempt + 1, total, delay)
+            self.run.tried(result.task._uuid, attempt + 1, total, delay)
             self._after()
 
     # --- the end -------------------------------------------------------------------------------------------
@@ -677,7 +625,7 @@ class Engine:
         """The end: the region gone, the summary and NEXT STEPS (next_lines, given a width) on the screen and in the
         log, after PLAY RECAP, which the default callback's hook sent to the log alone. The exit code is worked out
         as ansible-playbook works out its own: 4 when a host could not be reached, else 2 when one failed."""
-        now = self._now()
+        now = time.monotonic()
         code = 4 if stats.dark else 2 if stats.failures else 0
         with self.display._lock:
             self.run.end(now, code)
@@ -686,7 +634,7 @@ class Engine:
         if self.mode == "lines":
             self._after()
         self.out.finish()
-        width = self._width() - 1
+        width = terminal_width() - 1
         summary = self.run.summary(now, width, next_lines(width), self.color)
         self.print([*([] if self._blank else [("", "")]), *summary])
         if self.mode == "live" and (code or now - self.run.started >= BELL_SECONDS):

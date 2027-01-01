@@ -77,8 +77,6 @@ def _module(name, path):
 
 def main(argv=None):
     args = _arguments(sys.argv[1:] if argv is None else argv)
-    if not sys.stdout.isatty() or os.environ.get("TERM", "dumb") == "dumb":
-        return passed_through(args)
     try:
         engine = _module("homeserver_live_commands", ROOT / "filter_plugins" / "live_commands.py")
         if not engine.live.can_draw():

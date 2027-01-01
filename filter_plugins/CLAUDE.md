@@ -20,8 +20,9 @@ pseudo-terminal, which reads 0 by 0), as follows:
 - a frame that cannot be drawn ends the region, never the run: it is erased and its owner told.
 
 `filter_plugins/text.py` makes what a machine printed safe to print, for NEXT STEPS' records and every live run's
-words: no escape sequence, no control character, and one line when asked. The three modules are ported from
-claude-on-proxmox's, which proved them, and the projects stay independent, so a fix there is compared by hand. A
+words: no escape sequence, no control character, and one line when asked. The three modules began as
+claude-on-proxmox's, which proved them, and have changed since; the projects stay independent, so a fix there is
+carried over by hand, never copied. A
 module loads another by path, once, as `homeserver_<stem>` (`_sibling`): a filter plugin is no module another can
 import. Each has a `FilterModule` with no filters, so the playbooks' filter loader takes it. A scratch tree copies
 `filter_plugins/` (`tests/policy/helpers.py`'s `example_tree`). `tests/unit/test_screen.py` and
@@ -38,7 +39,8 @@ a.yml b.yml`, a recap after each) is the stream, NEXT STEPS after each recap. Th
 task, sent to the run's log alone, so the log keeps every line it held; the run's own words (reports, failures,
 warnings, a dry run's diffs; a real run's diffs go to the log alone) go to the screen in colour and the log plain, and
 a summary replaces PLAY RECAP on the screen, NEXT STEPS in it. Any `-v`, or `ANSIBLE_STDOUT_CALLBACK=default`, is the
-stream, with NEXT STEPS after the recap.
+stream, with NEXT STEPS after the recap. No playbook here has a `rescue:`, and the engine does not know one: a failure
+its block takes would be drawn as a failure, in a run that exits 0. Teach the engine before adding the first.
 
 **Each hook calls the default's own first, then the engine inside a try**: on any error the engine lets go (the region
 erased, one line on stderr) and the rest prints classically, since Ansible only warns when a callback raises and the
