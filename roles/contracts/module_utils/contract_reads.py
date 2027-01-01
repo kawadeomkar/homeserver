@@ -39,7 +39,8 @@ FLAT = {"extra": {"flat": True}}
 def read(name, by, ask=None, **more):
     """One read: its name in the report, the roles whose code depends on the answer, what is asked (the name itself,
     unless it needs arguments), and what its answer's shape needs said: maps (the paths of mappings whose keys are
-    data), optional (paths a machine may leave out) and enums ({path: the values the roles know})."""
+    data), optional (paths a machine may leave out), nullable (paths it may answer with null) and enums ({path: the
+    values the roles know})."""
     return {"name": name, "by": by, "ask": name if ask is None else ask, **more}
 
 
@@ -53,7 +54,8 @@ READS = {
         read("interface.query", ["truenas", "status"], ["interface.query"]),
         read("interface.websocket_interface", ["truenas"], ["interface.websocket_interface"]),
         read("interface.has_pending_changes", ["truenas"], ["interface.has_pending_changes"]),
-        read("interface.checkin_waiting", ["truenas"], ["interface.checkin_waiting"]),
+        # The seconds left for a network change's check-in, and null when none waits.
+        read("interface.checkin_waiting", ["truenas"], ["interface.checkin_waiting"], nullable=["$"]),
         read(
             "pool.query",
             ["truenas", "status"],
@@ -113,7 +115,8 @@ READS = {
         read("/nodes/{node}/qemu", ["proxmox_vm"], enums={"[].status": ["running", "stopped"]}),
         read("/nodes/{node}/lxc", ["proxmox_vm"]),
         read("/nodes/{node}/qemu/{vmid}/config", ["proxmox_vm"]),
-        read("/nodes/{node}/qemu/{vmid}/pending", ["proxmox_vm", "status"]),
+        # A setting's entry says pending only while a change to it waits, and none may wait on any VM.
+        read("/nodes/{node}/qemu/{vmid}/pending", ["proxmox_vm", "status"], optional=["[].pending"]),
         read("/nodes/{node}/qemu/{vmid}/rrddata", ["status"], options=["--timeframe", "day", "--cf", "AVERAGE"]),
         read("guest agent get-osinfo", ["status"], agent="get-osinfo"),
         read("guest agent get-fsinfo", ["status"], agent="get-fsinfo"),
@@ -392,7 +395,9 @@ def compare(system, fakes, machine):
         elif "shape" not in real:
             found["unread"] = real.get("unread", "not asked")
         else:
-            found["differences"] = differences(fake["shape"], real["shape"], one.get("optional", ()))
+            found["differences"] = differences(
+                fake["shape"], real["shape"], one.get("optional", ()), one.get("nullable", ())
+            )
             if not found["differences"] and not shared(fake["shape"], real["shape"]):
                 empty = not shared(fake["shape"], fake["shape"])
                 found["nothing"] = "the fake answers nothing" if empty else "the machine answered nothing"

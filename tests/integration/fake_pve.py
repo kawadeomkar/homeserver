@@ -590,9 +590,22 @@ def new_disk(state, vmid, slot, value):
     volid, fmt = allocate(state, sid, vmid, opts.pop("format", None))
     nbytes = 4 * 2**20 if slot == "efidisk0" else parse_size(f"{size}G")
     state["content"][sid].append(
-        {"volid": volid, "content": "images", "vmid": int(vmid), "size": nbytes, "format": fmt}
+        {
+            "volid": volid,
+            "content": "images",
+            "vmid": int(vmid),
+            "size": nbytes,
+            "format": fmt,
+            "ctime": made_at(storage_entry(state, sid)),
+        }
     )
     return ",".join([volid, *(f"{k}={v}" for k, v in sorted(opts.items())), f"size={size_text(nbytes)}"])
+
+
+def made_at(storage):
+    """A new volume's ctime as the storage lists it: LVM-thin's as text, as `lvs` gives it, a file's as a number (a
+    Proxmox VE 9 host, 2026-12-31, `just contracts`)."""
+    return str(NOW) if storage["type"] == "lvmthin" else NOW
 
 
 def allocate(state, sid, vmid, fmt=None):
@@ -875,12 +888,15 @@ def applied(vm):
     return config
 
 
-# As pvesh returns a configuration: whole numbers as numbers, everything else as text.
+# As pvesh returns a configuration: whole numbers as numbers, everything else as text, memory among it, a property
+# string since Proxmox VE 9 ([current=]<MiB>), which a host answered as text on 2026-12-31 (`just contracts`).
 NUMERIC = ("cores", "sockets", "balloon", "onboot")
 
 
 def shown_config(config):
-    return {k: int(v) if k in NUMERIC and str(v).isdigit() else v for k, v in config.items()}
+    return {
+        k: int(v) if k in NUMERIC and str(v).isdigit() else str(v) if k == "memory" else v for k, v in config.items()
+    }
 
 
 def get_lxc(state, node, opts):
@@ -1024,28 +1040,28 @@ def get_cluster_resources(state, opts):
     return out
 
 
-def day_history(opts, cpu, memory, maxmem):
+def day_history(opts, cpu, **more):
     """A day's history as --timeframe day --cf AVERAGE gives it, a point every ten minutes, the first with only its
     time."""
     if opts != {"timeframe": "day", "cf": "AVERAGE"}:
         fail(f"400 Parameter verification failed: {sorted(opts)}")
     points = [{"time": NOW - 86400}]
     for t in range(NOW - 86400 + 600, NOW + 1, 600):
-        points.append({"time": t, "cpu": cpu, "maxcpu": 8, "mem": memory, "maxmem": maxmem, "netin": 1000.0})
+        points.append({"time": t, "cpu": cpu, "maxcpu": 8, **more, "netin": 1000.0})
     return points
 
 
 def get_node_rrddata(state, node, opts):
+    """The node's history, which has no mem or maxmem, as a VM's has (a Proxmox VE 9 host, 2026-12-31)."""
     check_node(node)
-    memory = state.get("node_memory", {"total": 64 * 2**30, "used": 4 * 2**30})
-    return day_history(opts, 0.12, memory["used"], memory["total"])
+    return day_history(opts, 0.12)
 
 
 def get_vm_rrddata(state, node, vmid, opts):
     check_node(node)
     vm = vm_of(state, vmid)
     usage = vm_usage(state, vmid, vm)
-    return day_history(opts, usage["cpu"], usage["mem"], usage["maxmem"])
+    return day_history(opts, usage["cpu"], mem=usage["mem"], maxmem=usage["maxmem"])
 
 
 def get_node_storage(state, node, opts):
