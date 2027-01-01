@@ -1,0 +1,122 @@
+---
+argument_specs:
+  main:
+    short_description: Render the tailnet's whole policy, the Proxmox host's entries and then the user's own
+    description:
+      - Runs on the controller. Renders the tailnet's policy file as HuJSON, the entries the Proxmox host's remote
+        access needs (its tag, the auto-approver of its routes, the grants that keep tailnet clients to the NAS's web
+        UI, Tailscale's own SSH rule and the tests Tailscale runs on every save), then the user's own entries from
+        tailscale_policy_extra, under a marker naming the setup and what it wrote, and writes it to
+        tailscale_policy_dir as policy.hujson.
+      - Without the policy client, the owner pastes that file into the admin console. With it, the role writes the
+        policy through Tailscale's API, after reading the live one, refusing one saved elsewhere since unless told,
+        checking the new one with Tailscale and backing the old one up; then it reads it back, and turns on the
+        console's lock when told.
+      - Writes the file in check mode too, as it changes no machine; reaches the API only to read and check there.
+        Never prints the policy, the secret or a token, and never writes inside the repository.
+      - The defaults render nothing; the role refuses them.
+    options:
+      tailscale_policy_tag: &tailscale_policy_tag
+        type: str
+        default: ""
+        description: The tag the Proxmox host joins the tailnet with, tag:<name>.
+      tailscale_policy_routes: &tailscale_policy_routes
+        type: list
+        elements: str
+        default: []
+        description: The LAN's prefixes the host advertises, IPv4 in CIDR form; none, the host joins alone.
+      tailscale_policy_routes_wider: &tailscale_policy_routes_wider
+        type: int
+        default: 0
+        description: How many bits wider than given the host advertises each route; the auto-approver names that prefix.
+      tailscale_policy_nas: &tailscale_policy_nas
+        type: list
+        elements: str
+        default: []
+        description: The NAS's IPv4 addresses; none, no NAS.
+      tailscale_policy_proxmox_address: &tailscale_policy_proxmox_address
+        type: str
+        default: ""
+        description: The Proxmox host's IPv4 address on the LAN, which the marker names the setup by; with routes the tests reach its UI there.
+      tailscale_policy_macs: &tailscale_policy_macs
+        type: list
+        elements: dict
+        default: []
+        description: The Macs that back up to the NAS over the tailnet, each {name, address}, its address the Mac's tailnet address.
+      tailscale_policy_login: &tailscale_policy_login
+        type: str
+        default: ""
+        description: The owner's Tailscale login, as the admin console's Users page shows it; the src of the tests.
+      tailscale_policy_extra: &tailscale_policy_extra
+        type: dict
+        default: {}
+        description: The user's own entries, by the policy's section names, merged after the project's (README.md).
+      tailscale_policy_dir: &tailscale_policy_dir
+        type: str
+        default: "~/.tailscale/homeserver/{{ (tailscale_policy_proxmox_address | trim | hash('sha256'))[:12] }}"
+        description: >-
+          This setup's directory, outside any repository, where policy.hujson is written and its backups kept; made
+          0700, the file 0600. Its setup file names the setup, and a directory another setup's file names is refused.
+      tailscale_policy_client_id: &tailscale_policy_client_id
+        type: str
+        default: ""
+        description: The OAuth client's id, scope policy_file; empty, the role only renders the file.
+      tailscale_policy_client_secret: &tailscale_policy_client_secret
+        type: str
+        default: ""
+        no_log: true
+        description: The OAuth client's secret; empty, the role only renders the file.
+      tailscale_policy_overwrite:
+        type: bool
+        default: false
+        description: For one run, given with -e, replace a live policy saved elsewhere since the role last wrote it.
+      tailscale_policy_restore:
+        type: str
+        default: ""
+        description: >-
+          For one run, given with -e, write a backup back, latest (the newest of a write that happened) or one of the
+          backups' file names.
+      tailscale_policy_api: &tailscale_policy_api
+        type: str
+        default: https://api.tailscale.com/api/v2
+        description: Tailscale's API, over HTTPS.
+      tailscale_policy_api_ca: &tailscale_policy_api_ca
+        type: str
+        default: ""
+        description: A CA file for the API's certificate; empty, the system's.
+      tailscale_policy_lock: &tailscale_policy_lock
+        type: bool
+        default: false
+        description: Turn on the admin console's lock on the policy once it is written.
+      tailscale_policy_lock_link:
+        type: str
+        default: ""
+        description: The page the lock's notice links to; empty, none.
+      tailscale_policy_write_command:
+        type: str
+        default: ""
+        description: The command NEXT STEPS names to write a policy a dry run found different.
+  status:
+    short_description: Read the tailnet's policy for just status, changing nothing
+    description:
+      - Runs on the controller, whichever host imports it. With the policy client, asks for a policy_file:read token,
+        reads the live policy and the console's lock, and records in tailscale_policy_status_state whether the
+        tailnet holds what this configuration renders, what the next run would write or refuse, and when this setup
+        last wrote it, from the newest backup's name. Without the client, records that the policy is rendered only.
+      - Never fails, never prints the policy, the secret or a token; a policy or a token that does not read is
+        recorded as such.
+    options:
+      tailscale_policy_tag: *tailscale_policy_tag
+      tailscale_policy_routes: *tailscale_policy_routes
+      tailscale_policy_routes_wider: *tailscale_policy_routes_wider
+      tailscale_policy_nas: *tailscale_policy_nas
+      tailscale_policy_proxmox_address: *tailscale_policy_proxmox_address
+      tailscale_policy_macs: *tailscale_policy_macs
+      tailscale_policy_login: *tailscale_policy_login
+      tailscale_policy_extra: *tailscale_policy_extra
+      tailscale_policy_dir: *tailscale_policy_dir
+      tailscale_policy_client_id: *tailscale_policy_client_id
+      tailscale_policy_client_secret: *tailscale_policy_client_secret
+      tailscale_policy_api: *tailscale_policy_api
+      tailscale_policy_api_ca: *tailscale_policy_api_ca
+      tailscale_policy_lock: *tailscale_policy_lock

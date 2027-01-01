@@ -3,7 +3,8 @@
 # set in inventory group_vars; see README.md.
 
 # What the host the play runs on is: proxmox, the Proxmox host; cluster, the Kubernetes cluster, read from this
-# machine; nas, the NAS, from what status_nas_state says; empty reads nothing.
+# machine; nas, the NAS, from what status_nas_state says; router, the router, from what status_router_state says;
+# empty reads nothing.
 status_source: ""
 # The report's sections to read and show; empty means every one.
 status_types: []
@@ -12,7 +13,7 @@ status_types: []
 # and the app it serves, {name, url, port} (its address from the guest agent when url is empty). Every other VM on the
 # host is shown as Proxmox sees it, and never judged.
 status_vms: []
-# What this setup has, {nas, cluster, home_assistant}, for the report's first line.
+# What this setup has, {nas, cluster, home_assistant, router}, for the report's first line.
 status_setup: {}
 # The Proxmox node's name; empty takes the host's short hostname, as Proxmox names its node.
 status_proxmox_node: ""
@@ -80,12 +81,22 @@ status_nas_release: ""
 # thing to do, an active Mac's disabled share is a problem and a missing one a thing to do, and a share none names is
 # only listed. Empty judges none.
 status_nas_macs: []
+# The Windows PCs that back up to the NAS with Veeam Agent, each {share, retired}: the name of its share, and whether
+# the PC is retired. Each such share is judged by them as a Mac's is; a plain share none names is not a PC's, and is
+# never listed here. Empty judges none.
+status_nas_pcs: []
 # The NAS's services as its configuration keeps them, {name: {enabled, state}} as roles/truenas takes them: one that
 # runs while it is to be stopped is a problem. Empty judges none.
 status_nas_services: {}
 # The machines of this setup, {address: name}, by which the report names who has the NAS's NFS shares mounted: any
 # other address is a problem. Empty judges none, and each client is shown by its address.
 status_nas_known_clients: {}
+# The router: what opnsense_status returned (roles/opnsense's status entry point), or its failure; the release series
+# roles/opnsense was tested on, which a router on another is told (empty compares none); and whether the setup gives
+# the LAN's DHCP to the router's Dnsmasq, whose service and leases are then judged.
+status_router_state: {}
+status_router_series: []
+status_router_dhcp: false
 # The Proxmox host's Tailscale: what roles/proxmox_tailscale's status entry point recorded, {} when it is off.
 status_tailscale_state: {}
 # The Proxmox host's upgrade simulation kept: the file on this machine that keeps its last answer (an absolute path;
@@ -96,10 +107,13 @@ status_upgrades_state_paths: []
 # How many reads run at once on a host, and the seconds each may take; null runs one per CPU, 8 at most.
 status_parallel: null
 status_timeout: 30
-# The report entry point: the hosts whose findings it puts together, the file it writes the report to (empty writes
-# none), whether the text it shows is in colour, whether it shows none, and whether every IPv4 and IPv6 address in the
-# text reads <addr>, the file keeping them.
+# The report entry point: the hosts whose findings it puts together; the reading play's hosts by source,
+# {proxmox, cluster, nas, router}, by which a source the setup has but no host reads is said to be missing from the
+# inventory (empty says nothing of the inventory); the file it writes the report to (empty writes none), whether the
+# text it shows is in colour, whether it shows none, and whether every IPv4 and IPv6 address in the text reads <addr>,
+# the file keeping them.
 status_hosts: []
+status_source_hosts: {}
 status_report_file: ""
 status_color: false
 status_quiet: false
@@ -122,8 +136,9 @@ status_admin: []
 # nas_network (interface changes never committed), nas_clock (the NAS's clock a minute or more from this machine's),
 # nas_disk_heat (a disk near its critical temperature), nas_disk_errors (a pool not healthy for its disks' errors),
 # nas_clients (an NFS share mounted from an address no machine of this setup has), time_machine (a Mac's backup late or
-# never completed, looked at on the Mac), time_machine_quota (a Mac's backup nearing its quota), backup (a backup job
-# applied again), backup_target (where backups could go, when there is no job), etcd_snapshot (taking one), tailscale
-# (the Proxmox host's Tailscale applied again), tailscale_login (its first login), split_dns (the tailnet's split DNS
-# for the apps' domain). One left out is suggested by text alone.
+# never completed, looked at on the Mac), time_machine_quota (a Mac's backup nearing its quota), windows_backup and
+# windows_backup_quota (the same of a PC's), backup (a backup job applied again), backup_target (where backups could go,
+# when there is no job), etcd_snapshot (taking one), tailscale (the Proxmox host's Tailscale applied again),
+# tailscale_login (its first login), split_dns (the tailnet's split DNS for the apps' domain). One left out is suggested
+# by text alone.
 status_commands: {}

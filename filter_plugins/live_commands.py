@@ -123,7 +123,7 @@ class Pytest:
                 self._event(event)
 
     def _event(self, event):
-        commands, run, now = self.commands, self.commands.run, self.commands._now()
+        commands, run, now = self.commands, self.commands.run, time.monotonic()
         failure = None
         with commands.display._lock:
             if isinstance(event.get("count"), int):
@@ -189,11 +189,10 @@ class Commands:
             frame=self._frame,
             live=True,
             color=not C.ANSIBLE_NOCOLOR,
-            to_log=True,
             on_fault=self._fault,
         )
         self.color = self.out.color
-        self.run = view.Run(title, self._now(), log=log, recipe=recipe)
+        self.run = view.Run(title, time.monotonic(), log=log, recipe=recipe)
         tasks = [(f"type:{kind}", None, {"name": kind}) for kind, _argv in self.commands]
         self.run.plays([(recipe.name, recipe.name, tasks, recipe.name)])
         self.child = None
@@ -204,21 +203,9 @@ class Commands:
         self.drawn = True
         self.blank = False  # whether the last line printed above was blank, so that parts are one blank line apart
 
-    @staticmethod
-    def _now():
-        return time.monotonic()
-
-    @staticmethod
-    def _width():
-        # A pseudo-terminal nobody gave a size reads 0 columns, and is printed to as a pipe is.
-        try:
-            return os.get_terminal_size(sys.stdout.fileno()).columns or 100
-        except (OSError, ValueError, AttributeError):
-            return 100
-
     def _frame(self, cols, rows, glyph):
         with self.display._lock:
-            now = self._now()
+            now = time.monotonic()
             self.out.title(self.run.title_text(now))
             # A column short, as the playbook engine draws: a full line would leave the cursor on its last column.
             return self.run.frame(now, cols - 1, rows, glyph, self.color)
@@ -269,12 +256,6 @@ class Commands:
             processes.end(self.child.pid, signum=signum, blind=self.blind.append)
         raise Ended(signum)
 
-    def abandon(self):
-        """The run ended from outside: the region gone and the echo back, as far as a terminal that may be gone
-        allows."""
-        with contextlib.suppress(Exception):
-            self.out.finish()
-
     # --- the run -------------------------------------------------------------------------------------------
     def work(self):
         """Every command in turn, then the summary: 0, 1 when a command failed, 130 after Ctrl-C."""
@@ -287,7 +268,7 @@ class Commands:
                 break
             if self._one(kind, argv):
                 failed.append(kind)
-        now = self._now()
+        now = time.monotonic()
         code = INTERRUPTED if self.interrupted else 1 if failed else 0
         with self.display._lock:
             self.run.end(now, code)
@@ -295,7 +276,7 @@ class Commands:
         self.out.finish()
         for said in self.blind:
             self.display.display(f"scripts/live.py: {said}", log_only=True)
-        summary = self.run.summary(now, self._width() - 1, (), self.color)
+        summary = self.run.summary(now, engine.terminal_width() - 1, (), self.color)
         self._print([("", ""), *summary])
         if code or now - self.run.started >= engine.BELL_SECONDS:
             self.out.bell()
@@ -305,7 +286,7 @@ class Commands:
         """One command, its every line to the log: its exit code, 128 and the number of a signal that ended it."""
         key = f"type:{kind}"
         with self.display._lock:
-            task = self.run.task(key, f"{self.recipe.name}-{kind}", None, self._now())
+            task = self.run.task(key, f"{self.recipe.name}-{kind}", None, time.monotonic())
         reader = Pytest(self, kind, task) if self.recipe.reader == "pytest" else None
         self.out.redraw()
         last = collections.deque(maxlen=FAILURE_LINES)
@@ -349,7 +330,7 @@ class Commands:
             # Ended by a signal, as a shell says it: 128 and the signal's number.
             rc = 128 - rc if rc < 0 else rc
         self.child = None
-        now = self._now()
+        now = time.monotonic()
         said = reader.ended(now) if reader is not None else False
         with self.display._lock:
             task.detail = ""
@@ -385,7 +366,9 @@ def run(title, recipe, commands, log=""):
     try:
         return commands.work()
     except Ended as ended:
-        commands.abandon()
+        # The region gone and the echo back, as far as a terminal that may be gone allows.
+        with contextlib.suppress(Exception):
+            commands.out.finish()
         # Ended as the signal ends a process, which is what the recipe's shell expects to see.
         signal.signal(ended.signum, signal.SIG_DFL)
         os.kill(os.getpid(), ended.signum)

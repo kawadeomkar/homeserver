@@ -7,12 +7,14 @@ also lets a job be skipped only if it is skipped on pushes alone, so no pull req
 """
 
 import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,7 +77,8 @@ def test_each_type_is_a_recipe_and_each_recipe_a_type():
     text = JUSTFILE.read_text()
     for recipe in ("lint", "test", "fix"):
         recipes = re.findall(rf"^{recipe}-([a-z0-9]+)(?: [^:\n]*)?:", text, re.M)
-        assert recipes and sorted(recipes) == sorted(justfile_types(recipe)), recipe
+        types = justfile_types(recipe) + (justfile_types("lab") if recipe == "test" else [])
+        assert recipes and sorted(recipes) == sorted(types), recipe
         assert re.search(rf"^\[arg\('types', pattern={recipe}_types[ )]", text, re.M), recipe
     assert set(justfile_types("k8s")) <= set(justfile_types("lint"))
 
@@ -99,6 +102,24 @@ def test_ci_runs_every_lint_and_test_type():
         assert types == set(justfile_types(goal)), goal
 
 
+def test_the_labs_run_only_when_named_and_only_where_a_vm_can_boot():
+    """A lab boots a real product and downloads it, so just test alone and CI (above) never start one: it is no type of
+    test_types, every lab file carries the marker conftest.py skips without --lab, and just test lab refuses a machine
+    without /dev/kvm before it runs anything."""
+    assert not set(justfile_types("lab")) & set(justfile_types("test"))
+    labs = sorted((ROOT / "tests" / "integration").glob("test_*_lab.py"))
+    assert labs
+    for lab in labs:
+        assert re.search(r"^pytestmark = pytest\.mark\.lab$", lab.read_text(), re.M), lab.name
+    if sys.platform == "linux" and Path("/dev/kvm").exists():
+        pytest.skip("this machine can boot a lab, so just test lab would start them")
+    env = {**os.environ, "VENV": str(Path(sys.executable).parents[1]), "CI": "1"}
+    result = subprocess.run(["just", "test", "lab"], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run it on the testing VM" in result.stderr
+    assert "Lab:" not in result.stdout
+
+
 def test_every_job_installs_just_first_at_a_version_the_justfile_takes():
     """Every job's commands are just's, and just install fills the job's virtualenv, so just comes first, from
     scripts/ci/install-just.sh; and the pinned release is no older than the justfile's minimum-version, below which
@@ -120,23 +141,25 @@ def test_every_job_installs_just_first_at_a_version_the_justfile_takes():
 
 
 def test_every_idempotence_test_runs_once():
-    """The test job's matrix skips the tests marked cluster and the cluster job runs only those, split into shares
-    that together hold each once, so each runs, on the matrix's Pythons or on one runner, and none twice."""
+    """The idempotence job's matrix skips the tests marked cluster and the cluster job runs only those, each job split
+    into shares that together hold each of its tests once, so each runs, on the matrix's Pythons or on the cluster
+    job's one, and none twice; the test job runs none of them."""
     jobs = workflow()["jobs"]
 
     def commands(job):
         return [step["run"] for step in jobs[job]["steps"] if "just test idempotence" in step.get("run", "")]
 
-    assert commands("test") == ["just test idempotence --pytest-args='-m \"not cluster\"'"]
-    assert commands("cluster") == ['just test idempotence --pytest-args="-m cluster --shard $SHARD"']
-    shards = jobs["cluster"]["strategy"]["matrix"]["shard"]
-    assert shards == [f"{k}/{len(shards)}" for k in range(1, len(shards) + 1)]
-
-    def collect(*args):
-        command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", "cluster"]
+    def collect(marker, *args):
+        command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-m", marker]
         result = subprocess.run([*command, *args, "tests/integration"], cwd=ROOT, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
         return [line for line in result.stdout.splitlines() if "::" in line]
 
-    shares = [test for shard in shards for test in collect("--shard", shard)]
-    assert sorted(shares) == sorted(collect())
+    assert commands("test") == []
+    assert commands("idempotence") == ["just test idempotence --pytest-args=\"-m 'not cluster' --shard $SHARD\""]
+    assert commands("cluster") == ['just test idempotence --pytest-args="-m cluster --shard $SHARD"']
+    for job, marker in (("idempotence", "not cluster"), ("cluster", "cluster")):
+        shards = jobs[job]["strategy"]["matrix"]["shard"]
+        assert shards == [f"{k}/{len(shards)}" for k in range(1, len(shards) + 1)], job
+        shares = [test for shard in shards for test in collect(marker, "--shard", shard)]
+        assert sorted(shares) == sorted(collect(marker)), job

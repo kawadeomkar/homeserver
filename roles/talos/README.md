@@ -32,7 +32,8 @@ from the workstation, and the host's variables are `group_vars/all/`'s and `grou
 - **`etcd-snapshot`** (`just etcd-snapshot`, `etcd-snapshot.yml`; `tasks_from: etcd-snapshot`): a snapshot of the
   control plane's etcd into `talos_config_dir/etcd/` (`~/.talos/homeserver/etcd/`, or the `etcd/` under `local.yml`'s
   `kubernetes_talos_config_dir`), named `etcd-<UTC time, %Y%m%dT%H%M%SZ>.db`, which `just status` dates the snapshots
-  by, and which `talosctl bootstrap --recover-from=<snapshot>` takes back. `upgrade` takes the same snapshot
+  by, and which `talosctl bootstrap --recover-from=<snapshot>` takes back, the worker rebooted after it
+  (`scripts/runbooks/dead-worker.md`). `upgrade` takes the same snapshot
   (`snapshot.yml`). It asks only the control plane (`talos_prepare_minimal`), never the Image Factory or the other
   nodes, so it works on a degraded cluster, when a snapshot matters most. The run says where the snapshot went, under
   `~` when it is in the home directory, and how big it is.
@@ -122,7 +123,8 @@ What `main` does then, in order:
 - **Bootstraps etcd once** (`bootstrap.yml`), recording it in `talos_config_dir/bootstrapped`. With that record and
   etcd not `Running` (`talosctl service etcd`, waited for, since etcd takes a moment after a boot; a dry run asks
   once, when the control plane answers), it refuses, in a dry run too, and names the ways back: `talosctl bootstrap
-  --recover-from=<snapshot>` with a snapshot from `talos_config_dir/etcd/`, the VM's backup
+  --recover-from=<snapshot>` with a snapshot from `talos_config_dir/etcd/`, followed by the worker's reboot once the
+  API answers (`scripts/runbooks/dead-worker.md`: without it the worker's pods cannot reach the API), the VM's backup
   (`scripts/runbooks/vm-restore.md`), or `-e talos_allow_bootstrap=true` for a new cluster on purpose. A second
   bootstrap on a control plane that lost its etcd (a reinstalled system disk, a VM made anew after a host loss)
   makes a new, empty cluster, over which Flux would recreate every volume empty while the old data sat orphaned.
@@ -221,7 +223,8 @@ own. `talos_secrets_file` is `secrets.yaml` there, with a copy in the owner's pa
 (fixed, so a newer talosctl renders the same configuration), `talos_kubernetes_version` (the justfile's
 `kubernetes_version` too, which kubeconform validates the manifests against), the ISO's SHA-256
 (`kubernetes_iso_sha256`), `talos_schematic_pins` and `talos_installer_digests`. The Image Factory publishes no
-checksum, so each is pinned once, from a download checked against the copy already in use. A bump moves them
+checksum, so each is pinned once, from a download checked against the copy already in use, and the ISO's again the
+same way when the Factory rebuilds it (`scripts/runbooks/talos.md`, "The ISO"). A bump moves them
 together, quarterly, with CI's `TALOSCTL_VERSION` and its SHA-256 (`.github/workflows/ci.yml`), which must be the
 pinned release itself; it adds the new release's installer digests and keeps those of the release the nodes run
 until `just talos-upgrade` has moved them, since a running node's configuration is rendered with its own release's
@@ -331,6 +334,17 @@ role out of the node, leaving only its console in Proxmox and a reinstall.
   reaches the output, makes real client certificates with openssl, so the expiry check runs, and fails a flag it
   does not list, as an unexpected command fails the test. The tests run with `HOME` set to their own directory, and
   `talos_config_dir` and the secrets bundle are the test's own, never the owner's.
+- **The Talos lab** (`tests/integration/test_talos_lab.py` with `talos_lab.py`, on the testing VM alone;
+  `tests/CLAUDE.md`, "The labs") runs `just deploy kubernetes`, `just talos-upgrade` and `just etcd-snapshot`, with this
+  repository's group_vars, against two real nodes booted from the pinned ISO in QEMU: the install from maintenance mode
+  on the disk in slot `scsi0` and a second run that changes nothing (T1), drift put back without a reboot (T4),
+  Talos's `AlreadyExists` to a second bootstrap (T5), the nodes' firewall from the LAN and from the pod network, and a
+  rule that closes 50000 tried with `apply-config --mode try` and taken back by the node (T6), the upgrade from the
+  patch release before the pins, one node down at a time after a snapshot (T7), and etcd lost, the bootstrap refused and
+  the cluster recovered from the snapshot as `scripts/runbooks/dead-worker.md` does it, the worker's reboot included
+  (T8). Only the fakes cover the
+  GPU schematic, a node that must be reinstalled (`talos_reinstall`), a disk selector that matches nothing, the
+  certificates' renewal, another cluster's credentials, and the pins' refusals.
 
 ## Reference
 

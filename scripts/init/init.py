@@ -36,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -97,20 +98,25 @@ class EditError(Exception):
 class YamlKeys:
     """A YAML mapping's text, changed one top-level key at a time; every other line stays as it was."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str) -> None:
         self.lines = text.splitlines()
+        self._parsed: tuple[str, Any] = ("", None)  # the text last read as YAML, and what it held
 
     @property
     def text(self) -> str:
         return "\n".join(self.lines).rstrip("\n") + "\n"
 
     def values(self) -> dict:
-        data = yaml.safe_load(self.text)
+        """The settings, parsed again only when the text has changed: read what one holds, never change it in place."""
+        text = self.text
+        if text != self._parsed[0]:
+            self._parsed = (text, yaml.safe_load(text))
+        data = self._parsed[1]
         if data is None:
             return {}
         if not isinstance(data, dict):
             raise ValueError("it is not a mapping of settings")
-        return data
+        return dict(data)
 
     def _continues(self, line: str) -> bool:
         return line.startswith((" ", "\t", "- ")) or line == "-"
@@ -142,7 +148,7 @@ class YamlKeys:
             values = self.values()
             self.lines = self.lines[:start] + [line for k, v in values.items() for line in render(k, v)]
 
-    def _edit(self, key: str, change, expected: dict) -> None:
+    def _edit(self, key: str, change: Callable[[], None], expected: dict) -> None:
         """Make the change, or refuse it when the file would then read as anything but expected: a key written
         twice, say, whose last copy YAML keeps."""
         before = list(self.lines)
@@ -186,7 +192,7 @@ class YamlKeys:
             self.lines.append("")
         self.lines += new
 
-    def comment_out(self, key: str) -> bool:
+    def comment_out(self, key: str) -> None:
         """The key's lines as comments (# key: value), as local.yml.example shows a setting it leaves unset."""
         span = self.block(key)
         if span:
@@ -198,7 +204,6 @@ class YamlKeys:
                 ]
 
             self._edit(key, comment, {k: v for k, v in self.values().items() if k != key})
-        return bool(span)
 
     def unset(self, key: str) -> bool:
         span = self.block(key)
@@ -259,7 +264,7 @@ def show(value: Any) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, dict):
-        return ", ".join(f"{k}={show(v) if not isinstance(v, str) else v}" for k, v in value.items())
+        return ", ".join(f"{k}={show(v)}" for k, v in value.items())
     if isinstance(value, list):
         return ", ".join(_flow(v) if isinstance(v, dict) else str(v) for v in value)
     return str(value)
@@ -269,13 +274,12 @@ def show(value: Any) -> str:
 class Vault:
     """group_vars/all/local.vault.yml, decrypted in memory with .vault_pass and encrypted again whenever it changes."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.path = root / VAULT
         self.password_file = root / VAULT_PASS
         self.root = root
         self.doc: YamlKeys | None = None
         self.state = "unread"
-        self.changed = False
 
     @property
     def is_open(self) -> bool:
@@ -315,7 +319,6 @@ class Vault:
     def _save(self) -> None:
         data = setups.encrypt(self.doc.text, self._password, self._vault_id)
         write_file(self.path, data, stat.S_IMODE(self.path.stat().st_mode))
-        self.changed = True
 
 
 # ---------------------------------------------------------------------------------------------------- console ---
@@ -332,7 +335,7 @@ class Console:
         return getpass.getpass(prompt)
 
 
-def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, **kwargs)
 
 
@@ -345,7 +348,7 @@ def random_mac(taken: set[str]) -> str:
 
 # ------------------------------------------------------------------------------------------------------- init ---
 class Init:
-    def __init__(self, root: Path, console: Console, *, full: bool, interactive: bool):
+    def __init__(self, root: Path, console: Console, *, full: bool, interactive: bool) -> None:
         self.root = root
         self.console = console
         self.full = full
@@ -388,16 +391,19 @@ class Init:
     def needed(self, s: cfg.Setting) -> str:
         if s.required_without_nas and not self.on("nas"):
             return "required"
-        if s.kind == "mac_passwords" and not self.active_macs():
-            return "optional"  # every Mac retired: its login is closed and wants no password
+        if s.kind in cfg.PASSWORDS and not self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
+            return "optional"  # every Mac or PC retired: its login is closed and wants no password
         return s.need
 
-    def active_macs(self) -> list[str]:
-        """The names of the Macs timemachine_backups lists that are not retired."""
-        macs = self.values.get("timemachine_backups")
-        if not isinstance(macs, list):
+    def active(self, key: str) -> list[str]:
+        """The names of the machines a list of them (timemachine_backups, windows_backups) holds that are not
+        retired."""
+        machines = self.values.get(key)
+        if not isinstance(machines, list):
             return []
-        return [str(m["name"]) for m in macs if isinstance(m, dict) and m.get("name") and m.get("retired") is not True]
+        return [
+            str(m["name"]) for m in machines if isinstance(m, dict) and m.get("name") and m.get("retired") is not True
+        ]
 
     def applies(self, s: cfg.Setting) -> bool:
         """Whether the setting means anything in this setup: with or without a NAS as it needs, its lead set."""
@@ -473,14 +479,13 @@ class Init:
         s: cfg.Setting,
         now: Any,
         suggestion: str | None,
-        parse,
+        parse: Callable[[str], Any],
         *,
         part: str = "",
         label: str = "",
-        secret: bool = False,
-    ):
+    ) -> Any:
         """Ask until the answer is usable: KEEP, CLEAR or the value. part names a part of a composite setting."""
-        if secret:
+        if s.secret:
             shown = "set" if has_value(now) else "not set"
         elif not has_value(now) and s.key in cfg.DEFAULTS and not part:
             shown = f"not set (the playbooks use {show(cfg.DEFAULTS[s.key])})"
@@ -494,13 +499,13 @@ class Init:
             hint = "Enter leaves it unset"
         if s.help:
             hint += ", ? explains"
-        if secret:
+        if s.secret:
             hint += " (what you type is hidden)"
         lead = f"  {label or part}: " if part else "  "
         prompt = f"{lead}now {shown}. {hint}\n  > "
         topic = f"{s.key}/{part}" if part else s.key
         while True:
-            raw = (self.console.secret if secret else self.console.ask)(prompt, topic)
+            raw = (self.console.secret if s.secret else self.console.ask)(prompt, topic)
             answer = raw.strip()
             if answer == "?":
                 self.console.say(
@@ -514,7 +519,7 @@ class Init:
                     return KEEP
                 return parse(suggestion) if suggestion is not None else KEEP
             try:
-                return parse(raw if secret else answer)
+                return parse(raw if s.secret else answer)
             except ValueError as e:
                 self.console.say(f"  {e}. Try again, or Enter to leave it.")
 
@@ -524,10 +529,10 @@ class Init:
             if not self.vault.is_open:
                 self.console.say(f"  Skipped: the vault {self.vault_problem()}.")
                 return
-            if s.kind == "mac_passwords":
-                self.ask_mac_passwords(s)
+            if s.kind in cfg.PASSWORDS:
+                self.ask_passwords(s)
                 return
-            self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t), secret=True))
+            self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t)))
         elif s.kind == "bool":
             self.ask_bool(s)
         elif s.kind == "app_list":
@@ -537,11 +542,13 @@ class Init:
         elif s.kind == "node_sizes":
             self.ask_node_sizes(s)
         elif s.kind == "haos_size":
-            self.ask_parts(s, ("cores", "memory_mib", "disk_gib"), cfg.DEFAULTS["haos_size"])
+            now = self.current(s) if isinstance(self.current(s), dict) else {}
+            sizes = self.ask_parts(s, ("cores", "memory_mib", "disk_gib"), cfg.DEFAULTS["haos_size"], now)
+            self.apply(s, sizes or CLEAR)
         elif s.kind == "pool_disks":
             self.ask_pool_disks(s)
-        elif s.kind == "macs":
-            self.ask_macs(s)
+        elif s.kind in cfg.MACHINES:
+            self.ask_machines(s)
         elif not (s.key in PINNED and self.offer_certificate(s)):
             now = self.current(s)
             if s.key == "flux_sync_url" and not has_value(now):
@@ -591,12 +598,8 @@ class Init:
                 out[node] = answer
         self.apply(s, out or CLEAR)
 
-    def ask_parts(
-        self, s: cfg.Setting, parts: tuple[str, ...], defaults: dict, now: dict | None = None, node: str = ""
-    ) -> dict:
+    def ask_parts(self, s: cfg.Setting, parts: tuple[str, ...], defaults: dict, now: dict, node: str = "") -> dict:
         """A mapping of whole numbers, part by part; parts left unset keep the playbooks' defaults."""
-        whole = now is None
-        now = (self.current(s) if isinstance(self.current(s), dict) else {}) if whole else now
         out = {k: v for k, v in now.items() if k not in parts}
         for part in parts:
             value = now.get(part)
@@ -610,13 +613,12 @@ class Init:
                 out[part] = value
             elif answer not in (KEEP, CLEAR):
                 out[part] = answer
-        if whole:
-            self.apply(s, out or CLEAR)
         return out
 
     def ask_node_sizes(self, s: cfg.Setting) -> None:
         now = self.current(s) if isinstance(self.current(s), dict) else {}
-        shape = {n["name"]: n for n in self.node_shape()}
+        shapes = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text())["kubernetes_node_shape"]
+        shape = {n["name"]: n for n in shapes}
         nas = self.on("nas")
         if not nas:
             self.console.say("  Without a NAS, give every one of the worker's sizes: the defaults fit the home host.")
@@ -644,28 +646,33 @@ class Init:
                 out[pool] = answer
         self.apply(s, out or CLEAR)
 
-    def ask_macs(self, s: cfg.Setting) -> None:
-        """timemachine_backups: the Macs' names, then each one's quota and uid, offered for a new one. Whatever else an
-        entry holds (retired, set by hand) is kept, and a Mac whose name is left out goes."""
+    def ask_machines(self, s: cfg.Setting) -> None:
+        """timemachine_backups or windows_backups: the Macs' or the PCs' names, then each one's quota and uid, offered
+        for a new one, never a uid the other list gives, which the playbooks refuse. Whatever else an entry holds
+        (retired, set by hand) is kept, and a machine whose name is left out goes."""
+        kind = cfg.MACHINES[s.kind]
         now = self.current(s)
-        macs = [m for m in now if isinstance(m, dict) and m.get("name")] if isinstance(now, list) else []
-        by_name = {str(m["name"]): m for m in macs}
+        machines = [m for m in now if isinstance(m, dict) and m.get("name")] if isinstance(now, list) else []
+        by_name = {str(m["name"]): m for m in machines}
         names = self.ask_value(
-            s, list(by_name) or None, None, cfg.PARSERS["mac_names"], part="names", label="the Macs' names"
+            s, list(by_name) or None, None, cfg.PARSERS["machine_names"], part="names", label=kind.names
         )
         if names is CLEAR:
             self.apply(s, CLEAR)
             return
         if names is KEEP:
             names = list(by_name)
-        taken = {m.get("uid") for m in macs}
+        taken = {m.get("uid") for m in machines}
+        for other in (o.key for o in cfg.MACHINES.values() if o.key != kind.key):
+            listed = self.values.get(other)
+            taken |= {m.get("uid") for m in listed if isinstance(m, dict)} if isinstance(listed, list) else set()
         out = []
         for name in names:
-            mac = dict(by_name.get(name, {"name": name}))
-            quota, uid = mac.get("quota_gib"), mac.get("uid")
-            free = next(n for n in range(cfg.MAC_FIRST_UID, cfg.MAC_FIRST_UID + 1000) if n not in taken)
+            machine = dict(by_name.get(name, {"name": name}))
+            quota, uid = machine.get("quota_gib"), machine.get("uid")
+            free = next(n for n in range(kind.first_uid, kind.first_uid + 1000) if n not in taken)
             for part, value, suggestion, parse, label in (
-                ("quota_gib", quota, cfg.MAC_QUOTA_GIB, "quota_gib", f"{name}: the most its dataset may hold, in GiB"),
+                ("quota_gib", quota, kind.quota_gib, "quota_gib", f"{name}: the most its dataset may hold, in GiB"),
                 ("uid", uid, free, "uid", f"{name}: its login's uid"),
             ):
                 answer = self.ask_value(
@@ -677,20 +684,20 @@ class Init:
                     label=label,
                 )
                 if answer is CLEAR:
-                    mac.pop(part, None)
+                    machine.pop(part, None)
                 elif answer is not KEEP:
-                    mac[part] = answer
-            taken.add(mac.get("uid"))
-            out.append(mac)
+                    machine[part] = answer
+            taken.add(machine.get("uid"))
+            out.append(machine)
         self.apply(s, out or CLEAR)
 
-    def ask_mac_passwords(self, s: cfg.Setting) -> None:
-        """vault_timemachine_passwords: each Mac's SMB password, a retired one's not asked; no suggestion is shown,
-        since a password the screen showed is one the scrollback keeps."""
+    def ask_passwords(self, s: cfg.Setting) -> None:
+        """vault_timemachine_passwords or vault_windowsbackup_passwords: each Mac's or PC's SMB password, a retired
+        one's not asked; no suggestion is shown, since a password the screen showed is one the scrollback keeps."""
         now = self.current(s) if isinstance(self.current(s), dict) else {}
         out = dict(now)
-        for name in self.active_macs():
-            answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name, secret=True)
+        for name in self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
+            answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name)
             if answer is CLEAR:
                 out.pop(name, None)
             elif answer is not KEEP:
@@ -862,11 +869,20 @@ class Init:
     def age_key(self) -> Path:
         return Path(os.path.expanduser(self.values.get("sops_age_key_file") or cfg.DEFAULTS["sops_age_key_file"]))
 
+    def has_cluster_group(self) -> bool:
+        inventory = self.root / INVENTORY
+        return inventory.is_file() and bool(re.search(r"^\[kubernetes\]", inventory.read_text(), re.M))
+
     def cluster_files(self) -> None:
         inventory = self.root / INVENTORY
-        lacks_group = inventory.is_file() and not re.search(r"^\[kubernetes\]", inventory.read_text(), re.M)
-        if lacks_group and self.yes_no(
-            "\nThe inventory has no [kubernetes] group, which the cluster's playbooks need. Add it?", True, "inventory"
+        if (
+            inventory.is_file()
+            and not self.has_cluster_group()
+            and self.yes_no(
+                "\nThe inventory has no [kubernetes] group, which the cluster's playbooks need. Add it?",
+                True,
+                "inventory",
+            )
         ):
             with inventory.open("a") as f:
                 f.write("\n[kubernetes]\nhomeserver-k8s\n")
@@ -957,10 +973,10 @@ class Init:
             self.console.say(f"  This checkout uses setup {name} now: the answers below go into it.")
             return
 
-    def adoptable(self, opens: bool | None = None) -> bool:
-        """Whether this checkout's own files can become a setup; opens, once the vault is read."""
+    def adoptable(self) -> bool:
+        """Whether this checkout's own files can become a setup."""
         try:
-            setups.adoptable(self.root, opens)
+            setups.adoptable(self.root)
         except setups.Refused:
             return False
         return True
@@ -1111,10 +1127,6 @@ class Init:
         self.console.say(self.summary())
 
     # -------------------------------------------------------------------------------------------- summary ---
-    def node_shape(self) -> list[dict]:
-        data = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text())
-        return data.get("kubernetes_node_shape", [])
-
     def checks(self) -> list[str]:
         """What the playbooks' own settings checks say: validate.yml, run on this machine alone, which finds them by
         name. A check is a message (nas_section_error, router_settings_error) or a list of them (the others), empty
@@ -1158,105 +1170,56 @@ class Init:
                 )
         return missing
 
-    def summary(self) -> str:
-        if self.vault.state == "unread" and not self.broken:
-            self.read()  # stopped at the setup question, before anything was read
-        if self.broken:
-            return banner(
-                "Setup: its links are not whole",
-                "Nothing was read or written.",
-                [("STILL REQUIRED", [self.broken], "x")],
-            )
-        v = self.values
-        on = {section: self.on(section) for section in cfg.SECTIONS}
-        required: list[str] = []
-        recommended: list[str] = []
-        manual: list[str] = []
-        notes: list[str] = []
-
-        if not (self.root / INVENTORY).is_file():
-            required.append("inventory is missing: just init copies it from inventory.example")
-        if not self.vault.is_open:
-            required.append(
-                f"The vault {self.vault_problem()}: "
-                + (
-                    f"restore the setup's files, {setups.shown(self.setup)}, from your password manager"
-                    if self.setup
-                    else "restore it and .vault_pass from your password manager, or make new ones with just vault "
-                    "new (README.md, Setups and the vault)"
-                )
-            )
+    def unset_settings(self, on: dict[str, bool]) -> tuple[list[str], list[str]]:
+        """The settings without a value that this setup must have, and those recommended to it."""
+        required, recommended = [], []
         for s in cfg.SETTINGS:
-            if not on[s.section] or not self.applies(s):
+            unreadable = s.secret and not self.vault.is_open
+            if not on[s.section] or not self.applies(s) or unreadable or has_value(self.current(s)):
                 continue
             need = self.needed(s)
-            if s.secret and not self.vault.is_open:
-                continue
-            value = self.current(s)
-            if has_value(value):
-                continue
             text = f"{s.key}: {s.label}"
             if need == "required":
                 required.append(text)
             elif need == "recommended":
                 recommended.append(text)
-        if self.examples_left:
-            required.append(
-                f"local.yml still holds local.yml.example's own values for {', '.join(self.examples_left)}, which the "
-                "playbooks would read as real ones: just init in a terminal comments them out and asks for them"
+        return required, recommended
+
+    def cluster_missing(self) -> list[str]:
+        """What the cluster's playbooks need beside the settings: the inventory's group, two key files, the tools."""
+        missing = []
+        if not self.has_cluster_group():
+            missing.append(
+                "The inventory has no [kubernetes] group with homeserver-k8s, which the cluster's "
+                "playbooks need (inventory.example has it)"
             )
-
-        if on["cluster"]:
-            if not re.search(
-                r"^\[kubernetes\]",
-                (self.root / INVENTORY).read_text() if (self.root / INVENTORY).is_file() else "",
-                re.M,
-            ):
-                required.append(
-                    "The inventory has no [kubernetes] group with homeserver-k8s, which the cluster's "
-                    "playbooks need (inventory.example has it)"
-                )
-            bundle = self.talos_dir() / "secrets.yaml"
-            if not bundle.is_file():
-                required.append(
-                    f"The cluster's secrets bundle {bundle}: restore it from your password manager, or "
-                    "for a cluster never built, talosctl gen secrets (scripts/runbooks/talos.md)"
-                )
-            key = self.age_key()
-            if not key.is_file():
-                required.append(
-                    f"The age key {key}: restore it, or for new Secrets, age-keygen (scripts/runbooks/talos.md)"
-                )
-            else:
-                recipient = run(["age-keygen", "-y", str(key)]).stdout.strip() if shutil.which("age-keygen") else ""
-                sops = (self.root / ".sops.yaml").read_text() if (self.root / ".sops.yaml").is_file() else ""
-                if recipient and recipient not in sops:
-                    required.append(
-                        f"k8s's SOPS files are encrypted for the age recipient in .sops.yaml, not for "
-                        f"{key} ({recipient}): Flux could decrypt none of them. A fork puts its own "
-                        "recipient there and encrypts every Secret again (k8s/README-secrets.md)"
-                    )
-            for path in (bundle, key):
-                if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
-                    required.append(f"{path} is readable by others than you: chmod 600 {path}")
-            required += self.tools()
-
-        if self.ssh and not self.ssh[0]:
-            required.append(
-                f"Root SSH to {v.get('proxmox_address')} fails ({self.ssh[1]}). A key with a passphrase "
-                "must be in the agent (ssh-add); otherwise scripts/runbooks/REBUILD.md, section 3"
+        bundle = self.talos_dir() / "secrets.yaml"
+        if not bundle.is_file():
+            missing.append(
+                f"The cluster's secrets bundle {bundle}: restore it from your password manager, or "
+                "for a cluster never built, talosctl gen secrets (scripts/runbooks/talos.md)"
             )
+        key = self.age_key()
+        if not key.is_file():
+            missing.append(f"The age key {key}: restore it, or for new Secrets, age-keygen (scripts/runbooks/talos.md)")
+        else:
+            recipient = run(["age-keygen", "-y", str(key)]).stdout.strip() if shutil.which("age-keygen") else ""
+            sops = (self.root / ".sops.yaml").read_text() if (self.root / ".sops.yaml").is_file() else ""
+            if recipient and recipient not in sops:
+                missing.append(
+                    f"k8s's SOPS files are encrypted for the age recipient in .sops.yaml, not for "
+                    f"{key} ({recipient}): Flux could decrypt none of them. A fork puts its own "
+                    "recipient there and encrypts every Secret again (k8s/README-secrets.md)"
+                )
+        for path in (bundle, key):
+            if path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
+                missing.append(f"{path} is readable by others than you: chmod 600 {path}")
+        return missing + self.tools()
 
-        refused = []
-        if self.vault.is_open and (self.root / INVENTORY).is_file():
-            refused = self.checks()
-            # A setting a check names is said better by the check.
-            required = [r for r in required if not any(r.split(":")[0] in m for m in refused)]
-        for s in cfg.SETTINGS:
-            unread = on[s.section] and not s.secret and not self.applies(s) and has_value(v.get(s.key))
-            if unread and not any(s.key in m for m in refused):
-                notes.append(f"local.yml sets {s.key}, but {self.unread(s)}: just init offers to delete it")
-
+    def by_hand(self, on: dict[str, bool]) -> list[str]:
+        """The steps outside this checkout: on the Proxmox host, the router, Tailscale's console and the devices."""
+        v = self.values
+        manual = []
         if not self.ssh:
             manual.append(
                 "Root SSH from this machine to the Proxmox host, with its key named in a Host block of "
@@ -1265,15 +1228,20 @@ class Init:
         if on["remote"]:
             routes = has_value(v.get("tailscale_advertise_routes"))
             manual.append(
-                "The tailnet's policy"
-                + (" and DNS" if routes else "")
-                + " in Tailscale's admin console, before the first run (scripts/runbooks/tailscale.md, "
+                "The tailnet's policy, which just check tailnet writes, pasted into Tailscale's admin console"
+                + (", and its DNS set there" if routes else "")
+                + ", before the first run (scripts/runbooks/tailscale.md, "
                 + ("sections 1 and 2)" if routes else "section 1)")
             )
-        if on["timemachine"] and self.active_macs():
+        if on["timemachine"] and self.active("timemachine_backups"):
             manual.append(
                 "After just deploy truenas, each Mac's own steps: add its disk in Time Machine's settings, with "
                 "encryption on (scripts/runbooks/timemachine.md)"
+            )
+        if on["windowsbackup"] and self.active("windows_backups"):
+            manual.append(
+                "After just deploy truenas, each PC's own steps: install Veeam Agent and make its backup job, with "
+                "encryption on (scripts/runbooks/windowsbackup.md)"
             )
         if on["cluster"]:
             macs = v.get("kubernetes_node_macs") if isinstance(v.get("kubernetes_node_macs"), dict) else {}
@@ -1319,7 +1287,62 @@ class Init:
         keep += ["the router's configuration backups"] if on["router"] else []
         listed = keep[0] if len(keep) == 1 else f"{', '.join(keep[:-1])} and {keep[-1]}"
         manual.append(f"Keep copies of {listed} in your password manager, and update them when they change")
-        if not self.setup and self.adoptable(self.vault.is_open):
+        return manual
+
+    def summary(self) -> str:
+        if self.vault.state == "unread" and not self.broken:
+            self.read()  # stopped at the setup question, before anything was read
+        if self.broken:
+            return banner(
+                "Setup: its links are not whole",
+                "Nothing was read or written.",
+                [("STILL REQUIRED", [self.broken], "x")],
+            )
+        v = self.values
+        on = {section: self.on(section) for section in cfg.SECTIONS}
+        required: list[str] = []
+        notes: list[str] = []
+
+        if not (self.root / INVENTORY).is_file():
+            required.append("inventory is missing: just init copies it from inventory.example")
+        if not self.vault.is_open:
+            required.append(
+                f"The vault {self.vault_problem()}: "
+                + (
+                    f"restore the setup's files, {setups.shown(self.setup)}, from your password manager"
+                    if self.setup
+                    else "restore it and .vault_pass from your password manager, or make new ones with just vault "
+                    "new (README.md, Setups and the vault)"
+                )
+            )
+        unset, recommended = self.unset_settings(on)
+        required += unset
+        if self.examples_left:
+            required.append(
+                f"local.yml still holds local.yml.example's own values for {', '.join(self.examples_left)}, which the "
+                "playbooks would read as real ones: just init in a terminal comments them out and asks for them"
+            )
+
+        if on["cluster"]:
+            required += self.cluster_missing()
+
+        if self.ssh and not self.ssh[0]:
+            required.append(
+                f"Root SSH to {v.get('proxmox_address')} fails ({self.ssh[1]}). A key with a passphrase "
+                "must be in the agent (ssh-add); otherwise scripts/runbooks/REBUILD.md, section 3"
+            )
+
+        refused = []
+        if self.vault.is_open and (self.root / INVENTORY).is_file():
+            refused = self.checks()
+            # A setting a check names is said better by the check.
+            required = [r for r in required if not any(r.split(":")[0] in m for m in refused)]
+        for s in cfg.SETTINGS:
+            unread = on[s.section] and not s.secret and not self.applies(s) and has_value(v.get(s.key))
+            if unread and not any(s.key in m for m in refused):
+                notes.append(f"local.yml sets {s.key}, but {self.unread(s)}: just init offers to delete it")
+
+        if not self.setup and self.adoptable():
             notes.append(
                 "just vault new <name> --from current keeps local.yml, the vault and .vault_pass as a named "
                 "setup outside the checkout, to switch between machines (README.md, Setups and the vault)"
@@ -1355,7 +1378,7 @@ class Init:
             ("STILL REQUIRED", required, "x"),
             ("THE PLAYBOOKS' CHECKS WOULD STOP WITH", refused, "x"),
             ("RECOMMENDED", recommended, "-"),
-            ("BY HAND, WHICH just init CANNOT CHECK", manual, "-"),
+            ("BY HAND, WHICH just init CANNOT CHECK", self.by_hand(on), "-"),
             ("NOTES", notes, "-"),
             ("THEN, IN THIS ORDER", nexts, " "),
         ]

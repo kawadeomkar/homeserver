@@ -139,7 +139,15 @@ RECIPES = (
     Recipe(
         name="deploy",
         check_name="check",
-        playbooks=("site.yml", "truenas.yml", "proxmox.yml", "homeassistant.yml", "kubernetes.yml", "router.yml"),
+        playbooks=(
+            "site.yml",
+            "truenas.yml",
+            "tailnet.yml",
+            "proxmox.yml",
+            "homeassistant.yml",
+            "kubernetes.yml",
+            "router.yml",
+        ),
         stages=(
             Stage(
                 "NAS",
@@ -149,6 +157,13 @@ RECIPES = (
                     Step("connect", files=("truenas/tasks/validate.yml", "truenas/tasks/connect.yml")),
                     *(Step(label, files=(f"truenas/tasks/{name}.yml",)) for label, name in NAS_STEPS),
                 ),
+            ),
+            # proxmox.yml's first play, imported from tailnet.yml, which is its file.
+            Stage(
+                "tailnet policy",
+                plays=("tailnet.yml",),
+                absent="Say why the tailnet's policy is skipped",
+                steps=(Step("policy", roles=("tailscale_policy",)),),
             ),
             Stage(
                 "Proxmox host",
@@ -188,6 +203,10 @@ RECIPES = (
                     Step("settings", plays=(f"router.yml:{REFUSE_ROUTER}",), files=("opnsense/tasks/validate.yml",)),
                     Step("restore", files=("opnsense/tasks/restore.yml",)),
                     Step("connect", files=("opnsense/tasks/connect.yml",)),
+                    Step("privileges", files=("opnsense/tasks/privileges.yml",)),
+                    Step("DNS", files=("opnsense/tasks/dns.yml",)),
+                    Step("DHCP", files=("opnsense/tasks/dhcp.yml",)),
+                    Step("NAT", files=("opnsense/tasks/nat.yml",)),
                     Step("backup", files=("opnsense/tasks/backup.yml",)),
                 ),
             ),
@@ -255,6 +274,30 @@ RECIPES = (
                     Step("nodes", files=("talos/tasks/upgrade-node.yml",), each=True),
                     Step("Kubernetes", tasks=("Upgrade Kubernetes", "Wait for the cluster to be healthy")),
                 ),
+            ),
+        ),
+    ),
+    # The fakes' side first, then each machine this setup has, all at once, and Tailscale's API from this machine; every
+    # difference whole in the summary.
+    Recipe(
+        name="contracts",
+        playbooks=("contracts.yml",),
+        stages=(
+            Stage(
+                "fakes",
+                plays=("contracts.yml:Read the fakes",),
+                steps=(Step("read", plays=("contracts.yml:Read the fakes",)),),
+            ),
+            Stage(
+                "machines",
+                plays=("contracts.yml:Compare the machines", "contracts.yml:Compare the tailnet"),
+                steps=(Step("compare", roles=("contracts",)),),
+            ),
+            Stage(
+                "report",
+                plays=("contracts.yml:Report the differences",),
+                reports=("Say how the answers differ",),
+                steps=(Step("differences", files=("contracts/tasks/report.yml",)),),
             ),
         ),
     ),

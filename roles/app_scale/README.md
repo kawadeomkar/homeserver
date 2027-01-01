@@ -138,7 +138,7 @@ draws the apps, Home Assistant and the cluster's VMs as stages, the last only wi
 ## Tests
 
 `tests/unit/test_app_scale.py` covers the filter plugin's reading and plan on their own, including forms the fake
-never produces (kubectl's JSON as text, an unset replica count, a malformed record). `tests/integration/apps.yml`
+never produces (an unset replica count, a malformed record). `tests/integration/apps.yml`
 runs the role as the playbooks' apps' play does, with this repository's configuration, against `fake_talos_bin/`'s
 kubectl (`tests/integration/fake_kubectl.py`), in `tests/integration/test_idempotence.py`'s
 `test_app_scale_down_and_up`, `test_app_scale_refusals_and_timeouts` and `test_app_scale_when_the_api_does_not_answer`

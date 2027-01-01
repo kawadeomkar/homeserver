@@ -1,0 +1,31 @@
+---
+# Prints what every machine's reads found, contracts_found, and ends the run failed when an answer differs from its
+# fake's or a read had none, so that just contracts' exit code says so, and when no machine was read at all: the
+# systems asked for are ones this setup lacks, or their addresses are missing from local.yml.
+
+- name: report | Say how the answers differ
+  ansible.builtin.debug:
+    msg: "{{ contracts_found | contracts_report }}"
+
+- name: report | Record what differs
+  ansible.builtin.set_stats:
+    data:
+      homeserver_next: "{{ contracts_found | contracts_next(contracts_next_command) }}"
+
+- name: report | Fail when no machine was read
+  ansible.builtin.assert:
+    that: contracts_found | length > 0
+    fail_msg: >-
+      No machine was read: this setup has none of the machines asked for, or local.yml gives none of their
+      addresses.
+    quiet: true
+
+- name: report | Fail when an answer differs or is missing
+  ansible.builtin.assert:
+    that: _counts.differences + _counts.unread == 0
+    fail_msg: >-
+      {{ _counts.differences }} answers differ from the fakes' and {{ _counts.unread }} reads had no answer: the
+      report above names each.
+    quiet: true
+  vars:
+    _counts: "{{ contracts_found | contracts_counts }}"

@@ -1,0 +1,189 @@
+---
+# Direct tailnet connections (library/opnsense_source_nat.py): one source NAT rule of the role's own, UDP from the
+# Tailscale node's address and port out the WAN, translated with Endpoint Independent on, so that the router keeps one
+# public port for the node whatever the peer. OPNsense loads such a rule only in Hybrid or Manual mode: Automatic
+# becomes Hybrid, which keeps every automatic rule, and Manual or Disabled is refused. Hybrid loads every enabled manual
+# rule too, so while the router holds one besides the role's the run names it and refuses, unless
+# -e opnsense_nat_load_manual_rules=true asks to load them for that run. A change backs the router up first, as its
+# undo, then reloads pf; 26.7 has no savepoint or rollback for source NAT, so the module confirms the API still answers
+# and reads the rule back. Its record, nat.json beside the backups, names that backup and lets the next run apply what
+# a run cut off before applying saved, naming the same backup as its undo. Turned off (opnsense_tailscale_direct, or no
+# address: Tailscale off on the Proxmox host), the role's rule is turned off, never deleted, and the mode stays. pf
+# translates a connection only when it makes its state, and tailscaled's traffic keeps its UDP states from expiring,
+# so the module drops the states of the rule's source out the WAN, by their ids: every one after a change to the rule
+# or the mode, and, with nothing to change, every one when they map to more than one outside port, which Endpoint
+# Independent never makes (made before the rule). tailscaled makes them again within seconds; no other state is
+# touched, and dropping states needs no backup. What it does not do is never a failure: a release before Endpoint
+# Independent, or a run that restored a backup, which leaves the NAT as the backup has it so that a restore stays the
+# undo (its reboot cleared the states), is only reported; the tailnet relays as before.
+
+- name: nat | Keep the rule for direct tailnet connections
+  vars:
+    _restored: "{{ opnsense_restored | default(false) | bool }}"
+    _on: "{{ opnsense_tailscale_direct | bool and opnsense_tailscale_address | length > 0 }}"
+    _release: >-
+      {{ opnsense_state.release | length > 0 and opnsense_state.release is version(opnsense_nat_min_version, '>=') }}
+    _tested: "{{ opnsense_state.series in opnsense_tested_series }}"
+    _record: "{{ (opnsense_backup_dir | expanduser ~ '/nat.json') if opnsense_backup_dir else '' }}"
+  block:
+    - name: nat | Leave the router's NAT as the restored backup has it
+      ansible.builtin.debug:
+        msg: >-
+          This run restored the router, so it leaves its NAT as the backup has it. The next just deploy router keeps
+          the rule for direct tailnet connections as opnsense_tailscale_direct says.
+      when: _restored
+
+    - name: nat | Leave a router without Endpoint Independent alone
+      ansible.builtin.debug:
+        msg: >-
+          OPNsense {{ opnsense_state.version }} has no Endpoint Independent source NAT, which came with
+          {{ opnsense_nat_min_version }}, so the router keeps no rule for direct tailnet connections, and the tailnet
+          relays as before. Update the router (scripts/runbooks/opnsense.md), then run this again.
+      when: not _restored and not _release
+
+    - name: nat | Refuse a release series the role was not tested on
+      ansible.builtin.assert:
+        that: _tested
+        fail_msg: >-
+          The router runs OPNsense {{ opnsense_state.version }}, of the {{ opnsense_state.series }} series, and the
+          role changes the router's NAT only on a series it was tested on ({{ opnsense_tested_series | join(', ') }}):
+          an API that changed between series could break the LAN. Nothing was changed. Once the role's tests pass
+          against the new series, add it to opnsense_tested_series (scripts/runbooks/opnsense.md, section 3); the
+          backups run meanwhile: just deploy router --tags opnsense_backup.
+        quiet: true
+      when: not _restored and _release and _on
+
+    # The plan shows the difference, in a dry run and a real one alike; the write below asks for none (diff: false,
+    # which the module heeds), so --diff prints it once. The plan's own check_mode makes ansible_check_mode true inside
+    # it, so it could not tell the two apart.
+    - name: nat | Read the router's source NAT, and refuse what the stage cannot do
+      opnsense_source_nat:  # noqa: args
+        enabled: "{{ _on }}"
+        address: "{{ opnsense_tailscale_address }}"
+        port: "{{ opnsense_tailscale_port }}"
+        interface: "{{ opnsense_wan_interface }}"
+        owner: "{{ opnsense_owner }}"
+        record: "{{ _record }}"
+        load_manual: "{{ opnsense_nat_load_manual_rules | bool }}"
+      check_mode: true
+      register: opnsense_nat_plan
+      when: not _restored and _release and _tested
+
+    # A run that applies what a cut-off run saved takes none: one taken now would hold the change, and the record names
+    # the backup the cut-off run took before it, the undo (the plan's fallback). Dropping states changes no
+    # configuration, so a run that only drops them takes none either.
+    - name: nat | Back the router up before changing its NAT, as the undo
+      opnsense_backup:  # noqa: args
+        backup_dir: "{{ opnsense_backup_dir }}"
+        password: "{{ opnsense_backup_password }}"
+        version: "OPNsense {{ opnsense_state.version | default('') }}"
+        accept: "{{ opnsense_backup_accept | bool }}"
+      register: opnsense_nat_backup
+      when: >-
+        (opnsense_nat_plan.writes | default(false) or opnsense_nat_plan.unapplied | default(false))
+        and opnsense_backup_dir | length > 0 and not opnsense_nat_plan.fallback | default('')
+
+    - name: nat | Refuse a change without a backup to undo it
+      ansible.builtin.assert:
+        that: opnsense_nat_backup.state != 'diverged'
+        fail_msg: >-
+          The router runs revision {{ opnsense_nat_backup.router.id }}, whose history lacks the newest backup,
+          {{ opnsense_nat_backup.newest }}, so a change to its NAT would have no backup to undo it, and nothing was
+          changed. Back the router up as it is first: just deploy router --tags opnsense_backup -e
+          opnsense_backup_accept=true.
+        quiet: true
+      when: opnsense_nat_backup.state is defined
+
+    - name: nat | Keep the rule, apply it, and drop the states from before it
+      opnsense_source_nat:  # noqa: args
+        enabled: "{{ _on }}"
+        address: "{{ opnsense_tailscale_address }}"
+        port: "{{ opnsense_tailscale_port }}"
+        interface: "{{ opnsense_wan_interface }}"
+        owner: "{{ opnsense_owner }}"
+        record: "{{ _record }}"
+        fallback: "{{ opnsense_nat_backup.router.id | default('') }}"
+        load_manual: "{{ opnsense_nat_load_manual_rules | bool }}"
+      diff: false
+      register: opnsense_nat_state
+      when: opnsense_nat_plan.changed | default(false) and not ansible_check_mode
+
+    # The gist first: what the rule is or became, then the fields set back, the mode, the states dropped, and the undo
+    # of a change.
+    - name: nat | Report the rule for direct tailnet connections
+      ansible.builtin.debug:
+        msg: >-
+          {{ [_gist]
+             + (['set back ' ~ _nat.corrected | join(', ')] if _nat.corrected | default([]) else [])
+             + ([('would set' if ansible_check_mode else 'set') ~ ' the outbound NAT mode to Hybrid, from '
+                 ~ _nat.mode_was | capitalize ~ ', which keeps every automatic rule'
+                 ~ (" and loads the router's own enabled manual rules too (opnsense_nat_load_manual_rules): "
+                    ~ _nat.others | join('; ') if _nat.others | default([]) else '')]
+                if _nat.mode != _nat.mode_was else [])
+             + ([('would apply' if ansible_check_mode else 'applied') ~ ' what an earlier run saved and was cut off '
+                 ~ 'before applying (its record, ' ~ _record ~ ')'] if _nat.unapplied and _applied else [])
+             + (['left unapplied what an earlier run saved and was cut off before applying (its record, ' ~ _record
+                 ~ '), since the API user may not read source NAT: a run whose user may applies it']
+                if _nat.unapplied and _nat.rule == 'unread' else [])
+             + ([_dropped ~ ' made before the rule: they map to ' ~ _nat.ports ~ ' outside ports, where Endpoint '
+                 ~ "Independent keeps one; tailscaled makes them again within seconds, with the rule's mapping"]
+                if _nat.stale | default('') == 'before' and _nat.dropped > 0 else [])
+             + ([_dropped ~ (', which hold' if ansible_check_mode else ', which held') ~ ' the mapping from before '
+                 ~ 'the change; tailscaled makes them again within seconds']
+                if _nat.stale | default('') == 'change' and _nat.dropped > 0 else [])
+             + (['left ' ~ _nat.unplaced ~ (' state' if _nat.unplaced == 1 else ' states') ~ ' from ' ~ _nat.source
+                 ~ (' that names' if _nat.unplaced == 1 else ' that name') ~ ' no interface, neither bound to one nor '
+                 ~ 'routed out of one, so the role cannot tell ' ~ ('it was' if _nat.unplaced == 1 else 'they were')
+                 ~ ' translated out ' ~ opnsense_wan_interface]
+                if _nat.unplaced | default(0) > 0 else [])
+             + (['left the states from ' ~ _nat.source ~ ' as they are, since the API user may not read the '
+                 ~ "firewall's states (Diagnostics: Show States): they keep the mapping they were made with while "
+                 ~ "tailscaled's traffic refreshes them"] if _nat.unread | default(false) else [])
+             + (['the undo' ~ (', the backup the run that was cut off took first' if _resumed else '')
+                 ~ ': just deploy router -e opnsense_restore=' ~ _backup] if _changed and _backup else [])
+             + (['the undo: opnsense_tailscale_direct: false in group_vars/all/local.yml, then just deploy router '
+                 ~ '--tags opnsense_nat'] if _changed and not _backup and _on else []) }}
+      vars:
+        _nat: "{{ opnsense_nat_plan if ansible_check_mode or opnsense_nat_state is skipped else opnsense_nat_state }}"
+        _changed: >-
+          {{ _nat.rule in ['added', 'corrected', 'enabled'] or _nat.mode != _nat.mode_was
+             or (_nat.unapplied and _nat.changed) }}
+        # Applied only when pf was reloaded: a run that could not read source NAT leaves the record as it found it.
+        _applied: "{{ _nat.changed if ansible_check_mode else _nat.applied | default(false) }}"
+        # The undo: the backup this run took first, or the one the record of a cut-off run's change names.
+        _resumed: "{{ opnsense_nat_plan.fallback | default('') | length > 0 }}"
+        _backup: "{{ _nat.fallback | default('') or opnsense_nat_backup.router.id | default('') }}"
+        # What was done to the states that were stale: N states from address:port.
+        _dropped: >-
+          {{ ('would drop ' if ansible_check_mode else 'dropped ') ~ ('the ' if _nat.stale | default('') == 'change'
+             else '') ~ _nat.dropped | default(0) ~ ' state' ~ ('' if _nat.dropped | default(0) == 1 else 's')
+             ~ ' from ' ~ _nat.source | default('') }}
+        _rule: >-
+          UDP from {{ opnsense_tailscale_address }} port {{ opnsense_tailscale_port }} out
+          {{ opnsense_wan_interface }}, Endpoint Independent
+        _why: >-
+          {{ 'Direct tailnet connections are off (opnsense_tailscale_direct)' if not opnsense_tailscale_direct | bool
+             else 'No Tailscale node is named (opnsense_tailscale_address: Tailscale is off on the Proxmox host)' }}
+        _gist: >-
+          {{ (('Would add' if ansible_check_mode else 'Added') ~ ' the rule for direct tailnet connections: ' ~ _rule
+              ~ '.') if _nat.rule == 'added' else
+             (('Would set' if ansible_check_mode else 'Set') ~ ' the rule for direct tailnet connections back: '
+              ~ _rule ~ '.') if _nat.rule in ['corrected', 'enabled'] else
+             ('The router keeps the rule for direct tailnet connections: ' ~ _rule ~ '.') if _on else
+             (_why ~ ': ' ~ ('would turn' if ansible_check_mode else 'turned') ~ " the role's rule off; the tailnet "
+              ~ 'relays when peers cannot connect directly.') if _nat.rule == 'disabled' else
+             (_why ~ ": the role's rule is off.") if _nat.rule == 'unchanged' else
+             (_why ~ ': the API user may not read source NAT, so the role keeps no rule there.')
+             if _nat.rule == 'unread' else (_why ~ ': the router has no rule of the role\'s.') }}
+      when: opnsense_nat_plan is not skipped
+
+    - name: nat | Say why the router's NAT is not read
+      ansible.builtin.debug:
+        msg: >-
+          {{ _why }}, and the router runs a series the role was not tested on ({{ opnsense_state.series }}), so its
+          NAT is not read.
+      vars:
+        _why: >-
+          {{ 'Direct tailnet connections are off (opnsense_tailscale_direct)' if not opnsense_tailscale_direct | bool
+             else 'No Tailscale node is named (opnsense_tailscale_address: Tailscale is off on the Proxmox host)' }}
+      when: not _restored and _release and not _tested and not _on

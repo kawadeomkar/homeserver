@@ -33,5 +33,9 @@ status_upgrades_state_paths:
   - /etc/apt
 status_backup_jobs: "{{ proxmox_backup_jobs }}"
 # Tailscale, when local.yml turns it on: status.yml reads it first, through roles/proxmox_tailscale's read-only status
-# entry point, which records it in proxmox_tailscale_status_state; {} when it is off.
-status_tailscale_state: "{{ proxmox_tailscale_status_state | default({}) }}"
+# entry point, which records it in proxmox_tailscale_status_state; {} when it is off. With it, under policy, what the
+# tailnet's policy says, which roles/tailscale_policy's status entry point records in tailscale_policy_status_state.
+status_tailscale_state: >-
+  {{ proxmox_tailscale_status_state | default({})
+     | combine({'policy': tailscale_policy_status_state}
+               if proxmox_tailscale_status_state | default({}) and tailscale_policy_status_state is defined else {}) }}

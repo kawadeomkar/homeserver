@@ -68,12 +68,30 @@ truenas_pool_disks:
 # which a rebuilt NAS gives it again. Each login's password goes in the vault,
 # under the Mac's name in vault_timemachine_passwords (just vault). A Mac whose
 # entry also says retired: true keeps its backup, its login and share closed;
-# its password can then leave the vault.
+# its password can then leave the vault. A Mac whose entry also gives
+# tailnet_address, its own Tailscale address (tailscale ip -4 on the Mac),
+# backs up over the tailnet too, away from home, through the Proxmox host's
+# subnet router (scripts/runbooks/timemachine.md, Away from home).
 # timemachine_backups:
 #   - {name: laptop, quota_gib: 2048, uid: 3101}
-# An SMB login made on the NAS by hand stops just deploy truenas while a Mac
-# backs up, since it could log in over SMB; each login named here is taken out
-# of SMB and otherwise left alone.
+
+# ---------------------------------------------------------- Windows backups ---
+# With a NAS: Windows PCs that back up to it with Veeam Agent, over SMB on the
+# LAN (scripts/runbooks/windowsbackup.md). Each gets a dataset, an SMB share
+# and a login of its own, wb-<name> (the dataset <name>), and SMB starts; the
+# backup job is made on the PC by hand. Per PC: its name, lower-case letters,
+# digits and hyphens, up to 16; the most its dataset may hold in GiB, snapshots
+# included; and the login's uid, 3000 or more and a number of its own, never a
+# Mac's. Each login's password goes in the vault, under the PC's name in
+# vault_windowsbackup_passwords (just vault). A PC whose entry also says
+# retired: true keeps its backup, its login and share closed; its password can
+# then leave the vault.
+# windows_backups:
+#   - {name: desktop, quota_gib: 1024, uid: 3201}
+
+# An SMB login made on the NAS by hand stops just deploy truenas while a Mac or
+# a PC backs up, since it could log in over SMB; each login named here is taken
+# out of SMB and otherwise left alone.
 # truenas_smb_closed_users: [someone]
 
 # ------------------------------------------------------------------ Proxmox ---
@@ -103,15 +121,22 @@ proxmox_address: 192.0.2.20
 # Home Assistant's: with haos_mac below, the backup covers it by itself.
 # vm_backup_extra_vmids: [320]
 
-# Remote access through Tailscale (scripts/runbooks/tailscale.md). Write the
-# tailnet's policy first, and put a one-off auth key in the vault as
+# Remote access through Tailscale (scripts/runbooks/tailscale.md). Paste the
+# tailnet's policy, which just check tailnet writes, into Tailscale's admin
+# console first, and put a one-off auth key in the vault as
 # vault_tailscale_auth_key. tailscale_enabled joins the Proxmox host to your
 # tailnet, reachable at its tailnet address. Listing the LAN's IPv4 prefix in
 # CIDR form as well makes it the LAN's subnet router, so every VM, the NAS and
 # the router answer from your tailnet at their LAN addresses (routes alone turn
-# Tailscale on too). With neither, Tailscale is not installed.
+# Tailscale on too). With neither, Tailscale is not installed. The host
+# advertises the prefix one bit wider (a /23 for a /24), which the tailnet
+# policy's auto-approver names: a Mac at home then keeps its own, more
+# specific route to the LAN, off the tunnel. With either, your Tailscale login,
+# as the admin console's Users page shows it, which the policy's tests check
+# access for.
 # tailscale_enabled: true
 # tailscale_advertise_routes: [192.0.2.0/24]
+# tailscale_login: you@example.com
 
 # ------------------------------------------------------------------- Router ---
 # The LAN's router, when it is OPNsense, configured through its API by
@@ -133,6 +158,17 @@ proxmox_address: 192.0.2.20
 # factory LAN address, unless its console gave it another. Unset, the
 # router's own address above.
 # opnsense_bootstrap_address: 192.0.2.2
+# The LAN's DHCP, served by the router's Dnsmasq through just deploy router,
+# with a host entry for every machine this repo knows, named under
+# lan.internal: the cluster's nodes, the NAS and the Proxmox host at their
+# addresses here, Home Assistant by its name. Unset, the router's DHCP is left
+# as it is. While ISC's DHCP serves the LAN, give its range: the first run
+# takes the LAN over with just deploy router -e opnsense_dhcp_takeover=true
+# (scripts/runbooks/opnsense.md, section 8).
+# router_dhcp_range: 192.0.2.50-192.0.2.150
+# The LAN MACs of the NAS and the Proxmox host, for their reservations.
+# truenas_mac: "<mac>"
+# proxmox_mac: "<mac>"
 
 # --------------------------------------------------------------- Kubernetes ---
 # No cluster? Delete this whole section. With no node addresses the Kubernetes
@@ -176,8 +212,10 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # 0600 (k8s/README-secrets.md). A test host's copy names its own key, never the
 # home cluster's (scripts/runbooks/talos.md).
 # sops_age_key_file: ~/.config/sops/age/homeserver.agekey
-# The apps answer at <app>.<domain>; point a wildcard DNS record for
-# *.<domain> at kubernetes_lb_traefik_ip.
+# The apps answer at <app>.<domain>, through a wildcard DNS record for
+# *.<domain> at kubernetes_lb_traefik_ip, which just deploy router keeps on
+# an OPNsense router; another router needs it by hand. Not the router's own
+# domain.
 # kubernetes_domain: homeserver.internal
 # The clients Traefik serves: one IPv4 range, your LAN's or, with VLANs, your
 # own devices'. Leave it unset on a new cluster: Traefik then answers everyone
@@ -221,10 +259,11 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # covers it (scripts/runbooks/haos.md). The owner's password is the vault's
 # vault_haos_owner_password (just vault).
 #
-# Its MAC, chosen by you and reserved in the router's DHCP before the first run,
-# with the hostname homeassistant: locally administered, in lower case, its
-# second hex digit 2, 6, a or e, and not a cluster node's. Replace <mac>; a
-# placeholder left here is refused.
+# Its MAC, chosen by you, which the router's DHCP knows as homeassistant (the
+# router section's router_dhcp_range does it; without it, reserve the name by
+# hand): locally administered, in lower case, its second hex digit 2, 6, a or
+# e, and not a cluster node's. Replace <mac>; a placeholder left here is
+# refused.
 haos_mac: "<mac>"
 # USB devices passed through, such as a Zigbee or Z-Wave stick: by the
 # vendor:product id lsusb on the Proxmox host shows, which follows the stick to

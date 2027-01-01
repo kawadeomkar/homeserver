@@ -29,6 +29,17 @@ vault_truenas_mail_password: ""
 # Changing one here is not enough: scripts/runbooks/timemachine.md says how.
 vault_timemachine_passwords: ""
 
+# With Windows backups (windows_backups in local.yml): each PC's SMB password,
+# 20 characters at least, long and random (openssl rand -base64 30 | pbcopy,
+# which prints nothing), kept in your password manager; Veeam Agent's job on
+# the PC keeps it too. Not the backup's own encryption password, which never
+# leaves the PC and your password manager. Replace the "" with an indented line
+# per PC, under its name:
+#   vault_windowsbackup_passwords:
+#     desktop: <password>
+# Changing one here is not enough: scripts/runbooks/windowsbackup.md says how.
+vault_windowsbackup_passwords: ""
+
 # ------------------------------------------------------------------- Router ---
 # With the router (opnsense_address in local.yml): the API key pair of its user
 # for this project, made under System > Access > Users
@@ -62,6 +73,15 @@ vault_proxmox_token_secret: ""
 # the host's first login (scripts/runbooks/tailscale.md, section 4). A spent key
 # does nothing, so leave it here.
 vault_tailscale_auth_key: ""
+
+# With the tailnet's policy written by just deploy tailnet: an OAuth client,
+# made once in Tailscale's admin console (Settings, Trust credentials) with
+# the scope policy_file alone and no tags; the console adds its companion
+# scopes (scripts/runbooks/tailscale.md, section 1). Never auth_keys,
+# devices:core or feature_settings. Left "", the run only writes the policy
+# to a file for you to paste. Tailscale shows the secret once.
+vault_tailscale_policy_client_id: ""
+vault_tailscale_policy_client_secret: ""
 
 # ----------------------------------------------------------- Home Assistant ---
 # With Home Assistant (haos_mac in local.yml): the password of its owner

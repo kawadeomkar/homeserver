@@ -9,6 +9,25 @@ import pytest
 
 def pytest_addoption(parser):
     parser.addoption("--shard", metavar="K/N", help="run only the K-th of every N selected tests, in collection order")
+    parser.addoption(
+        "--lab",
+        action="store_true",
+        help="run the tests marked lab, against real products in QEMU: on the testing VM only (just test lab)",
+    )
+    parser.addoption(
+        "--talos-iso-sha256",
+        metavar="SHA256",
+        help="the lab only: the Talos ISO's SHA-256 to accept in place of kubernetes_iso_sha256, when the Image "
+        "Factory serves another build of the pinned version and schematic",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """A lab boots a real product in QEMU and downloads from the internet, so its tests run only when asked, on the
+    testing VM (lab_vm.py); just test without a type and CI never give --lab, which just test lab does."""
+    if item.get_closest_marker("lab") and not item.config.getoption("lab"):
+        pytest.skip("the labs' tests run only with --lab, on the testing VM (just test lab)")
 
 
 @pytest.hookimpl(trylast=True)

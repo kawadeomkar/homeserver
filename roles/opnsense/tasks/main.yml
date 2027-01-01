@@ -1,8 +1,9 @@
 ---
-# Validation and the read-only connection run under every tag, so every stage starts from a router known to be the
-# right one, on a release the role supports. A restore runs first, and only when asked (-e opnsense_restore=latest):
-# it brings a fresh install back to the backup before anything reads it. The backup comes last, so it holds what the
-# stages before it left.
+# Validation, the read-only connection and the privileges' check run under every tag, so every stage starts from a
+# router known to be the right one, on a release the role supports, whose API user may do what the run asks. A restore
+# runs first, and only when asked (-e opnsense_restore=latest): it brings a fresh install back to the backup before
+# anything reads it. The router's own DNS records, the LAN's DHCP and the rule for direct tailnet connections follow.
+# The backup comes last, so it holds what the stages before it left.
 
 - name: Check the role's inputs
   ansible.builtin.import_tasks: validate.yml
@@ -19,6 +20,11 @@
       api_cert_sha256: "{{ opnsense_api_cert_sha256 }}"
       api_timeout: "{{ opnsense_api_timeout }}"
     opnsense_backup: *opnsense_api
+    opnsense_unbound_hosts: *opnsense_api
+    opnsense_privileges: *opnsense_api
+    opnsense_dhcp: *opnsense_api
+    opnsense_plugins: *opnsense_api
+    opnsense_source_nat: *opnsense_api
   block:
     - name: Restore a backup, when asked
       ansible.builtin.import_tasks: restore.yml
@@ -28,6 +34,23 @@
     - name: Connect and report the router's state
       ansible.builtin.import_tasks: connect.yml
       tags: [always, opnsense_info]
+
+    - name: Prove the privileges this run needs, and grant them when asked
+      ansible.builtin.import_tasks: privileges.yml
+      tags: [always, opnsense_privileges]
+
+    - name: Keep the router's DNS records
+      ansible.builtin.import_tasks: dns.yml
+      when: opnsense_dns_records is not none
+      tags: [opnsense_dns]
+
+    - name: Keep the LAN's DHCP on the router's Dnsmasq
+      ansible.builtin.import_tasks: dhcp.yml
+      tags: [opnsense_dhcp]
+
+    - name: Keep the router's rule for direct tailnet connections
+      ansible.builtin.import_tasks: nat.yml
+      tags: [opnsense_nat]
 
     - name: Back up the router's configuration
       ansible.builtin.import_tasks: backup.yml

@@ -176,7 +176,7 @@ class CallbackModule(DefaultCallback):
         # A dry run is read for its diffs: drawn, they go above the region, to the screen and the log. A real run's
         # go to the log alone, and the summary names what changed.
         if self._live is not None and not self._live.released and self._live.run.check:
-            with self._live.say():
+            with self._live.out.say():
                 super().v2_on_file_diff(result)
             return
         super().v2_on_file_diff(result)

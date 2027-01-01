@@ -3,7 +3,6 @@
 off a terminal; and the summary."""
 
 import importlib.util
-import time
 from pathlib import Path
 
 import pytest
@@ -27,18 +26,17 @@ PROXMOX = [
     ("p0", None, {"file": "/r/proxmox.yml"}),
     ("p1", "proxmox_apt", {"file": "/r/roles/proxmox_apt/tasks/main.yml"}),
     ("p2", "proxmox_apt", {"file": "/r/roles/proxmox_apt/tasks/main.yml"}),
-    ("p3", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml", "include": 3}),
+    ("p3", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml", "listed": [("", "")] * 3}),
     ("p4", "proxmox_storage", {"file": "/r/roles/proxmox_storage/tasks/main.yml"}),
 ]
 PLAYS = [
     ("nas", "/r/truenas.yml:10", NAS, "Configure the TrueNAS storage server"),
     ("pve", "/r/proxmox.yml:12", PROXMOX, "Configure the Proxmox host's packages and VM storage"),
 ]
-START = time.localtime(0)
 
 
 def run_of(plays=PLAYS, check=False):
-    run = view.Run("deploy", 0.0, check=check, log="logs/x.log", setup="home", started_at=START, recipe=deploy)
+    run = view.Run("deploy", 0.0, check=check, log="logs/x.log", setup="home", recipe=deploy)
     run.plays(plays)
     return run
 
@@ -96,7 +94,7 @@ def test_a_running_task_says_its_try_its_items_and_its_time():
     run = run_of()
     run.play_start("pve")
     run.task("p1", "Refresh the package lists", "proxmox_apt", 0.0, play="pve")
-    run.tried("p1", 30.0, 3, 60, 10)
+    run.tried("p1", 3, 60, 10)
     run.item("p1")
     run.item("p1")
     line = next(line for line in frame(run, 31.0, 100) if "Refresh the package lists" in line)
@@ -216,7 +214,7 @@ def test_a_playbook_no_declaration_names_is_a_stage_per_play_and_its_roles():
         ("a", "/r/suspend.yml:12", [("a0", None, {})], "Refuse a cluster without the kubernetes inventory group"),
         ("b", "/r/suspend.yml:25", [("b0", "app_scale", {}), ("b1", "app_scale", {})], "Spin the apps down"),
     ]
-    run = view.Run("suspend", 0.0, started_at=START)
+    run = view.Run("suspend", 0.0)
     run.plays(plays)
     assert [s.label for s in run.stages] == [
         "Refuse a cluster without the kubernetes inventory group",
@@ -240,7 +238,7 @@ SCALE_PLAYS = [
         [
             ("a0", None, {"file": "/r/suspend.yml"}),
             ("a1", "app_scale", MAIN),
-            ("a2", "app_scale", MAIN | {"include": 3, "included": WAVE}),
+            ("a2", "app_scale", MAIN | {"listed": [("", WAVE)] * 3}),
             ("a3", "app_scale", MAIN),
         ],
         "Spin the apps down",
@@ -267,7 +265,7 @@ SCALE_PLAYS = [
 
 
 def suspend(options=None, check=False):
-    run = view.Run("suspend", 0.0, check=check, log="logs/x.log", started_at=START, recipe=SUSPEND, options=options)
+    run = view.Run("suspend", 0.0, check=check, log="logs/x.log", recipe=SUSPEND, options=options)
     run.plays(SCALE_PLAYS)
     return run
 
@@ -395,7 +393,7 @@ def test_a_stage_whose_play_comes_later_waits_for_it():
         ("vms", "/r/resume.yml:20", [("v0", "proxmox_vm", {})], "Start the cluster's VMs"),
         ("apps", "/r/resume.yml:50", [("a0", "app_scale", MAIN)], "Bring the apps back up"),
     ]
-    run = view.Run("resume", 0.0, started_at=START, recipe=resume, options={"cluster_vms": True})
+    run = view.Run("resume", 0.0, recipe=resume, options={"cluster_vms": True})
     run.plays(plays)
     assert [s.label for s in run.stages] == ["cluster VMs", "apps"]
     run.play_start("refuse", 0.0)
@@ -454,8 +452,6 @@ UPGRADE_PLAYS = [
                 {
                     "file": "/r/talos-upgrade.yml",
                     "name": "Upgrade the nodes, then Kubernetes",
-                    "include": len(LISTED),
-                    "included": f"{TASKS}/upgrade.yml",
                     "listed": LISTED,
                     "role": "talos",
                 },
@@ -468,7 +464,7 @@ NODES = ("homeserver-cp-1", "homeserver-worker-1")
 
 
 def test_an_upgrade_is_its_plan_its_snapshot_a_step_per_node_and_kubernetes():
-    run = view.Run("talos-upgrade", 0.0, started_at=START, recipe=UPGRADE)
+    run = view.Run("talos-upgrade", 0.0, recipe=UPGRADE)
     run.plays(UPGRADE_PLAYS)
     steps = run.stages[0].steps
     assert [step.label for step in steps] == ["plan", "etcd snapshot", "nodes", "Kubernetes"]
@@ -527,7 +523,7 @@ def test_an_upgrade_is_its_plan_its_snapshot_a_step_per_node_and_kubernetes():
 
 
 def test_an_include_no_step_names_is_its_first_tasks_and_its_plays_own_tasks_beside_it():
-    run = view.Run("talos-upgrade", 0.0, started_at=START, recipe=UPGRADE)
+    run = view.Run("talos-upgrade", 0.0, recipe=UPGRADE)
     run.plays(UPGRADE_PLAYS)
     assert run.plan["u0"] == (0, 0) and run.plan["u1"] == (0, 0)
 
@@ -557,7 +553,7 @@ def test_task_list_names_each_task_and_its_file_as_task_file_sees_it(tmp_path):
 
 
 def commands(types=("lock", "yaml", "python")):
-    run = view.Run("lint", 0.0, started_at=START, log="logs/x-lint.log", recipe=view.recipes.commands_of("lint", types))
+    run = view.Run("lint", 0.0, log="logs/x-lint.log", recipe=view.recipes.commands_of("lint", types))
     run.plays([("lint", "lint", [(f"type:{kind}", None, {"name": kind}) for kind in types], "lint")])
     return run
 
@@ -606,9 +602,17 @@ def test_a_run_of_commands_ctrl_c_stopped_says_so_and_what_it_never_reached():
     assert run.title_text(2.0) == "lint · stopped"
 
 
+def test_a_command_named_twice_runs_once_and_its_second_row_was_not_reached():
+    run = commands(("lock", "lock"))
+    run.task("type:lock", "lint-lock", None, 0.0)
+    run.result("type:lock", "localhost", "ok", 2.0)
+    run.end(2.0, 0)
+    assert [plainly for _c, plainly in run.summary(2.0, 100)][4] == " ○ lock           not reached"
+
+
 def test_a_test_run_counts_its_tests_several_at_once_and_names_its_failures():
     types = ("unit", "idempotence")
-    run = view.Run("test", 0.0, started_at=START, log="logs/x-test.log", recipe=view.recipes.commands_of("test", types))
+    run = view.Run("test", 0.0, log="logs/x-test.log", recipe=view.recipes.commands_of("test", types))
     run.plays([("test", "test", [(f"type:{kind}", None, {"name": kind}) for kind in types], "test")])
     unit = run.task("type:unit", "test-unit", None, 0.0)
     # Collected: the command stands for its tests no more, and its step counts them.

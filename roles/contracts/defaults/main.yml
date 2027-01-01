@@ -1,0 +1,19 @@
+---
+# Neutral defaults: with nothing else set, the role reads nothing. Where each machine is reached is configuration, set
+# in inventory group_vars; see README.md.
+
+# What this host is read as: nas, proxmox, router, tailnet or cluster; empty reads nothing.
+contracts_system: ""
+# The systems this run compares; empty means every one.
+contracts_only: []
+# The shapes of the fakes' answers, {system: {read: ...}}, as tests/integration/contract_fakes.py prints them.
+contracts_fakes: {}
+# How contract_read reaches the system: its own options, those the system needs (hosts, port, key, secret,
+# validate_certs, cert_sha256, url, ca, nodes, talosconfig).
+contracts_connection: {}
+# How long, in seconds, each read may take.
+contracts_timeout: 30
+# report: what each system's reads found, {system: contract_read's reads}.
+contracts_found: {}
+# report: what NEXT STEPS adds under a machine that differs from its fake: where what to do is written.
+contracts_next_command: ""

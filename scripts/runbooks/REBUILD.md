@@ -8,10 +8,10 @@ by their variable in `group_vars/all/local.yml`; the real values live only there
 
 | Failure | What survives | What Ansible restores | What you do by hand |
 | --- | --- | --- | --- |
-| NAS boot drive | The data pools, with every dataset and its properties, the Macs' Time Machine backups and their snapshots among them | Network, pool import, settings, NFS shares, the Macs' logins (same uids, passwords from the vault) and Time Machine shares (same volume ids), services | Reinstall, API user and key, certificate pin |
+| NAS boot drive | The data pools, with every dataset and its properties, the Macs' Time Machine backups, the PCs' Veeam backups and their snapshots among them | Network, pool import, settings, NFS shares, the Macs' and the PCs' logins (same uids, passwords from the vault), Time Machine shares (same volume ids) and the PCs' shares, services | Reinstall, API user and key, certificate pin |
 | One disk of the RAIDZ1 pool (`persistent`) | The pool, degraded | Nothing until the pool is healthy: the role only imports ONLINE pools | Replace the disk and resilver (see [Known limits](#known-limits)) |
 | The single disk of `ephemeral` | Nothing: that pool and the media on it are lost, and so is the worker's system disk | A new, empty pool on a blank replacement disk, then its datasets and share | Allow pool creation and list the new disk; give the worker a new system disk and reinstall it ([dead-worker.md](dead-worker.md)) |
-| NAS network card | Everything on disk | Everything, once the NAS is reachable | Update the router's DHCP reservation to the new MAC |
+| NAS network card | Everything on disk | Everything, once the NAS is reachable | The new MAC as `truenas_mac` in `local.yml`, then `just deploy router`; without the router's DHCP in `local.yml`, its reservation by hand |
 | Proxmox boot drive | VM disks on the NAS, and the VMs' nightly backups | The no-subscription repository, the upgrade, Tailscale with its guard, the NFS storages, the start-on-boot delay and the wait for the NAS, the backup job, and the node exporter the cluster scrapes | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, delete the old machine in Tailscale's admin console and put a new auth key in the vault; restore the VMs from their backups, then put back their disks that survived on the NAS, etcd's among them ([vm-restore.md](vm-restore.md)) |
 | Proxmox boot drive, in a setup without a NAS | The backups, if `vm_backup_storage` is a USB disk or a backup server | The repository, the upgrade, Tailscale with its guard, the check that `local-lvm` can hold VM disks, the backup job, and the node exporter the cluster scrapes | Reinstall, root SSH key, the iGPU's host setup if it had one ([gpu.md](gpu.md)); with remote access, the old machine and a new auth key as above; re-add the backup storage before `just deploy proxmox`; restore the VMs ([vm-restore.md](vm-restore.md)) |
 | The controller (this Mac) | The repo on GitHub | — | Restore the vault, `.vault_pass` and `local.yml` (or the setups directory, `~/.config/homeserver/setups`), the age key and `~/.talos/homeserver` from your password manager |
@@ -42,7 +42,7 @@ Everything runs from a checkout of this repo.
    - **`group_vars/all/local.yml`**: addresses, disk serials, the certificate pin, and the cluster's node
      addresses and MACs. Keep a copy of this file in your password manager. If it's lost, refill it from
      `local.yml.example`; the comments there say where each value comes from. The MACs must be the ones the
-     router's DHCP reservations name.
+     router's DHCP host entries name, which `just deploy router` keeps from them.
    - **`~/.talos/homeserver`**, with a cluster: `secrets.yaml`, the cluster's secrets bundle (every key of the
      cluster: without it the cluster can no longer be managed, and is rebuilt), talosconfig, kubeconfig and
      `bootstrapped`, the record that the cluster was bootstrapped, without which the role cannot tell a first build
@@ -66,8 +66,8 @@ These can't be done by Ansible, because they are what it needs in order to conne
    UI.** The role does all of that, and anything done by hand gets in its way.
 2. **Connect the LAN port.** The router's DHCP reservation for the NAS's MAC gives a fresh install its usual
    address, so `truenas_bootstrap_address` and `truenas_static_address` stay as they are. If the network card was
-   replaced, its MAC changed: update the reservation, or put whatever address DHCP handed out into
-   `truenas_bootstrap_address`.
+   replaced, its MAC changed: set it as `truenas_mac` and run `just deploy router`, or put whatever address DHCP
+   handed out into `truenas_bootstrap_address`.
 3. **Create the API user and its key** in the web UI, logged in as `truenas_admin` over **HTTPS**. TrueNAS revokes
    an API key sent over plain HTTP.
    - Credentials → Users → Add: a local user (the old one was `claude-on-proxmox`), with the auxiliary group
@@ -96,7 +96,7 @@ minute and a full dry run uses about 16, so leave a minute between a full dry ru
 | 2 | `just deploy truenas --tags truenas_network` | DHCP off, static address applied. If the role can't reconnect, TrueNAS rolls back by itself after 90 s |
 | 3 | `just deploy truenas --tags truenas_pools` | System dataset pinned to the boot pool, both pools imported. Don't accept TrueNAS's offer to upgrade pool features |
 | 4 | `just check truenas --tags truenas_datasets` | No change: the datasets and their properties came back with the pools. Only a recreated pool shows new datasets |
-| 5 | `just deploy truenas` | HTTPS redirect, snapshot tasks, NFS shares, alert mail, NFS started; with Macs in `timemachine_backups`, their logins, directory owners and Time Machine shares, SMB started. Shares, tasks, users and settings live in TrueNAS's own database, so they come back here. The mail and SMB passwords come from the vault. The Macs need nothing: their shares announce the volumes they knew |
+| 5 | `just deploy truenas` | HTTPS redirect, snapshot tasks, NFS shares, alert mail, NFS started; with Macs in `timemachine_backups`, their logins, directory owners and Time Machine shares, and with PCs in `windows_backups` theirs and their plain shares, SMB started. Shares, tasks, users and settings live in TrueNAS's own database, so they come back here. The mail and SMB passwords come from the vault. The Macs need nothing: their shares announce the volumes they knew. Nor do the PCs: each job's share path, login and password are the same |
 | 6 | `just deploy truenas` | `changed=0` |
 
 The Proxmox host needs nothing: its NFS storages reconnect once the shares exist. `just check proxmox` should
@@ -108,7 +108,7 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 
 1. **Install Proxmox VE.** In the installer, pick the port cabled to the LAN as the management interface, give it
    `proxmox_address` with the LAN's prefix, and set the gateway, DNS server and hostname. The installer creates the
-   bridge `vmbr0` on that port, and the bridge takes its MAC, which is the one the router's DHCP reservation must name. **Leave the web UI's Updates → Repositories panel alone**: the fresh install's
+   bridge `vmbr0` on that port, and the bridge takes its MAC, which is the one the router's DHCP reservation must name (`proxmox_mac`). **Leave the web UI's Updates → Repositories panel alone**: the fresh install's
    enterprise repositories and missing no-subscription one are what `just deploy proxmox` fixes first.
 2. **Give the controller root SSH access.** The old host key no longer matches, so remove it first:
    `ssh-keygen -R <proxmox address>`. Then install the controller's key for this host with one password login:
@@ -123,7 +123,8 @@ report no change, and `pvesm status` on the host should show every NFS storage a
    for a key already installed, so a second run adds the key again. The controller keeps one key per machine,
    with a `Host` block in `~/.ssh/config` naming the key and `IdentitiesOnly yes`, so Ansible, which connects
    by address, offers the right one.
-3. **If the network card was replaced**, update the router's DHCP reservation. The bridge carries the card's MAC.
+3. **If the network card was replaced**, set its MAC as `proxmox_mac` and run `just deploy router`. The bridge carries
+   the card's MAC.
 4. **If the host passed its iGPU to the cluster** (`kubernetes_gpu_mapping` in `local.yml`), redo the host's part of
    [gpu.md](gpu.md), the fallback address first, since the console goes dark once `vfio-pci` takes the iGPU: then
    VT-d if the board was replaced, the `vfio-pci` binding and the PCI resource mapping, which lived on the old boot
@@ -132,7 +133,10 @@ report no change, and `pvesm status` on the host should show every NFS storage a
    identity was on the old boot drive. In Tailscale's admin console, delete the old machine, or the new one is named
    `<hostname>-1`. Then make a new one-off, pre-approved auth key tagged `tag:homeserver` and put it in the vault as
    `vault_tailscale_auth_key` (`just vault`). The tailnet's policy, and with routes its auto-approver and split
-   DNS, live in the console and survive. Until this run is done, remote access is down, so do it from home.
+   DNS, live in the console and survive; `local.yml` still needs `tailscale_login`, which `roles/tailscale_policy`
+   renders the policy's tests with. The policy client, when the vault has one (`vault_tailscale_policy_client_id`
+   and its secret), is the tailnet's too and survives with the vault: the run reads the policy with it and writes only
+   what `local.yml` changed. Until this run is done, remote access is down, so do it from home.
    [tailscale.md](tailscale.md) has the details.
 6. **Without a NAS, with `vm_backup_storage`**: re-add that storage by hand, under the same id, before
    `just check proxmox`, which refuses a backup storage that does not exist. A USB disk goes back as a checked
@@ -141,11 +145,14 @@ report no change, and `pvesm status` on the host should show every NFS storage a
 
 ### Running it
 
-`just deploy proxmox` runs, in this order, `roles/proxmox_apt` (the repositories and the upgrade),
-`roles/proxmox_tailscale` (Tailscale and its guard), `roles/proxmox_storage` (the storages, the start-on-boot delay
-and the wait for the NAS), `roles/proxmox_backup` (the backup job) and `roles/proxmox_node_exporter` (the host's node
-exporter, which only the cluster's nodes may scrape, from the package lists `roles/proxmox_apt` refreshed). Each
-role's README says what it needs first.
+`just deploy proxmox` runs, in this order, with remote access `roles/tailscale_policy` (on this machine, the tailnet's
+policy rendered to this setup's directory under `~/.tailscale/homeserver/`, and with the policy client in the vault
+written to the tailnet; the tailnet keeps its policy through a rebuild of the host, so nothing changes there unless
+`local.yml` changed, and a workstation rebuilt without its backups' directory loses only the backups),
+`roles/proxmox_apt` (the repositories and the upgrade), `roles/proxmox_tailscale` (Tailscale and its guard),
+`roles/proxmox_storage` (the storages, the start-on-boot delay and the wait for the NAS), `roles/proxmox_backup` (the
+backup job) and `roles/proxmox_node_exporter` (the host's node exporter, which only the cluster's nodes may scrape, from
+the package lists `roles/proxmox_apt` refreshed). Each role's README says what it needs first.
 
 | Step | Command | Expect |
 | --- | --- | --- |
@@ -177,7 +184,7 @@ owner and leaves one that has an owner alone.
    that matches, starts it, and leaves its Home Assistant alone, since it has its owner. The OVA it would make a new VM
    from is downloaded again; nothing uses it until a VM is made anew.
 
-Prerequisites: `haos_mac` in `local.yml` (section 1) with its DHCP reservation, and `vault_haos_owner_password` in
+Prerequisites: `haos_mac` in `local.yml` (section 1) with its name in the router's DHCP, and `vault_haos_owner_password` in
 the vault. A Home Assistant that is built new instead gets its owner account from the run (`scripts/runbooks/haos.md`).
 
 ## 5. The Kubernetes cluster
@@ -200,10 +207,16 @@ the Proxmox host (the VMs), then `roles/talos` (Talos on the nodes, bootstrapped
 
 Prerequisites, before `just deploy kubernetes`: `~/.talos/homeserver` restored with its `secrets.yaml` (section 1;
 without the bundle the cluster cannot be managed and is rebuilt), the age key, the
-MACs' DHCP reservations, and the inventory's `[kubernetes]` group. `scripts/runbooks/talos.md` covers building,
+MACs' DHCP reservations (`just deploy router`), and the inventory's `[kubernetes]` group. `scripts/runbooks/talos.md` covers building,
 upgrading and the watchdog; a worker that stays down is `scripts/runbooks/dead-worker.md`.
 
-## 6. What is still missing
+## 6. The router
+
+`router.yml` is not in `site.yml`: the router comes back from its newest backup (`scripts/runbooks/opnsense.md`,
+section 6), which holds its DHCP, the host entries and the apps' DNS record, so the LAN has its addresses again
+before the machines above need them. `just deploy router` then re-asserts them from `local.yml`.
+
+## 7. What is still missing
 
 `just status` reads every machine and changes nothing. After a rebuild, run it last: it lists what is still missing,
 each with the command that deals with it, such as a VM not restored or stopped, an app waiting for its Secret,

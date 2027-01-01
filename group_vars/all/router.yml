@@ -6,23 +6,154 @@
 # group_vars/all/ directory is read alphabetically and the last file wins, so this file sets nothing local.yml does.
 router_present: "{{ opnsense_address | default('', true) | string | trim | length > 0 }}"
 
+# True when the router keeps the rule for direct tailnet connections (group_vars/router/nat.yml): the router is
+# managed, Tailscale runs on the Proxmox host (group_vars/all/tailscale.yml) and opnsense_tailscale_direct is on
+# (group_vars/all/lan.yml). Worked out, never set; just status and the Proxmox host's play read it.
+tailscale_direct_present: >-
+  {{ router_present is true and tailscale_on is true and opnsense_tailscale_direct | default(false) is true }}
+
 # Empty when local.yml's router section makes sense. It refuses router_present given on the command line (a string,
 # which counts as true even when it says false), an address or a fresh install's address that is not an IPv4
-# address, a run that asks for a restore or a backup without an address, which would otherwise end without a word
-# about it, and the section's other settings without an address, which is what a misspelt address looks like.
+# address, a run that asks for a restore, a backup, a grant or the DHCP takeover without an address, which would
+# otherwise end without a word about it, and the section's other settings without an address, which is what a
+# misspelt address looks like. With an address, it refuses opnsense_tailscale_direct or tailscale_enabled that is not
+# true or false (given with -e, tailscale_enabled is a string, which the Proxmox host's play refuses and this one would
+# read as Tailscale off, turning the router's rule for direct tailnet connections off), and a tailscale_port that is
+# not a UDP port. With router_dhcp_range (group_vars/router/dhcp.yml), it refuses a range that is
+# not two IPv4 addresses in one /24, its start first; a NAS or Proxmox MAC without the address it reserves or not
+# written as six pairs of hex digits; a reserved address outside the range's /24 or given to two machines, a MAC given
+# to two; a range that shares an address with MetalLB's (kubernetes_lb_range, first-last or a CIDR), which would hand
+# one address out twice; and a DHCP domain that is the apps' domain or under it, whose wildcard record would then answer
+# for every machine's name. The MACs given without a range are refused as a misspelt range.
 router_settings_error: >-
   {%- set address = opnsense_address | default('', true) | string | trim -%}
   {%- set bootstrap = opnsense_bootstrap_address | default('', true) | string | trim -%}
   {%- set octet = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' -%}
   {%- set ipv4 = '^' ~ octet ~ '([.]' ~ octet ~ '){3}$' -%}
+  {%- set pool = router_dhcp_range | default('', true) | string | trim -%}
   {%- set given = {'opnsense_api_cert_sha256': opnsense_api_cert_sha256 | default(''),
                    'opnsense_bootstrap_address': bootstrap,
-                   'router_backup_dir': router_backup_dir | default('')}
+                   'router_backup_dir': router_backup_dir | default(''),
+                   'router_dhcp_range': pool,
+                   'truenas_mac': truenas_mac | default(''),
+                   'proxmox_mac': proxmox_mac | default('')}
                   | dict2items | selectattr('value') | map(attribute='key') | list -%}
   {%- set asked = {'opnsense_restore': opnsense_restore | default('', true) | string | trim,
                    'opnsense_backup_accept': opnsense_backup_accept | default(false) | bool,
-                   'opnsense_bootstrap_cert_sha256': opnsense_bootstrap_cert_sha256 | default('', true) | string | trim}
+                   'opnsense_bootstrap_cert_sha256': opnsense_bootstrap_cert_sha256 | default('', true) | string | trim,
+                   'opnsense_grant_privileges': opnsense_grant_privileges | default(false) | bool,
+                   'opnsense_dhcp_takeover': opnsense_dhcp_takeover | default(false) | bool}
                   | dict2items | selectattr('value') | map(attribute='key') | list -%}
+  {%- set dhcp = [] -%}
+  {%- if router_present is boolean and router_present -%}
+  {%-   set direct = opnsense_tailscale_direct | default(false) -%}
+  {%-   set port = tailscale_port | default(41641) | string | trim -%}
+  {%-   set tailscale = tailscale_on | default(false) -%}
+  {%-   if direct is not boolean -%}
+  {%-     set _ = dhcp.append('opnsense_tailscale_direct in group_vars/all/local.yml must be true or false, not '
+                              ~ direct ~ ': given with -e, a string counts as true whatever it says.') -%}
+  {%-   endif -%}
+  {%-   if tailscale is not boolean -%}
+  {%-     set _ = dhcp.append('tailscale_enabled must be true or false, not ' ~ tailscale | to_json ~ ': given with -e '
+                              ~ 'it is a string, which the Proxmox host\'s play refuses and this one would read as '
+                              ~ 'Tailscale off. Set it in group_vars/all/local.yml.') -%}
+  {%-   endif -%}
+  {%-   if port is not match('^[0-9]{1,5}$') or port | int < 1 or port | int > 65535 -%}
+  {%-     set _ = dhcp.append('tailscale_port in group_vars/all/local.yml must be the UDP port the Proxmox host\'s '
+                              ~ 'tailscaled listens on, from 1 to 65535, not ' ~ port ~ '.') -%}
+  {%-   endif -%}
+  {%-   set ends = pool.split('-') | map('trim') | list -%}
+  {%-   set macs = {} -%}
+  {%-   set reserved = {} -%}
+  {%-   if kubernetes_present | bool and kubernetes_node_macs | default({}, true) is mapping -%}
+  {%-     for node, mac in (kubernetes_node_macs | default({}, true)).items() -%}
+  {%-       set _ = macs.setdefault(mac | string | trim | lower, []).append(node) -%}
+  {%-     endfor -%}
+  {%-     for node, address in (kubernetes_node_addresses | default({}, true)).items() if address -%}
+  {%-       set _ = reserved.setdefault(address | string | trim, []).append(node) -%}
+  {%-     endfor -%}
+  {%-   endif -%}
+  {%-   if haos_present | bool -%}
+  {%-     set _ = macs.setdefault(haos_mac | string | trim | lower, []).append('homeassistant') -%}
+  {%-   endif -%}
+  {%-   for name, mac, address, setting in [('truenas', truenas_mac | default('', true), nas_address,
+                                             'truenas_static_address'),
+                                            ('pve', proxmox_mac | default('', true),
+                                             proxmox_address | default('', true), 'proxmox_address')] if mac -%}
+  {%-     set mac = mac | string | trim | lower -%}
+  {%-     if mac is not match('^[0-9a-f]{2}(:[0-9a-f]{2}){5}$') -%}
+  {%-       set _ = dhcp.append(('truenas_mac' if name == 'truenas' else 'proxmox_mac') ~ ' must be a MAC written as '
+                                ~ 'six pairs of hex digits joined by colons, not ' ~ mac ~ '.') -%}
+  {%-     endif -%}
+  {%-     if not (address | string | trim) -%}
+  {%-       set _ = dhcp.append(('truenas_mac' if name == 'truenas' else 'proxmox_mac') ~ ' reserves '
+                                ~ setting ~ ' on the router, but group_vars/all/local.yml gives none.') -%}
+  {%-     else -%}
+  {%-       set _ = reserved.setdefault(address | string | trim, []).append(name) -%}
+  {%-     endif -%}
+  {%-     set _ = macs.setdefault(mac, []).append(name) -%}
+  {%-   endfor -%}
+  {%-   if pool -%}
+  {%-     if ends | length != 2 or ends[0] is not match(ipv4) or ends[1] is not match(ipv4)
+                or ends[0].split('.')[:3] != ends[1].split('.')[:3]
+                or (ends[0].split('.')[3] | int) >= (ends[1].split('.')[3] | int) -%}
+  {%-       set _ = dhcp.append('router_dhcp_range in group_vars/all/local.yml must be the pool as two IPv4 addresses '
+                                ~ 'in one /24 joined by a hyphen, the first below the last (192.0.2.50-192.0.2.150), '
+                                ~ 'not ' ~ pool ~ '.') -%}
+  {%-     else -%}
+  {%-       for address, names in reserved.items() -%}
+  {%-         if address is not match(ipv4) or address.split('.')[:3] != ends[0].split('.')[:3] -%}
+  {%-           set _ = dhcp.append('The router would reserve ' ~ address ~ ' for ' ~ names | join(' and ')
+                                    ~ ', outside router_dhcp_range\'s /24, where its DHCP serves no one.') -%}
+  {%-         elif names | length > 1 -%}
+  {%-           set _ = dhcp.append('The router would reserve ' ~ address ~ ' for both ' ~ names | join(' and ')
+                                    ~ ': give each machine its own address in group_vars/all/local.yml.') -%}
+  {%-         endif -%}
+  {%-       endfor -%}
+  {%-       set lb = kubernetes_lb_range | default('', true) | string | trim if kubernetes_present | bool else '' -%}
+  {%-       set lb_ends = lb.split('-') if '-' in lb else [lb.split('/')[0]] if lb else [] -%}
+  {%-       set lb_bounds = [] -%}
+  {%-       for e in lb_ends | map('trim') if e is match(ipv4) -%}
+  {%-         set q = e.split('.') | map('int') | list -%}
+  {%-         set _ = lb_bounds.append(q[0] * 16777216 + q[1] * 65536 + q[2] * 256 + q[3]) -%}
+  {%-       endfor -%}
+  {%-       if '/' in lb and lb_bounds | length == 1 and lb.split('/')[1] is match('^[0-9]{1,2}$')
+                and lb.split('/')[1] | int <= 32 -%}
+  {%-         set block = 2 ** (32 - lb.split('/')[1] | int) -%}
+  {%-         set lb_bounds = [(lb_bounds[0] // block) * block, (lb_bounds[0] // block) * block + block - 1] -%}
+  {%-       endif -%}
+  {%-       set pool_bounds = [] -%}
+  {%-       for e in ends -%}
+  {%-         set q = e.split('.') | map('int') | list -%}
+  {%-         set _ = pool_bounds.append(q[0] * 16777216 + q[1] * 65536 + q[2] * 256 + q[3]) -%}
+  {%-       endfor -%}
+  {%-       if lb_bounds | length == 2 and lb_bounds[0] <= pool_bounds[1] and pool_bounds[0] <= lb_bounds[1] -%}
+  {%-         set _ = dhcp.append('router_dhcp_range ' ~ pool ~ ' shares addresses with kubernetes_lb_range ' ~ lb
+                                  ~ ': the router would lease an address MetalLB hands a Service, so two machines '
+                                  ~ 'would answer on it. Give them ranges apart in group_vars/all/local.yml.') -%}
+  {%-       endif -%}
+  {%-       for mac, names in macs.items() if names | length > 1 -%}
+  {%-         set _ = dhcp.append(names | join(' and ') ~ ' have the same MAC, ' ~ mac ~ ', in '
+                                  ~ 'group_vars/all/local.yml: the router would give both one entry.') -%}
+  {%-       endfor -%}
+  {%-       set domain = router_dhcp_domain | default('', true) | string | trim | lower -%}
+  {%-       set apps = kubernetes_domain | default(kubernetes_domain_default, true) | string | trim | lower -%}
+  {%-       if domain is not match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') -%}
+  {%-         set _ = dhcp.append('router_dhcp_domain must be a DNS domain with a dot in it, not ' ~ domain ~ '.') -%}
+  {%-       elif domain == apps or domain.endswith('.' ~ apps) -%}
+  {%-         set _ = dhcp.append('router_dhcp_domain is ' ~ domain ~ (', the apps\' domain too,' if domain == apps
+                                  else ', under the apps\' domain ' ~ apps ~ ',') ~ ' whose wildcard record would '
+                                  ~ 'answer for every machine\'s name: give the machines a domain of their own in '
+                                  ~ 'group_vars/all/local.yml.') -%}
+  {%-       endif -%}
+  {%-     endif -%}
+  {%-   elif truenas_mac | default('', true) or proxmox_mac | default('', true) -%}
+  {%-     set _ = dhcp.append('group_vars/all/local.yml sets '
+                              ~ given | select('in', ['truenas_mac', 'proxmox_mac']) | join(', ')
+                              ~ ' but no router_dhcp_range, which usually means it is misspelt. Correct it, or delete '
+                              ~ 'them to leave the router\'s DHCP alone.') -%}
+  {%-   endif -%}
+  {%- endif -%}
   {{ 'router_present is worked out from opnsense_address in group_vars/all/local.yml, not set: given with -e it is a '
      ~ 'string, which counts as true whatever it says. To leave the router alone, delete opnsense_address there.'
      if router_present is not boolean else
@@ -35,4 +166,4 @@ router_settings_error: >-
      if not router_present and asked else
      'group_vars/all/local.yml sets ' ~ given | join(', ') ~ ' but no opnsense_address, which usually means it is '
      ~ 'misspelt. Correct it, or delete the router section to leave the router alone.'
-     if not router_present and given else '' }}
+     if not router_present and given else dhcp | join(' ') }}

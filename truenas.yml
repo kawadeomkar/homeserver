@@ -35,6 +35,12 @@
         fail_msg: "{{ timemachine_settings_error | join(' ') }}"
         quiet: true
       tags: [always]
+    - name: Refuse an incomplete Windows backups section
+      ansible.builtin.assert:
+        that: windowsbackup_settings_error | length == 0
+        fail_msg: "{{ windowsbackup_settings_error | join(' ') }}"
+        quiet: true
+      tags: [always]
     - name: Say why the NAS is skipped
       ansible.builtin.debug:
         msg: >-

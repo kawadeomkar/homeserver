@@ -115,11 +115,7 @@ def image_by_digest(image):
     containerd drops the tag of a <name>:<tag>@<digest> it pulls, and talosctl upgrade (1.14) pulls the image, then
     asks the node for it by the reference it was given, which the node then cannot find. A reference without a
     digest is left as it is."""
-    name, at, digest = str(image).partition("@")
-    if not at:
-        return name
-    repository, _, last = name.rpartition("/")
-    return f"{repository}{'/' if repository else ''}{last.split(':', 1)[0]}@{digest}"
+    return re.sub(r":[^:/@]+@", "@", str(image), count=1)
 
 
 class FilterModule:

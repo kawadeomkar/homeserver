@@ -493,6 +493,7 @@ def test_what_needs_attention_and_the_exit_code():
         "admin",
         "vms",
         "nas",
+        "router",
         "storage",
         "cluster",
         "apps",
@@ -554,7 +555,7 @@ def test_types_narrow_the_report():
     model = fs.report({"proxmox": found()}, SETUP, ["storage"])
     assert model["types"] == ["storage"] and model["attention"] == []
     assert fs.unknown_types(["vms", "apps", "nas", "disks"]) == ["disks"]
-    assert fs.types_shown([]) == ["admin", "vms", "nas", "storage", "cluster", "apps", "tailscale", "backups"]
+    assert fs.types_shown([]) == ["admin", "vms", "nas", "router", "storage", "cluster", "apps", "tailscale", "backups"]
     assert fs.types_shown(["storage", "vms"]) == ["vms", "storage"]
 
 
@@ -575,9 +576,13 @@ def test_each_source_is_said_by_the_host_that_reads_it():
 
 
 def test_each_host_reads_only_what_the_sections_shown_need():
-    every = ["proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas"]
+    every = ["proxmox", "tailscale", "tailnet_dns", "cluster", "etcd_snapshots", "probes", "nas", "router"]
     assert fs.sources([]) == every
     assert fs.sources(["nas"]) == ["nas"]
+    # The router's leases name a reserved machine without one that is a stopped VM, from the Proxmox host's VMs.
+    assert fs.sources(["router"]) == ["proxmox", "router"]
+    assert fs.host_reads("router", ["router"]) == ["router"] and fs.host_reads("router", ["nas"]) == []
+    assert fs.host_reads("proxmox", ["router"]) == ["proxmox"] and fs.host_reads("cluster", ["router"]) == []
     assert fs.sources(["admin"]) == ["tailscale"]
     assert fs.sources(["backups"]) == ["proxmox", "etcd_snapshots"]
     # The cluster's TLS line comes from the probes, which ask only when the apps are shown.
@@ -633,7 +638,8 @@ def test_the_text_says_what_matters():
     lines = out.splitlines()
     attention = lines.index("ATTENTION  0 problems · 3 to do")
     assert attention > next(i for i, line in enumerate(lines) if line.startswith("STORAGE"))
-    assert lines[attention - 1] == "" and lines[-2] == "" and lines[-1].startswith("exit 0 · ")
+    assert lines[attention - 1] == "" and lines[-3] == "" and lines[-2].startswith("sections: ")
+    assert lines[-1].startswith("exit 0 · ")
     assert "→ qm reboot 301" in out and "→ just deploy proxmox" in out
     assert "VMS  pve · Proxmox VE 9.2.21 at 192.0.2.20 · kernel 7.0.14-22-pve · up 13 d" in out
     assert "/mnt/data 4.9 / 30" in out and "Home Assistant OS 18.3" in out
@@ -644,7 +650,7 @@ def test_the_text_says_what_matters():
     assert "the host's view: ballooning is off" in out
     assert "disks 68 of 68 GiB budgeted" in out
     assert out.rstrip().endswith(
-        "exit 0 · nothing is wrong · sections: admin vms nas storage cluster apps tailscale backups · --json"
+        "sections: admin vms nas router storage cluster apps tailscale backups · --json\nexit 0 · nothing is wrong"
     )
 
 
@@ -694,7 +700,7 @@ def test_the_text_of_a_host_not_read():
     out = fs.text(fs.report({"proxmox": {"unread": "it did not answer"}}, SETUP), False)
     assert "ATTENTION  1 problem · 0 to do" in out and "could not be read: it did not answer" in out
     assert "VMS" not in out and out.rstrip().endswith(
-        "exit 2 · 1 source not read · sections: admin vms nas storage cluster apps tailscale backups · --json"
+        "sections: admin vms nas router storage cluster apps tailscale backups · --json\nexit 2 · 1 source not read"
     )
 
 
@@ -1599,6 +1605,8 @@ NAS_COMMANDS = {
     "nas_clients": "who holds the address",
     "time_machine": "look on the Mac",
     "time_machine_quota": "raise quota_gib",
+    "windows_backup": "look on the PC",
+    "windows_backup_quota": "raise the PC's quota_gib",
 }
 HOURLY = {"minute": "0", "hour": "*", "dom": "*", "month": "*", "dow": "*"}
 DAILY = {"minute": "0", "hour": "0", "dom": "*", "month": "*", "dow": "*"}
@@ -1660,9 +1668,9 @@ def temperatures(**changed):
 
 
 def disk_details():
-    """disk.details' disks as truenas_info keeps them, each with the serial and model the report never shows."""
+    """disk.details' disks, each with a serial and a model, which truenas_info leaves out, and the report would too."""
     return [
-        {"name": name, "serial": SERIAL, "model": MODEL, "size": TIB, "imported_zpool": pool, "exported_zpool": None}
+        {"name": name, "serial": SERIAL, "model": MODEL, "imported_zpool": pool}
         for pool, names in POOL_DISKS.items()
         for name in names
     ]
@@ -1679,7 +1687,7 @@ def nfs_clients(*addresses):
 def port(name, up=True, media="10000Mb/s Twisted Pair", mtu=1500, kind="PHYSICAL"):
     """An interface as truenas_info reads it from interface.query; a port that is down has no speed."""
     link = "LINK_STATE_UP" if up else "LINK_STATE_DOWN"
-    return {"name": name, "aliases": [], "addresses": [], "link_state": link, "type": kind, "mtu": mtu, "media": media}
+    return {"name": name, "addresses": [], "link_state": link, "type": kind, "mtu": mtu, "media": media}
 
 
 # Two ports, both up: one at 2.5 Gb/s, one at 1 Gb/s.
@@ -1741,7 +1749,7 @@ def configured(*shares, retired=()):
     return [{"share": share, "retired": share in retired} for share in shares]
 
 
-def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, **more):
+def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, pc_backups=(), **more):
     """What truenas_info returns with status, as roles/truenas's status entry point registers it: the ports, the disks
     (with their serials and models) and the shares beside the health, which `health` changes. The disks' temperatures
     and the NFS clients read, none of them, and the NAS's clock and this machine's alike."""
@@ -1771,6 +1779,7 @@ def nas_state(pools=None, alerts=(), tasks=None, backups=(), health=None, **more
             if tasks is None
             else tasks,
             "time_machine": list(backups),
+            "veeam_backups": list(pc_backups),
             "datetime": iso(NAS_NOW),
             "read_at": iso(NAS_NOW),
             "temperatures": temperatures(),
@@ -1793,12 +1802,14 @@ NAS_SERVICES = {
 NAS_MACHINES = {"192.0.2.20": "the Proxmox host", "192.0.2.30": "homeserver-cp-1", "192.0.2.31": "homeserver-worker-1"}
 
 
-def nas_report(state=None, types=(), release="25.10", configured_macs=(), services=None, known=None, **found):
-    """The report of the NAS beside a Proxmox host that holds nothing to report, with the Macs configured, and the
-    services and machines of this setup when given."""
+def nas_report(
+    state=None, types=(), release="25.10", configured_macs=(), services=None, known=None, configured_pcs=(), **found
+):
+    """The report of the NAS beside a Proxmox host that holds nothing to report, with the Macs and the PCs configured,
+    and the services and machines of this setup when given."""
     state = nas_state() if state is None else state
     return fs.report(
-        {"proxmox": {}, "nas": fs.nas(state, release, configured_macs, services, known), **found},
+        {"proxmox": {}, "nas": fs.nas(state, release, configured_macs, services, known, pcs=configured_pcs), **found},
         NAS_SETUP,
         types,
         now=NAS_NOW,
@@ -2129,9 +2140,9 @@ def test_a_backup_in_good_order_asks_for_nothing_and_shows_on_a_line():
     assert " Macs       tm-laptop backed up 2 h ago, 0.4 / 2.0 TiB, snapshots 20 GiB · tm-old retired" in out, out
 
 
-def test_without_smb_shares_the_report_has_no_smb_or_macs_line():
+def test_without_smb_shares_the_report_has_no_smb_macs_or_pcs_line():
     out = fs.text(nas_report(), False)
-    assert " SMB " not in out and " Macs " not in out
+    assert " SMB " not in out and " Macs " not in out and " PCs " not in out
 
 
 @pytest.mark.parametrize(
@@ -2311,6 +2322,160 @@ def test_a_retired_mac_is_never_late_or_full_whatever_its_share(enabled):
     assert model["exit"] == 0
     lines = fs.text(model, False).splitlines()
     assert f" Macs       tm-laptop retired{', share enabled' if enabled else ''}" in lines, lines
+
+
+def pc_backup(
+    name="wb-desktop",
+    used=300,
+    quota=1024,
+    snapshots=20,
+    last_backup="2026-10-20T22:00:00+00:00",
+    enabled=True,
+    read=True,
+):
+    """A PC's share's backup as truenas_info's status reads it, sizes in GiB: never read when its share is disabled."""
+    return {
+        "name": name,
+        "enabled": enabled,
+        "dataset": f"persistent/windowsbackup/{name.removeprefix('wb-')}",
+        "dataset_found": True,
+        "used": used * 2**30,
+        "quota": quota * 2**30,
+        "snapshots_used": snapshots * 2**30,
+        "read": read and enabled,
+        "last_backup": last_backup if read and enabled else None,
+    }
+
+
+def pcs(*backups, mac_backups=(), smb="RUNNING"):
+    """The NAS with the PCs' backups, and the Macs' when given, each one's share, and the SMB service."""
+    services = {"nfs": {"enable": True, "state": "RUNNING"}, "cifs": {"enable": smb == "RUNNING", "state": smb}}
+    shares = [{"name": b["name"], "purpose": "TIMEMACHINE_SHARE", "enabled": b["enabled"]} for b in mac_backups]
+    shares += [{"name": b["name"], "purpose": "DEFAULT_SHARE", "enabled": b["enabled"]} for b in backups]
+    return nas_state(backups=mac_backups, pc_backups=backups, services=services, smb_shares=shares)
+
+
+# desktop, a PC that backs up, as the configuration has it.
+DESKTOP = configured("wb-desktop")
+
+
+def test_a_pcs_backup_in_good_order_asks_for_nothing_and_shows_on_a_line():
+    """A retired PC is the configuration's: its share is disabled, and the module reads no file of it."""
+    old = pc_backup("wb-old", enabled=False)
+    model = nas_report(pcs(pc_backup(), old), configured_pcs=configured("wb-desktop", "wb-old", retired=["wb-old"]))
+    assert model["attention"] == [] and model["exit"] == 0
+    keys = ("name", "configured", "retired", "share_found", "enabled", "dataset_found", "read", "ago")
+    assert [tuple(b[key] for key in keys) for b in model["nas"]["windows_backups"]] == [
+        ("wb-desktop", True, False, True, True, True, True, 2 * 3600),
+        ("wb-old", True, True, True, False, True, False, None),
+    ]
+    out = fs.text(model, False)
+    assert " SMB        running · 1 share" in out, out
+    line = " PCs        wb-desktop backup written 2 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-old retired"
+    assert line in out, out
+    assert " Macs " not in out and model["nas"]["time_machine"] == []
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        pytest.param(
+            pcs(pc_backup(used=850)),
+            (
+                "todo",
+                "wb-desktop",
+                "its backup is 83% of its quota: 0.8 / 1.0 TiB, its snapshots 20 GiB",
+                "raise the PC's quota_gib",
+            ),
+            id="quota-80",
+        ),
+        pytest.param(
+            pcs(pc_backup(used=950, snapshots=400)),
+            (
+                "problem",
+                "wb-desktop",
+                "its backup is 93% of its quota: 0.9 / 1.0 TiB, its snapshots 400 GiB",
+                "raise the PC's quota_gib",
+            ),
+            id="quota-90",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup="2026-10-10T00:00:00+00:00")),
+            ("todo", "wb-desktop", "its newest Veeam backup file was written 11 d ago", "look on the PC"),
+            id="late",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup="2026-10-11T00:00:00+00:00")),
+            ("todo", "wb-desktop", "its newest Veeam backup file was written 10 d ago", "look on the PC"),
+            id="late-exactly-10-days",
+        ),
+        pytest.param(
+            pcs(pc_backup(last_backup=None)),
+            ("todo", "wb-desktop", "no Veeam backup has been written to it yet", "look on the PC"),
+            id="none-yet",
+        ),
+        pytest.param(
+            pcs(pc_backup(enabled=False)),
+            ("problem", "wb-desktop", "its share is disabled, so the PC cannot back up", "just deploy truenas"),
+            id="share-disabled",
+        ),
+        pytest.param(
+            pcs(),
+            ("todo", "wb-desktop", "the NAS has no share of this name yet", "just deploy truenas"),
+            id="no-share",
+        ),
+        pytest.param(
+            pcs(pc_backup(read=False) | {"dataset_found": False, "used": None, "quota": None, "snapshots_used": None}),
+            (
+                "problem",
+                "wb-desktop",
+                "its dataset persistent/windowsbackup/desktop is missing, so the PC cannot back up",
+                "just deploy truenas",
+            ),
+            id="no-dataset",
+        ),
+    ],
+)
+def test_what_a_pcs_backup_needs(state, expected):
+    """desktop is a PC the configuration has, not retired: the Macs' rules, in the PCs' words."""
+    model = nas_report(state, configured_pcs=DESKTOP)
+    assert attention(model) == [expected]
+    assert model["exit"] == (1 if expected[0] == "problem" else 0)
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["share-disabled", "share-enabled"])
+def test_a_retired_pc_is_never_late_or_full_whatever_its_share(enabled):
+    retired = pc_backup(used=1000, last_backup="2026-01-01T00:00:00+00:00", enabled=enabled)
+    model = nas_report(pcs(retired), configured_pcs=configured("wb-desktop", retired=["wb-desktop"]))
+    text = "the PC is retired, but its share is still enabled"
+    assert attention(model) == ([("todo", "wb-desktop", text, "just deploy truenas")] if enabled else [])
+    assert f" PCs        wb-desktop retired{', share enabled' if enabled else ''}" in fs.text(model, False)
+
+
+def test_a_pcs_files_not_read_leave_its_age_unknown_never_missing():
+    """The read of a PC's files failed: among the reads that failed, the PC neither late nor without a backup, its
+    line saying the age was not read, and its quota still judged from its dataset."""
+    why = "filesystem.listdir: [EPERM] Not authorized"
+    state = pcs(pc_backup(used=850, read=False))
+    state["status"]["unread"] = {"veeam_backups": why}
+    model = nas_report(state, configured_pcs=DESKTOP)
+    assert [a[2] for a in attention(model)] == ["its backup is 83% of its quota: 0.8 / 1.0 TiB, its snapshots 20 GiB"]
+    assert model["nas"]["errors"] == [f"the PCs' newest backups: {why}"]
+    out = fs.text(model, False)
+    assert " PCs        wb-desktop age not read, 0.8 / 1.0 TiB, snapshots 20 GiB" in out, out
+    assert "no backup yet" not in out
+    assert dict(fs.blocks(model))["errors"] == [f" not read: the PCs' newest backups: {why}", ""]
+
+
+def test_the_macs_line_comes_before_the_pcs_line():
+    state = pcs(pc_backup(last_backup="2026-10-01T00:00:00+00:00"), mac_backups=[backup()])
+    model = nas_report(state, configured_macs=LAPTOP, configured_pcs=DESKTOP)
+    lines = fs.text(model, False).splitlines()
+    macs = lines.index(" Macs       tm-laptop backed up 2 h ago, 0.4 / 2.0 TiB, snapshots 20 GiB")
+    assert lines[macs + 1] == " PCs        wb-desktop backup written 20 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB"
+    assert attention(model) == [
+        ("todo", "wb-desktop", "its newest Veeam backup file was written 20 d ago", "look on the PC")
+    ]
 
 
 def test_the_nas_report_is_json():
@@ -2676,16 +2841,20 @@ def rich_nas():
             "read_at": iso(NAS_NOW),
         },
         alerts=[{"klass": "SMART", "level": "WARNING", "text": "A disk wears out."}],
+        pc_backups=[pc_backup(last_backup="2026-10-01T00:00:00+00:00")],
     )
     state["services"]["ssh"] = {"enable": False, "state": "RUNNING"}
-    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES)
+    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES, pcs=DESKTOP)
 
 
 def unread_nas():
     """A NAS whose temperatures and NFS clients were refused: the reads that failed instead of what they say."""
     why = {"temperatures": "disk.temperatures: [EPERM] x", "nfs_clients": "nfs.get_nfs3_clients: [EPERM] x"}
-    state = nas_state(health={"temperatures": None, "nfs_clients": None, "unread": why})
-    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES)
+    why |= {"veeam_backups": "filesystem.stat: [EPERM] x"}
+    state = nas_state(
+        health={"temperatures": None, "nfs_clients": None, "unread": why}, pc_backups=[pc_backup(read=False)]
+    )
+    return fs.nas(state, "25.10", (), NAS_SERVICES, NAS_MACHINES, pcs=DESKTOP)
 
 
 @pytest.mark.parametrize("nas_found", [rich_nas(), unread_nas()], ids=["every-new-line", "reads-refused"])
@@ -2703,10 +2872,414 @@ def test_just_status_shows_the_nas_as_just_status_nas_does(nas_found, every):
     assert all(line in whole["attention"] for line in alone.get("attention", [])[1:])
     assert all(line in whole.get("errors", []) for line in alone.get("errors", []))
     if nas_found["unexpected_services"]:
-        assert {a["subject"] for a in items} == {"nas", "nfs", "persistent", "nvme3n1"}
-        assert alone_model["counts"]["nas"] == {"problem": 3, "todo": 3}
+        assert {a["subject"] for a in items} == {"nas", "nfs", "persistent", "nvme3n1", "wb-desktop"}
+        assert alone_model["counts"]["nas"] == {"problem": 3, "todo": 4}
     else:
-        assert len(alone["errors"]) == 3
+        assert len(alone["errors"]) == 4
+
+
+# ------------------------------------------------------------------------------------------------- router ---
+# What roles/opnsense's status read returns (library/opnsense_status.py), the shapes its unit tests prove against the
+# fake router's answers (tests/unit/test_opnsense_status.py).
+
+ROUTER_COMMANDS = {
+    "router": "just deploy router",
+    "router_privileges": "just deploy router --tags opnsense_privileges -e opnsense_grant_privileges=true",
+    "router_update": "the router's firmware page (scripts/runbooks/opnsense.md, section 3)",
+    "router_release": "the role's tests against the new series, then opnsense_tested_series",
+    "router_dhcp": "the takeover (scripts/runbooks/opnsense.md, section 8)",
+    "router_backup": "just deploy router -e opnsense_restore=latest, or -e opnsense_backup_accept=true",
+    "inventory": "add its group from inventory.example to inventory",
+}
+REVISION = "config-1792560000.1234.xml"
+
+
+def lease(name, address, leased=(), taken=False):
+    return {"name": name, "address": address, "leased": [{"address": a, "expire": NOW + 3600} for a in leased]} | {
+        "taken": taken
+    }
+
+
+def router_state(**more):
+    """A router after the DHCP takeover (ISC's plugin gone), its last update check three hours ago, every reserved
+    machine at its address and Home Assistant at one from the pool, its newest revision backed up."""
+    return {
+        "api_host": "192.0.2.1",
+        "date": iso(NOW + 2),
+        "read_at": datetime.fromtimestamp(NOW + 1.6, UTC).isoformat(),
+        "version": "26.7.8_2",
+        "release": "26.7.8",
+        "series": "26.7",
+        "plugins": ["os-tailscale"],
+        "updates": {
+            "checked": True,
+            "connection": "ok",
+            "packages": 0,
+            "sets": 0,
+            "needs_reboot": False,
+            "major": "",
+            "latest": "26.7.8_2",
+            "last_check": iso(NOW - 3 * 3600),
+        },
+        "system": {
+            "uptime": 12 * DAY + 3723,
+            "load": [0.21, 0.18, 0.12],
+            "memory": {"total": 8 * GIB, "used": 2 * GIB},
+            "disks": [{"mountpoint": "/", "type": "zfs", "used": 3 * GIB, "available": 97 * GIB}],
+        },
+        "services": {"unbound": "running", "dnsmasq": "running"},
+        "leases": [
+            lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.30"]),
+            lease("homeserver-worker-1", "192.0.2.31", ["192.0.2.31"]),
+            lease("homeassistant", "", ["192.0.2.120"]),
+            lease("truenas", "192.0.2.10", ["192.0.2.10"]),
+        ],
+        "backup": {
+            "router": {"id": REVISION, "time": 1792560000.1234},
+            "stored": {"id": REVISION, "time": 1792560000.1234},
+        },
+        "refused": [],
+        "errors": {},
+    } | more
+
+
+ROUTER_SETUP = {"nas": True, "cluster": True, "home_assistant": True, "router": True}
+
+
+def router_report(state=None, vms=None, tested=("26.7",), dhcp=True, types=("router",)):
+    """The report of the router alone, beside the Proxmox host's VMs by name and state (`vms`), which just status router
+    reads too."""
+    found = {"router": fs.router(router_state() if state is None else state, tested, dhcp)}
+    found["proxmox"] = {
+        "vms": [{"vmid": 300 + i, "name": n, "status": s} for i, (n, s) in enumerate((vms or {}).items())]
+    }
+    model = fs.report(found, ROUTER_SETUP, list(types), "2026-10-21 14:32 PDT", commands=ROUTER_COMMANDS, now=NOW)
+    return model, dict(fs.blocks(model)).get("router", [])
+
+
+def router_items(model):
+    return [(a["level"], a["subject"], a["text"], a["command"]) for a in model["attention"]]
+
+
+def test_the_router_is_read_from_its_status_read():
+    found = fs.router(router_state(), ["26.7"], dhcp=True)
+    assert found["address"] == "192.0.2.1" and found["version"] == "26.7.8_2" and found["series"] == "26.7"
+    # Its Date header two seconds ahead of this machine's clock halfway through the request, whole seconds.
+    assert found["clock_drift"] == 0 and found["isc"] is False and found["dnsmasq"] == "running"
+    assert found["refused"] == [] and found["errors"] == []
+    # Without the LAN's DHCP, neither Dnsmasq nor the leases are judged.
+    without = fs.router(router_state(), ["26.7"], dhcp=False)
+    assert without["dnsmasq"] is None and without["leases"] is None and without["dhcp"] is False
+
+
+def test_a_healthy_router_needs_nothing():
+    model, lines = router_report(vms={"homeserver-cp-1": "running", "homeassistant": "running"})
+    assert model["attention"] == [] and model["exit"] == 0
+    text = "\n".join(lines)
+    assert text.startswith("ROUTER  OPNsense 26.7.8_2 at 192.0.2.1 · up 12 d"), text
+    assert " Updates    none · checked 3 h ago" in text
+    assert " System     load 0.21 0.18 0.12 · memory 25% of 8.0 GiB · / " in text and " 3%" in text
+    assert " Services   Unbound running · Dnsmasq running" in text
+    assert " Leases     homeserver-cp-1 192.0.2.30 · homeserver-worker-1 192.0.2.31 · homeassistant 192.0.2.120" in text
+    assert " Backup     the running revision · made " in text
+
+
+@pytest.mark.parametrize("state", [{"msg": "cannot connect to 192.0.2.1:443: timed out"}, None])
+def test_a_router_not_read_is_a_source_not_read(state):
+    found = {"proxmox": {"vms": []}} | ({} if state is None else {"router": fs.router(state)})
+    model = fs.report(found, ROUTER_SETUP, ["router"], commands=ROUTER_COMMANDS, now=NOW)
+    why = (
+        "the router was not read"
+        if state is None
+        else "the router could not be read: cannot connect to 192.0.2.1:443: timed out"
+    )
+    assert router_items(model) == [("unread", "router", why, "")] and model["exit"] == 2
+    if state is not None:
+        assert dict(fs.blocks(model))["router"][0] == "ROUTER  not read"
+    # Without a router, nothing is missed.
+    assert fs.report({"proxmox": {"vms": []}}, ROUTER_SETUP | {"router": False}, ["router"])["exit"] == 0
+
+
+@pytest.mark.parametrize(
+    ("source", "types", "what"),
+    [
+        ("router", ["router"], "the router"),
+        ("nas", ["nas"], "the NAS"),
+        ("cluster", ["cluster"], "the cluster"),
+        ("proxmox", ["vms"], "the Proxmox host"),
+    ],
+)
+def test_a_source_the_inventory_has_no_host_for_says_so(source, types, what):
+    """An inventory made before the router group has no host for it: with opnsense_address set, the router is not read,
+    and the report says why rather than only that it was not."""
+    found = {} if source == "proxmox" else {"proxmox": {"vms": []}}
+    hosts = {"proxmox": ["homeserver"], "cluster": ["homeserver-cp-1"], "nas": ["truenas"], "router": ["opnsense"]}
+    model = fs.report(found, ROUTER_SETUP, types, commands=ROUTER_COMMANDS, now=NOW, hosts=hosts | {source: []})
+    text = f"{what} was not read: the inventory has no host for it"
+    assert [a for a in router_items(model) if a[:2] == ("unread", source)] == [
+        ("unread", source, text, ROUTER_COMMANDS["inventory"])
+    ]
+    # A host that reads it, and left nothing, is the plain case.
+    model = fs.report(found, ROUTER_SETUP, types, commands=ROUTER_COMMANDS, now=NOW, hosts=hosts)
+    assert [a for a in router_items(model) if a[:2] == ("unread", source)] == [
+        ("unread", source, f"{what} was not read", "")
+    ]
+
+
+def test_a_release_outside_the_tested_series_is_said():
+    """roles/opnsense changes the router's DNS and DHCP only on a series it was tested on (opnsense_tested_series)."""
+    state = router_state(version="27.1.2", series="27.1")
+    model, _ = router_report(state)
+    text = "the router runs OPNsense 27.1.2, of a series roles/opnsense was not tested on (26.7), "
+    text += "so just deploy router changes neither its DNS records nor its DHCP"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_release"])]
+    assert router_report(state, tested=("26.7", "27.1"))[0]["attention"] == []
+    assert router_report(state, tested=())[0]["attention"] == []
+
+
+def test_a_refused_privilege_names_what_is_not_read_and_how_to_grant_it():
+    state = router_state(
+        system=None, refused=[{"privilege": "Lobby: Dashboard", "parts": ["uptime", "memory", "disks"]}]
+    )
+    model, lines = router_report(state)
+    text = "the router's API key lacks Lobby: Dashboard, so its uptime, memory and disks are not read"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_privileges"])]
+    assert " Not read   uptime, memory and disks: its key lacks Lobby: Dashboard" in lines
+    assert not [line for line in lines if line.lstrip().startswith("System")]
+    assert lines[0] == "ROUTER  OPNsense 26.7.8_2 at 192.0.2.1"
+
+
+def test_a_refused_privilege_on_an_untested_series_names_no_grant_that_refuses():
+    """roles/opnsense's privilege stage refuses a grant on a series it was not tested on, so the report names no grant
+    there: the release's own item says what comes first."""
+    refused = [{"privilege": "Lobby: Dashboard", "parts": ["uptime", "memory", "disks"]}]
+    model, _ = router_report(router_state(version="27.1.2", series="27.1", system=None, refused=refused))
+    text = "the router's API key lacks Lobby: Dashboard, so its uptime, memory and disks are not read, and just deploy "
+    text += "router grants it only once the series is tested"
+    assert [item for item in router_items(model) if "Lobby" in item[2]] == [("todo", "router", text, "")]
+    assert [item[3] for item in router_items(model)] == [ROUTER_COMMANDS["router_release"], ""]
+
+
+@pytest.mark.parametrize(
+    ("updates", "line", "items"),
+    [
+        ({"checked": False, "latest": "26.7.8_2"}, " Updates    not checked since it booted", []),
+        (
+            {"packages": 3, "major": "27.1"},
+            " Updates    3 waiting · OPNsense 27.1 offered · checked 3 h ago",
+            [("todo", "router", "3 updates wait on the router, found 3 h ago", "router_update")],
+        ),
+        (
+            {"packages": 0, "sets": 1, "last_check": ""},
+            " Updates    1 waiting",
+            [("todo", "router", "1 update waits on the router", "router_update")],
+        ),
+        (
+            {"connection": "unresolved"},
+            " Updates    check failed: mirror unresolved · checked 3 h ago",
+            [("todo", "router", "the router's last update check failed: its mirror is unresolved", "router_update")],
+        ),
+    ],
+    ids=["never-checked", "packages", "sets-no-time", "check-failed"],
+)
+def test_what_the_last_update_check_found(updates, line, items):
+    state = router_state()
+    state["updates"] = updates if "latest" in updates else state["updates"] | updates
+    model, lines = router_report(state)
+    assert line in lines, lines
+    assert router_items(model) == [(lvl, s, t, ROUTER_COMMANDS[c]) for lvl, s, t, c in items]
+
+
+@pytest.mark.parametrize(
+    ("used", "level"), [(79, None), (80, "todo"), (89, "todo"), (90, "problem")], ids=["79", "80", "89", "90"]
+)
+def test_a_file_system_filling_up(used, level):
+    state = router_state()
+    state["system"]["disks"].append(
+        {"mountpoint": "/var/log", "type": "tmpfs", "used": used * GIB, "available": (100 - used) * GIB}
+    )
+    model, _ = router_report(state)
+    expected = (
+        [] if level is None else [(level, "router", f"the router's /var/log is {used}% full: {used} / 100 GiB", "")]
+    )
+    assert router_items(model) == expected
+
+
+@pytest.mark.parametrize(("drift", "item"), [(59, None), (-59, None), (60, "1 m ahead of"), (-61, "1 m behind")])
+def test_the_routers_clock_against_this_machines(drift, item):
+    state = router_state(date=iso(NOW + drift), read_at=iso(NOW))
+    model, lines = router_report(state)
+    if item is None:
+        assert model["attention"] == []
+        return
+    words = item.replace("1 m", f"{abs(drift)} s")
+    assert router_items(model) == [("todo", "router", f"the router's clock is {words} this machine's", "")]
+    assert any(f"clock {abs(drift)} s {'ahead' if drift > 0 else 'behind'}" in line for line in lines)
+
+
+def test_unbound_not_running_is_a_problem():
+    state = router_state(services={"unbound": "stopped", "dnsmasq": "running"})
+    model, lines = router_report(state)
+    text = "Unbound is stopped on the router, so the LAN's names do not resolve"
+    assert router_items(model) == [("problem", "router", text, "just deploy router")] and model["exit"] == 1
+    assert " Services   Unbound stopped · Dnsmasq running" in lines
+
+
+def test_before_the_takeover_isc_serves_and_no_lease_is_judged():
+    state = router_state(plugins=["os-isc-dhcp"], services={"unbound": "running", "dnsmasq": "disabled"})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30")]
+    model, lines = router_report(state)
+    text = "ISC's DHCP still serves the LAN: its takeover by Dnsmasq is not done"
+    assert router_items(model) == [("todo", "router", text, ROUTER_COMMANDS["router_dhcp"])]
+    assert " Services   Unbound running · ISC's DHCP serves the LAN" in lines
+    assert " Leases     none yet, until the DHCP takeover" in lines
+
+
+def test_an_idle_isc_plugin_beside_a_running_dnsmasq_judges_the_leases():
+    """A takeover whose removal of os-isc-dhcp failed leaves the plugin installed beside a running Dnsmasq, the one way
+    roles/opnsense gets there, since it refuses every other run while the plugin is installed: Dnsmasq then serves the
+    LAN, and its leases are what matters. 2026-12-29's case must still be a problem."""
+    state = router_state(plugins=["os-isc-dhcp"])
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.130"])]
+    model, lines = router_report(state, vms={"homeserver-cp-1": "running"})
+    text = "the router leases it 192.0.2.130, not its reserved 192.0.2.30"
+    assert router_items(model) == [("problem", "homeserver-cp-1", text, "just deploy router")] and model["exit"] == 1
+    assert " Services   Unbound running · Dnsmasq running" in lines
+    assert " Leases     homeserver-cp-1 192.0.2.130, not 192.0.2.30" in lines
+
+
+def test_dnsmasq_stopped_after_the_takeover_is_a_problem_and_judges_no_lease():
+    state = router_state(services={"unbound": "running", "dnsmasq": "stopped"})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30")]
+    model, lines = router_report(state)
+    text = "Dnsmasq is stopped on the router, so the LAN's DHCP leases nothing"
+    assert router_items(model) == [("problem", "router", text, "just deploy router")]
+    assert " Leases     homeserver-cp-1 no lease" in lines
+
+
+def test_a_reserved_machine_leased_elsewhere_or_its_address_taken_is_a_problem():
+    """What happened on 2026-12-29: the router leased both nodes new addresses, and the cluster's API only timed out."""
+    state = router_state()
+    state["leases"] = [
+        lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.117"]),
+        lease("homeserver-worker-1", "192.0.2.31", ["192.0.2.118"], taken=True),
+        lease("homeassistant", "", ["192.0.2.120"]),
+    ]
+    model, lines = router_report(state, vms={"homeserver-cp-1": "running", "homeserver-worker-1": "running"})
+    assert router_items(model) == [
+        (
+            "problem",
+            "homeserver-cp-1",
+            "the router leases it 192.0.2.117, not its reserved 192.0.2.30",
+            "just deploy router",
+        ),
+        (
+            "problem",
+            "homeserver-worker-1",
+            "the router leases it 192.0.2.118, not its reserved 192.0.2.31",
+            "just deploy router",
+        ),
+        ("problem", "homeserver-worker-1", "its reserved address 192.0.2.31 is leased to another machine", ""),
+    ]
+    assert model["exit"] == 1
+    text = "\n".join(lines)
+    assert "homeserver-cp-1 192.0.2.117, not 192.0.2.30" in text
+    assert "homeserver-worker-1 192.0.2.118, not 192.0.2.31, which another machine holds" in text
+
+
+def test_the_lease_line_keeps_to_the_reports_width():
+    """The longest phrase, a machine leased elsewhere whose reserved address another holds, with the longest names and
+    addresses a home LAN has, wraps between its parts rather than past the report's width."""
+    state = router_state()
+    state["leases"] = [
+        lease(f"homeserver-worker-{n}-long-name", f"198.51.100.{200 + n}", [f"198.51.100.{100 + n}"], taken=True)
+        for n in range(3)
+    ]
+    _, lines = router_report(state)
+    assert max(len(line) for line in lines) <= fs.WIDTH, lines
+    text = "\n".join(lines)
+    assert "homeserver-worker-2-long-name 198.51.100.102, not 198.51.100.202" in text, text
+
+
+def test_a_reserved_machine_without_a_lease_is_a_thing_to_do_only_while_its_vm_runs():
+    """A running VM without a lease is a thing to do, a stopped one is only shown. A reserved machine that is no VM of
+    this setup's, the NAS or the Proxmox host, keeps the static address its reservation also holds and never asks
+    the DHCP, so having no lease is how it should be: shown dim, never a thing to do (they are read in the same run)."""
+    state = router_state()
+    state["leases"] = [
+        lease("homeserver-cp-1", "192.0.2.30"),
+        lease("homeserver-worker-1", "192.0.2.31"),
+        lease("truenas", "192.0.2.10"),
+        lease("pve", "192.0.2.2"),
+    ]
+    vms = {"homeserver-cp-1": "stopped", "homeserver-worker-1": "running"}
+    model, lines = router_report(state, vms=vms)
+    assert router_items(model) == [
+        ("todo", "homeserver-worker-1", "its VM runs, but the router has leased it no address", ""),
+    ]
+    text = "\n".join(lines)
+    assert "homeserver-cp-1 no lease, VM stopped" in text
+    assert "truenas no lease" in text and "pve no lease" in text
+    colored = "\n".join(dict(fs.blocks(model, color=True))["router"])
+    assert colored.count("\x1b[33m no lease") == 1, colored
+
+
+@pytest.mark.parametrize(
+    ("backup", "line", "item", "command"),
+    [
+        ({"stored": None}, " Backup     none yet", "the router's configuration has no backup yet", "router"),
+        (
+            {"stored": {"id": "config-1792500000.xml", "time": 1792500000.0, "in_history": True}},
+            " Backup     older than the running revision · made 19 h ago",
+            "the router's configuration changed since its newest backup",
+            "router",
+        ),
+        (
+            {"stored": {"id": "config-1792500000.xml", "time": 1792500000.0, "in_history": False}},
+            " Backup     not in the router's history · made 19 h ago",
+            "the router's history no longer holds its newest backup: it was restored or reinstalled since, or it has "
+            "made more revisions than it keeps, and just deploy router refuses to back it up",
+            "router_backup",
+        ),
+    ],
+    ids=["none", "changed", "diverged"],
+)
+def test_the_routers_backup_against_its_running_revision(backup, line, item, command):
+    """A router whose history lacks the newest backup is one the role's backup stage refuses (diverged), so the report
+    names the restore or the acceptance that stage names, never a just deploy router that refuses."""
+    state = router_state()
+    state["backup"] = state["backup"] | backup
+    model, lines = router_report(state)
+    assert line in lines
+    assert router_items(model) == [("todo", "router", item, ROUTER_COMMANDS[command])]
+
+
+def test_a_read_that_failed_is_said_among_the_reads_that_failed():
+    state = router_state(errors={"disks": "GET /api/diagnostics/system/system_disk: timed out"})
+    state["system"]["disks"] = None
+    model, _ = router_report(state)
+    assert dict(fs.blocks(model))["errors"] == [
+        " not read: the router's disks: GET /api/diagnostics/system/system_disk: timed out",
+        "",
+    ]
+
+
+def test_just_status_shows_the_router_as_just_status_router_does():
+    """The union of sections: the router's block, its items and counts are the same alone and with every section."""
+    state = router_state(updates={"checked": False, "latest": ""})
+    state["leases"] = [lease("homeserver-cp-1", "192.0.2.30", ["192.0.2.117"])]
+    found = everything() | {"router": fs.router(state, ["26.7"], dhcp=True)}
+    alone, alone_model = blocks_of(found, ["router"])
+    whole, whole_model = blocks_of(found, [])
+    assert alone["router"] == whole["router"]
+    items = alone_model["attention"]
+    assert items and [a for a in whole_model["attention"] if a in items] == items
+    assert alone_model["counts"]["router"] == whole_model["counts"]["router"] == {"problem": 1, "todo": 0}
+
+
+def test_the_setup_line_names_the_router():
+    model = fs.report({}, {"nas": False, "router": True}, ["admin"])
+    assert dict(fs.blocks(model))["head"][0].endswith(" · Proxmox only + router")
 
 
 # ------------------------------------------------------------------------------------------------ backups ---
@@ -3036,9 +3609,15 @@ def test_the_backups_report_is_json():
 # ------------------------------------------------------------------------------------------ Tailscale ---
 
 ROUTE = "192.0.2.0/24"
+# The LAN's prefix one bit wider, as the host advertises it.
+WIDE = "192.0.2.0/23"
 SUFFIX = "tail0example" + ".ts.net"
 TAILNET_IPV4 = ".".join(["100", "64", "0", "20"])
+# A Mac's that backs up over the tailnet, built: the leak checks refuse a CGNAT address written out.
+MAC_TAILNET_IPV4 = ".".join(["100", "64", "0", "30"])
 TAILSCALE_COMMANDS = {
+    "tailnet_policy": "just deploy tailnet",
+    "tailnet_policy_check": "just check tailnet",
     "tailscale": "just deploy proxmox",
     "tailscale_login": "an auth key in the vault, then just deploy proxmox",
     "split_dns": "the admin console's DNS page",
@@ -3056,6 +3635,7 @@ def tail_state(routes=(ROUTE,), served=True, **more):
     """What roles/proxmox_tailscale's status entry point records for a subnet router that is as configured."""
     state = {
         "wanted_routes": list(routes),
+        "guard_routes": list(routes),
         "wanted_tags": ["tag:homeserver"],
         "guard_hosts": ["192.0.2.10"],
         "guard_allow": ["tcp/443"],
@@ -3188,6 +3768,36 @@ def test_tailnet_clients_outside_the_allowlist():
     assert "clients arrive as 192.0.2.20, outside the allowlist" in fs.text(model, False)
 
 
+def test_a_guard_that_lets_a_mac_through_to_the_nas():
+    """A Mac that backs up over the tailnet: the guard lets its tailnet address alone through to the NAS's SMB, which
+    the Guard line names after the port every client may reach, and as configured, nothing is left to do."""
+    allow_from = {"192.0.2.10": [f"tcp/445 from {MAC_TAILNET_IPV4}"]}
+    guard = tail_state()["guard"] | {"allow_from": allow_from}
+    model = tail_report(tail_state(guard=guard, guard_allow_from=allow_from))
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    out = fs.text(model, False)
+    assert (
+        f" Guard      loaded · guards 192.0.2.10 (tcp/443, tcp/445 from {MAC_TAILNET_IPV4} only) · forwarding on" in out
+    )
+
+
+def test_a_route_advertised_wider_than_the_guard_forwards():
+    """The host advertises the LAN one bit wider, and its guard forwards to the LAN's own prefix alone: an address in
+    the rest of the wider prefix is outside the routes, a page's and Traefik's alike, and one on the LAN is not."""
+    other_half = ".".join(["192", "0", "3", "1"])
+    state = tail_state(routes=(WIDE,), guard_routes=[ROUTE])
+    state["guard"] = state["guard"] | {"routes": [ROUTE]}
+    model = tail_report(state, admin=[*ADMIN_PAGES, {"name": "Router", "url": f"https://{other_half}"}])
+    out = fs.text(model, False)
+    assert re.search(rf"^ Router +https://{re.escape(other_half)} +outside the routes$", out, re.M), out
+    assert re.search(r"^ Kubernetes API +https://192\.0\.2\.30:6443 +through the route$", out, re.M), out
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    outside = fs._tailscale_model(state, ADMIN_PAGES, other_half, "homeserver.internal", "", None)["reach"]
+    inside = fs._tailscale_model(state, ADMIN_PAGES, "192.0.2.40", "homeserver.internal", "", None)["reach"]
+    assert (outside["state"], outside["address"]) == ("outside", other_half)
+    assert (inside["state"], inside["route"]) == ("served", WIDE)
+
+
 def test_a_host_on_the_tailnet_without_routes():
     guard = {"loaded": True, "routes": [], "guarded": ["192.0.2.10"], "allow": {"192.0.2.10": ["tcp/443"]}}
     model = tail_report(tail_state(routes=(), guard=guard))
@@ -3253,6 +3863,38 @@ def test_a_host_on_the_tailnet_without_routes():
             ],
         ),
         (
+            {"guard_allow_from": {"192.0.2.10": [f"tcp/445 from {MAC_TAILNET_IPV4}"]}},
+            [
+                (
+                    "todo",
+                    "the tailnet guard on the host is not the one this configuration describes",
+                    "just deploy proxmox",
+                )
+            ],
+        ),
+        (
+            {
+                "routes": (WIDE,),
+                "guard_routes": [ROUTE],
+                "guard": {"loaded": True, "routes": [ROUTE], "guarded": ["192.0.2.10"], "allow": {}},
+            },
+            [],
+        ),
+        (
+            {
+                "routes": (WIDE,),
+                "guard_routes": [ROUTE],
+                "guard": {"loaded": True, "routes": [WIDE], "guarded": ["192.0.2.10"], "allow": {}},
+            },
+            [
+                (
+                    "todo",
+                    "the tailnet guard on the host is not the one this configuration describes",
+                    "just deploy proxmox",
+                )
+            ],
+        ),
+        (
             {"forwarding": False},
             [("problem", f"the host forwards no IPv4, so {ROUTE} leads nowhere", "just deploy proxmox")],
         ),
@@ -3275,6 +3917,9 @@ def test_a_host_on_the_tailnet_without_routes():
         "stopped",
         "guard-not-loaded",
         "guard-differs",
+        "guard-lets-no-mac-through-yet",
+        "advertised-wider-guard-on-the-lan",
+        "guard-lets-the-whole-wider-route-through",
         "forwarding-off",
         "preferences-differ",
         "health-shown-only",
@@ -3298,6 +3943,62 @@ def test_tailscale_that_does_not_answer_in_the_text():
     assert "TAILSCALE  not read: the Proxmox host did not answer" in unread
 
 
+PATH_RELAYED = {"direct": 0, "relayed": {"sfo": 1}, "peer_relay": 0, "idle": 1, "home": "sfo"}
+
+
+# The path makes no claim about the NAT: tailscale netcheck probes from ports of its own, never from tailscaled's.
+@pytest.mark.parametrize(
+    ("path", "port", "line"),
+    [
+        pytest.param(
+            PATH_RELAYED,
+            {"listens": 41641, "wanted": 41641},
+            " Path       1 relayed through DERP sfo · 1 idle · home DERP sfo · port 41641\n",
+            id="relayed",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"direct": 2, "relayed": {}, "idle": 0},
+            {"listens": 41641, "wanted": 41641},
+            " Path       2 direct · home DERP sfo · port 41641\n",
+            id="direct",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"relayed": {}, "idle": 0},
+            {"listens": None, "wanted": 0},
+            " Path       no peer connected · home DERP sfo\n",
+            id="no-peer-no-port",
+        ),
+        pytest.param(
+            PATH_RELAYED | {"relayed": {"fra": 1}, "peer_relay": 1, "idle": 0},
+            {"listens": 0, "wanted": 0},
+            " Path       1 relayed through DERP fra · 1 through a peer relay · home DERP sfo · a random port\n",
+            id="peer-relay",
+        ),
+    ],
+)
+def test_the_path_line_is_information(path, port, line):
+    model = tail_report(tail_state(path=path, port=port))
+    out = fs.text(model, False)
+    assert line in out, out
+    assert "NAT" not in out[out.index(" Path ") :].split("\n")[0], out
+    assert [a for a in model["attention"] if a["subject"] == "tailscale"] == []
+    assert max(len(line) for line in out.splitlines()) <= 100, out
+
+
+def test_a_port_the_router_rule_does_not_name_is_to_do_in_every_view():
+    """The path line and the port's item, the console's own words, in the Tailscale section alone and in the whole
+    report: just status is the union of its sections."""
+    item = {"kind": "port", "text": "tailscaled on the node listens on port 41642 (PORT in /etc/default/tailscaled)"}
+    state = tail_state(path=PATH_RELAYED, port={"listens": 41642, "wanted": 41641}, console=[item])
+    line = " Path       1 relayed through DERP sfo · 1 idle · home DERP sfo\n"
+    line += "            port 41642, not the router rule's 41641\n"
+    for types in (["tailscale"], []):
+        model = tail_report(state, types=types)
+        assert line in fs.text(model, False), fs.text(model, False)
+        found = [(a["level"], a["text"]) for a in model["attention"] if a["subject"] == "tailscale"]
+        assert found == [("todo", item["text"])]
+
+
 def test_no_tailscale_section_when_it_is_off():
     model = tail_report({})
     assert model["tailscale"] is None and "TAILSCALE" not in fs.text(model, False)
@@ -3305,15 +4006,132 @@ def test_no_tailscale_section_when_it_is_off():
     assert "TAILSCALE" not in fs.text(tail_report(types=["apps", "vms"]), False)
 
 
+STAYS = "the next run refuses it until tailscale_policy_extra in group_vars/all/local.yml holds what is meant to stay"
+WRITTEN = "2026-12-30T10:15:00Z"
+
+
+def policy(state, **more):
+    """What roles/tailscale_policy's status entry point records, as group_vars/proxmox/status.yml hands it on."""
+    return {"state": state, "why": "", "changes": 0, "kind": "", "setup": "", "written": "", "lock": None} | more
+
+
+@pytest.mark.parametrize(
+    ("given", "line", "expected"),
+    [
+        (
+            {"state": "render", "path": "~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson"},
+            " Policy     rendered only, to paste: ~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson",
+            [],
+        ),
+        (
+            policy("matches", written=WRITTEN, lock=True),
+            " Policy     matches this configuration · written on 2026-12-30 10:15 UTC · console locked",
+            [],
+        ),
+        (
+            policy("pending", changes=1, written=WRITTEN, lock=False),
+            " Policy     1 change to write · written on 2026-12-30 10:15 UTC · console not locked",
+            [
+                (
+                    "todo",
+                    "the tailnet's policy differs from local.yml's: the next run writes 1 change",
+                    "just deploy tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="edited", written=WRITTEN, lock=True),
+            " Policy     saved in the console since, the next run refuses it · console locked",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was saved in the console since this setup wrote it on 2026-12-30 10:15 UTC: "
+                    f"{STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="edited"),
+            " Policy     saved in the console since, the next run refuses it",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was saved in the console since this setup wrote it: {STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="another", setup="a0c2b533f88e"),
+            " Policy     another setup's (a0c2b533f88e), the next run refuses it",
+            [
+                (
+                    "todo",
+                    f"the tailnet's policy was written by another setup, a0c2b533f88e: {STAYS}",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("refused", kind="unmarked", lock=False),
+            " Policy     written by hand, the next run refuses it · console not locked",
+            [("todo", f"the tailnet's policy was written by hand, not by this project: {STAYS}", "just check tailnet")],
+        ),
+        (
+            policy("invalid", why="tailscale_policy_login is not a login."),
+            " Policy     does not render from local.yml",
+            [
+                (
+                    "problem",
+                    "the tailnet's policy does not render: tailscale_policy_login is not a login.",
+                    "just check tailnet",
+                )
+            ],
+        ),
+        (
+            policy("unread", why="Tailscale's API did not answer for the tailnet's policy: timed out."),
+            " Policy     not read",
+            [
+                (
+                    "unread",
+                    "the tailnet's policy could not be read: Tailscale's API did not answer for the tailnet's policy: "
+                    "timed out.",
+                    "",
+                )
+            ],
+        ),
+    ],
+    ids=["render", "matches", "pending", "edited", "edited-no-backup", "another", "unmarked", "invalid", "unread"],
+)
+def test_the_tailnet_s_policy(given, line, expected):
+    """The Tailscale section's Policy line, and what needs doing about the policy, whatever the node's state."""
+    model = tail_report(tail_state(policy=given))
+    found_items = [(a["level"], a["text"], a["command"]) for a in model["attention"] if "policy" in a["text"]]
+    assert found_items == expected
+    assert model["exit"] == (2 if given["state"] == "unread" else 1 if given["state"] == "invalid" else 0)
+    out = fs.text(model, False)
+    assert line in out.splitlines(), out
+    assert max(len(line) for line in out.splitlines()) <= 100, out
+    # Read from this machine, the policy is shown even when the host's Tailscale does not answer.
+    stopped = fs.text(tail_report(tail_state(running=False, why="it did not answer", policy=given)), False)
+    assert line in stopped.splitlines(), stopped
+
+
+def test_no_policy_line_without_its_read():
+    assert " Policy " not in fs.text(tail_report(), False)
+
+
 # ------------------------------------------------------------------------------------- what is shown when ---
 
-EVERY_SETUP = {"nas": True, "cluster": True, "home_assistant": True}
+EVERY_SETUP = {"nas": True, "cluster": True, "home_assistant": True, "router": True}
 
 
 def everything():
     """Every source's findings, as status_merge puts the hosts' together: the Proxmox host's and its Tailscale, this
-    machine's view of the tailnet's DNS, the cluster's and its etcd snapshots, the probes, the NAS's."""
+    machine's view of the tailnet's DNS, the cluster's and its etcd snapshots, the probes, the NAS's, the router's."""
     return {
+        "router": fs.router(router_state(), ["26.7"], dhcp=True),
         "proxmox": backed_up(),
         "tailscale": tail_state(),
         "tailnet_dns": tailnet_dns({"homeserver.internal.": [{"Addr": "192.0.2.1"}]}),
@@ -3403,7 +4221,7 @@ def test_the_masked_text_has_no_address_and_the_report_keeps_them(color):
 
 def test_the_text_is_its_blocks_in_order():
     blocks, model = blocks_of(everything())
-    sections = ["admin", "vms", "nas", "storage", "cluster", "apps", "tailscale", "backups"]
+    sections = ["admin", "vms", "nas", "router", "storage", "cluster", "apps", "tailscale", "backups"]
     assert list(blocks) == ["head", *sections, "attention", "exit"]
     assert fs.text(model) == "\n".join(line for lines in blocks.values() for line in lines) + "\n"
     assert fs.text(model, True) == "\n".join(line for _, lines in fs.blocks(model, True) for line in lines) + "\n"
@@ -3413,7 +4231,9 @@ def test_the_text_is_its_blocks_in_order():
     assert model["counts"]["nas"] == {"problem": 0, "todo": 1} and list(model["counts"]) == sections
 
 
-@pytest.mark.parametrize("types", [(), ("apps",), ("cluster",), ("vms", "storage"), ("admin", "tailscale"), ("nas",)])
+@pytest.mark.parametrize(
+    "types", [(), ("apps",), ("cluster",), ("vms", "storage"), ("admin", "tailscale"), ("nas",), ("router",)]
+)
 def test_each_section_depends_only_on_its_sources(types):
     """A section is the same whatever the sources it is not worked out from say, read or not: just status's callback
     prints each as soon as its own are read, and the report play's text then has the same. A source no section shown
@@ -3453,3 +4273,4 @@ def test_the_sections_a_setup_can_have():
     assert fs.sections_expected(nothing) == ["admin", "vms", "storage", "tailscale", "backups"]
     assert fs.sections_expected(nothing | {"home_assistant": True}, ["apps", "cluster"]) == ["apps"]
     assert fs.sections_expected(EVERY_SETUP, ["nas", "vms"]) == ["vms", "nas"]
+    assert fs.sections_expected(nothing | {"router": True}, ["router", "nas"]) == ["router"]

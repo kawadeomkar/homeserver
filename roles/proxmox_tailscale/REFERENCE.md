@@ -49,6 +49,16 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_advertise_wider**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: How many bits wider than given each route is advertised; the guard still forwards to the routes as given alone. 0 advertises them as given.
+  
+  
+  
+
   - **proxmox_tailscale_tags**
     - **Required**: false
     - **Type**: list
@@ -105,6 +115,38 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
     - **Default**: []
   
     - **Description**: The ports still reachable on the guarded hosts, each tcp/<port> or udp/<port>.
+  
+  
+  
+
+  - **proxmox_tailscale_guard_allow_from**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+  
+    - **Description**: What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
+  
+  
+  
+    
+  
+
+  - **proxmox_tailscale_port**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: The UDP port tailscaled should listen on, as a rule elsewhere names it; another is reported, never set. 0 checks nothing.
+  
+  
+  
+
+  - **proxmox_tailscale_defaults_file**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: /etc/default/tailscaled
+  
+    - **Description**: tailscaled's environment file, whose PORT and FLAGS its unit passes as --port=${PORT} $FLAGS.
   
   
   
@@ -184,8 +226,8 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 #### Key: status
 
 **Description**: 
-- Reads tailscale status, get and serve status, the guard's nftables table and the node's IPv4 forwarding, and records in proxmox_tailscale_status_state what they say against this configuration, with what only the tailnet's admin console can fix, worked out as the main entry point reports it.
-- tailscale status lists every device and login on the tailnet, and is read under no_log; only the node's own entry is kept. Never fails, and a node that does not answer is recorded as such.
+- Reads tailscale status, get and serve status, the guard's nftables table, the node's IPv4 forwarding and tailscaled's environment file, and records in proxmox_tailscale_status_state what they say against this configuration, with what only the tailnet's admin console can fix, worked out as the main entry point reports it, and how the node reaches its peers, counted.
+- tailscale status lists every device and login on the tailnet, and is read under no_log. Only the node's own entry is kept, with the other devices counted and the DERP regions they relay through. Never fails, and a node that does not answer is recorded as such.
 
 
 **Options**:
@@ -197,6 +239,16 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
     - **Default**: []
   
     - **Description**: The LAN prefixes to advertise, IPv4, in CIDR form, which need proxmox_tailscale_enabled. Empty, the node advertises none.
+  
+  
+  
+
+  - **proxmox_tailscale_advertise_wider**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: How many bits wider than given each route is advertised; the guard still forwards to the routes as given alone. 0 advertises them as given.
   
   
   
@@ -241,6 +293,38 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_guard_allow_from**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+  
+    - **Description**: What one tailnet client alone may also reach on a guarded host, each {source, host, port}: the client's tailnet IPv4 address, one of proxmox_tailscale_guard_hosts, and tcp/<port> or udp/<port>.
+  
+  
+  
+    
+  
+
+  - **proxmox_tailscale_port**
+    - **Required**: false
+    - **Type**: int
+    - **Default**: 0
+  
+    - **Description**: The UDP port tailscaled should listen on, as a rule elsewhere names it; another is reported, never set. 0 checks nothing.
+  
+  
+  
+
+  - **proxmox_tailscale_defaults_file**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: /etc/default/tailscaled
+  
+    - **Description**: tailscaled's environment file, whose PORT and FLAGS its unit passes as --port=${PORT} $FLAGS.
+  
+  
+  
+
 
 
 </details>
@@ -258,22 +342,33 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 |--------------|--------------|-------------|
 | [proxmox_tailscale_enabled](defaults/main.yml#L7)   | bool | `False` |    
 | [proxmox_tailscale_advertise_routes](defaults/main.yml#L10)   | list | `[]` |    
-| [proxmox_tailscale_tags](defaults/main.yml#L12)   | list | `[]` |    
-| [proxmox_tailscale_auth_key](defaults/main.yml#L14)   | str |  |    
-| [proxmox_tailscale_settings](defaults/main.yml#L16)   | dict | `{}` |    
-| [proxmox_tailscale_upgrade](defaults/main.yml#L19)   | bool | `False` |    
-| [proxmox_tailscale_guard_hosts](defaults/main.yml#L22)   | list | `[]` |    
-| [proxmox_tailscale_guard_allow](defaults/main.yml#L24)   | list | `[]` |    
-| [proxmox_tailscale_suite](defaults/main.yml#L27)   | str |  |    
-| [proxmox_tailscale_repository](defaults/main.yml#L29)   | str | `https://pkgs.tailscale.com/stable/debian` |    
-| [proxmox_tailscale_keyring](defaults/main.yml#L31)   | str | `/usr/share/keyrings/tailscale-archive-keyring.gpg` |    
-| [proxmox_tailscale_sources_dir](defaults/main.yml#L33)   | str | `/etc/apt/sources.list.d` |    
-| [proxmox_tailscale_sysctl_file](defaults/main.yml#L35)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
-| [proxmox_tailscale_guard_file](defaults/main.yml#L37)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
-| [proxmox_tailscale_systemd_dir](defaults/main.yml#L39)   | str | `/etc/systemd/system` |    
+| [proxmox_tailscale_advertise_wider](defaults/main.yml#L13)   | int | `0` |    
+| [proxmox_tailscale_tags](defaults/main.yml#L15)   | list | `[]` |    
+| [proxmox_tailscale_auth_key](defaults/main.yml#L17)   | str |  |    
+| [proxmox_tailscale_settings](defaults/main.yml#L19)   | dict | `{}` |    
+| [proxmox_tailscale_upgrade](defaults/main.yml#L22)   | bool | `False` |    
+| [proxmox_tailscale_guard_hosts](defaults/main.yml#L25)   | list | `[]` |    
+| [proxmox_tailscale_guard_allow](defaults/main.yml#L27)   | list | `[]` |    
+| [proxmox_tailscale_guard_allow_from](defaults/main.yml#L30)   | list | `[]` |    
+| [proxmox_tailscale_port](defaults/main.yml#L35)   | int | `0` |    
+| [proxmox_tailscale_defaults_file](defaults/main.yml#L37)   | str | `/etc/default/tailscaled` |    
+| [proxmox_tailscale_suite](defaults/main.yml#L40)   | str |  |    
+| [proxmox_tailscale_repository](defaults/main.yml#L42)   | str | `https://pkgs.tailscale.com/stable/debian` |    
+| [proxmox_tailscale_keyring](defaults/main.yml#L44)   | str | `/usr/share/keyrings/tailscale-archive-keyring.gpg` |    
+| [proxmox_tailscale_sources_dir](defaults/main.yml#L46)   | str | `/etc/apt/sources.list.d` |    
+| [proxmox_tailscale_sysctl_file](defaults/main.yml#L48)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
+| [proxmox_tailscale_guard_file](defaults/main.yml#L50)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
+| [proxmox_tailscale_systemd_dir](defaults/main.yml#L52)   | str | `/etc/systemd/system` |    
 
 
+### Vars
 
+**These are variables with higher priority**
+#### File: vars/main.yml
+
+| Var          | Type         | Value       |
+|--------------|--------------|-------------|
+| [proxmox_tailscale_advertised](vars/main.yml#L5)   | str | `{{ proxmox_tailscale_advertise_routes ¦ proxmox_tailscale_wider(proxmox_tailscale_advertise_wider) }}` |    
 
 
 ### Tasks
@@ -357,6 +452,7 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 | node ¦ Say which preferences differ | ansible.builtin.debug | True |
 | node ¦ Read the node's state after the changes | ansible.builtin.command | True |
 | node ¦ Read Tailscale Serve's configuration | ansible.builtin.command | True |
+| node ¦ Read the port tailscaled listens on | ansible.builtin.slurp | True |
 | node ¦ Say what the admin console must fix, and record it | block | True |
 | node ¦ Report what the admin console must fix | ansible.builtin.debug | False |
 | node ¦ Record what the admin console must fix | ansible.builtin.set_stats | False |
@@ -365,7 +461,7 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
-| status ¦ Read the node's state, preferences, Serve, guard and forwarding, at once | tailscale_read | False |
+| status ¦ Read the node's state, preferences, Serve, guard, forwarding and path, at once | tailscale_read | False |
 | status ¦ Work out what the node says | ansible.builtin.set_fact | False |
 
 
@@ -514,10 +610,11 @@ classDef rescue stroke:#665352,stroke-width:2px;
   node___Set_the_node_s_routes_and_preferences16-->|Task| node___Say_which_preferences_differ17[node   say which preferences differ<br>When: **proxmox tailscale differ   default       length  <br>0**]:::task
   node___Say_which_preferences_differ17-->|Task| node___Read_the_node_s_state_after_the_changes18[node   read the node s state after the changes<br>When: **proxmox tailscale status rc    0**]:::task
   node___Read_the_node_s_state_after_the_changes18-->|Task| node___Read_Tailscale_Serve_s_configuration19[node   read tailscale serve s configuration<br>When: **proxmox tailscale status rc    0**]:::task
-  node___Read_Tailscale_Serve_s_configuration19-->|Block Start| node___Say_what_the_admin_console_must_fix__and_record_it20_block_start_0[[node   say what the admin console must fix  and<br>record it<br>When: **proxmox tailscale status after is not skipped**]]:::block
-  node___Say_what_the_admin_console_must_fix__and_record_it20_block_start_0-->|Task| node___Report_what_the_admin_console_must_fix0[node   report what the admin console must fix]:::task
+  node___Read_Tailscale_Serve_s_configuration19-->|Task| node___Read_the_port_tailscaled_listens_on20[node   read the port tailscaled listens on<br>When: **proxmox tailscale port   int   0**]:::task
+  node___Read_the_port_tailscaled_listens_on20-->|Block Start| node___Say_what_the_admin_console_must_fix__and_record_it21_block_start_0[[node   say what the admin console must fix  and<br>record it<br>When: **proxmox tailscale status after is not skipped**]]:::block
+  node___Say_what_the_admin_console_must_fix__and_record_it21_block_start_0-->|Task| node___Report_what_the_admin_console_must_fix0[node   report what the admin console must fix]:::task
   node___Report_what_the_admin_console_must_fix0-->|Task| node___Record_what_the_admin_console_must_fix1[node   record what the admin console must fix]:::task
-  node___Record_what_the_admin_console_must_fix1-.->|End of Block| node___Say_what_the_admin_console_must_fix__and_record_it20_block_start_0
+  node___Record_what_the_admin_console_must_fix1-.->|End of Block| node___Say_what_the_admin_console_must_fix__and_record_it21_block_start_0
   node___Record_what_the_admin_console_must_fix1-->End
 ```
 
@@ -536,8 +633,8 @@ classDef importRole stroke:#699ba7,stroke-width:2px;
 classDef includeVars stroke:#8e44ad,stroke-width:2px;
 classDef rescue stroke:#665352,stroke-width:2px;
 
-  Start-->|Task| status___Read_the_node_s_state__preferences__Serve__guard_and_forwarding__at_once0[status   read the node s state  preferences  serve<br> guard and forwarding  at once]:::task
-  status___Read_the_node_s_state__preferences__Serve__guard_and_forwarding__at_once0-->|Task| status___Work_out_what_the_node_says1[status   work out what the node says]:::task
+  Start-->|Task| status___Read_the_node_s_state__preferences__Serve__guard__forwarding_and_path__at_once0[status   read the node s state  preferences  serve<br> guard  forwarding and path  at once]:::task
+  status___Read_the_node_s_state__preferences__Serve__guard__forwarding_and_path__at_once0-->|Task| status___Work_out_what_the_node_says1[status   work out what the node says]:::task
   status___Work_out_what_the_node_says1-->End
 ```
 

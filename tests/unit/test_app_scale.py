@@ -1,7 +1,7 @@
 """roles/app_scale's filters: which Deployments are the apps, and what just suspend and just resume do to them.
 
 The idempotence tests run the role against a fake cluster; these cover the reading and the plan on their own,
-including forms the fake never produces (kubectl's JSON as text, an unset replica count, a malformed record).
+including forms the fake never produces (an unset replica count, a malformed record).
 """
 
 import importlib.util
@@ -42,19 +42,21 @@ def deployment(namespace, name, owner, replicas=1, labels=None, annotations=None
     }
 
 
-KUSTOMIZATIONS = {
-    "items": [
-        kustomization("apps-media", "./k8s/apps/media"),
-        kustomization("apps-nextcloud", "k8s/apps/nextcloud/"),
-        kustomization("infra-controllers", "./k8s/infrastructure/controllers/nas"),
-        kustomization("apps-elsewhere", "./k8s/apps-old/x"),
-    ]
-}
+def listed(*items):
+    return json.dumps({"items": items})
+
+
+KUSTOMIZATIONS = listed(
+    kustomization("apps-media", "./k8s/apps/media"),
+    kustomization("apps-nextcloud", "k8s/apps/nextcloud/"),
+    kustomization("infra-controllers", "./k8s/infrastructure/controllers/nas"),
+    kustomization("apps-elsewhere", "./k8s/apps-old/x"),
+)
 HELD = {fs.RECONCILE: "disabled", ANNOTATION: "2"}
 
 
 def found(*deployments):
-    return fs.apps(json.dumps({"items": list(deployments)}), KUSTOMIZATIONS, "k8s/apps", LATE, ANNOTATION)
+    return fs.apps(listed(*deployments), KUSTOMIZATIONS, "k8s/apps", LATE, ANNOTATION)
 
 
 def test_apps_are_what_kustomizations_under_the_path_apply():
@@ -107,7 +109,7 @@ def test_a_record_is_a_count_or_nothing(recorded, expected):
 
 
 def test_no_late_label_makes_no_app_late():
-    deployments = {"items": [deployment("n", "db", "apps-media", labels={"app.kubernetes.io/component": "database"})]}
+    deployments = listed(deployment("n", "db", "apps-media", labels={"app.kubernetes.io/component": "database"}))
     (app,) = fs.apps(deployments, KUSTOMIZATIONS, "k8s/apps", "", ANNOTATION)
     assert app["late"] is False
 

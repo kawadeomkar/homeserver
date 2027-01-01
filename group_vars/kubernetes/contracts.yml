@@ -1,0 +1,7 @@
+---
+# just contracts (contracts.yml, roles/contracts) on the cluster: talosctl get on each node, with the talosconfig
+# roles/talos writes, whose CA a node of another cluster would not pass. Without a cluster it reads nothing.
+contracts_system: "{{ 'cluster' if kubernetes_present else '' }}"
+contracts_connection:
+  nodes: "{{ talos_nodes | map(attribute='address') | list if kubernetes_present else [] }}"
+  talosconfig: "{{ talos_config_dir }}/talosconfig"

@@ -7,7 +7,9 @@ without a key, a stopped tailscaled is started again after the guard, a logged-o
 the key never reaches an argument list or Ansible's output, an upgrade is installed only when asked for (this repo
 leaves it to proxmox_apt), the guard protects every address the NAS is given with a NAS and nothing without one, is
 reloaded and never restarted, conflicts with Debian's nftables service and refuses it enabled or running, and a
-tailscaled without the interface the guard filters is refused before it logs in. With tailscale_enabled and no
+tailscaled without the interface the guard filters is refused before it logs in, and a Mac that backs up over the
+tailnet reaches the NAS's SMB alone, until it is retired. The node advertises the LAN one bit wider than local.yml
+gives it, and its guard keeps to the LAN's own prefix. With tailscale_enabled and no
 routes, the node joins the tailnet alone, its guard loaded with no routes and forwarding left as it is; routes taken
 out are withdrawn. The role runs with this repo's own configuration (group_vars/proxmox/tailscale.yml) and RFC 5737
 addresses.
@@ -15,6 +17,7 @@ addresses.
 Run: just test idempotence
 """
 
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -28,9 +31,14 @@ import fake_tailscale  # noqa: E402
 from test_idempotence import changed_tasks, expect, next_steps, read, run, write  # noqa: E402
 
 PLAYBOOK = "proxmox_tailscale.yml"
+ROLE = HERE.parents[1] / "roles" / "proxmox_tailscale"
 ROUTE = "192.0.2.0/24"
+# ROUTE as the node advertises it, one bit wider (group_vars/proxmox/tailscale.yml).
+WIDE = "192.0.2.0/23"
 NAS = "192.0.2.10"
 BOOTSTRAP = "192.0.2.50"
+# A Mac's tailnet address, built: the leak checks refuse a CGNAT address written out.
+MAC_TAILNET = ".".join(["100", "64", "0", "30"])
 # Built from pieces so this file holds nothing gitleaks would take for a key.
 AUTH_KEY = "-".join(["tskey", "auth", "kTEST" + "CNTRL", "notarealkeynotarealkey"])
 
@@ -39,7 +47,7 @@ def tailscale_vars(tmp_path, nas=True, **more):
     """Variables for the fake host: its state file, scratch paths for everything the role writes, and a file://
     repository serving a fake signing key. With a NAS, the NAS's static address, which the guard then protects."""
     repository = tmp_path / "repository"
-    for name in ["repository", "keyrings", "sources", "sysctl.d", "nftables.d", "systemd"]:
+    for name in ["repository", "keyrings", "sources", "sysctl.d", "nftables.d", "systemd", "default"]:
         (tmp_path / name).mkdir()
     (repository / "trixie.noarmor.gpg").write_bytes(b"not a real key\n")
     state = tmp_path / "tailscale.json"
@@ -57,6 +65,7 @@ def tailscale_vars(tmp_path, nas=True, **more):
         "proxmox_tailscale_sysctl_file": str(tmp_path / "sysctl.d" / "99-tailscale.conf"),
         "proxmox_tailscale_guard_file": str(tmp_path / "nftables.d" / "tailnet-guard.nft"),
         "proxmox_tailscale_systemd_dir": str(tmp_path / "systemd"),
+        "proxmox_tailscale_defaults_file": str(tmp_path / "default" / "tailscaled"),
     }
     if nas:
         extra["truenas_static_address"] = NAS + "/24"
@@ -119,7 +128,8 @@ def test_tailscale_role_is_idempotent(tmp_path):
     } == fake_tailscale.REPOSITORY
     assert s["node"]["backend"] == "Running" and s["node"]["tags"] == ["tag:homeserver"]
     prefs = s["node"]["prefs"]
-    assert prefs["advertise-routes"] == ROUTE
+    assert prefs["advertise-routes"] == WIDE
+    assert routes_set(s["table"]).split("elements = {", 1)[1].strip() == ROUTE, "the guard forwards past the LAN"
     assert (prefs["accept-routes"], prefs["accept-dns"], prefs["ssh"], prefs["auto-update"]) == (
         False,
         False,
@@ -198,7 +208,7 @@ def test_tailscale_role_corrects_drift(tmp_path):
 
     expect(run(PLAYBOOK, extra), "homeserver", changed=True, note="run after drift")
     s = read(path)
-    assert s["node"]["prefs"]["accept-dns"] is False and s["node"]["prefs"]["advertise-routes"] == ROUTE
+    assert s["node"]["prefs"]["accept-dns"] is False and s["node"]["prefs"]["advertise-routes"] == WIDE
     assert s["node"]["prefs"]["auto-update"] is False
     assert s["sysctl"]["net.ipv4.ip_forward"] == "1" and s["table"]
     assert s["loads"][-1] == "reload tailnet-guard.service"
@@ -311,8 +321,15 @@ def test_tailscale_role_withdraws_routes_taken_out(tmp_path):
 
 def test_tailscale_role_reports_what_the_console_must_fix(tmp_path):
     """A route the policy does not approve, a Serve configuration and Tailscale's own warnings are reported, and the
-    run still passes."""
-    extra = tailscale_vars(tmp_path)
+    run still passes. With the router managed, it keeps a rule for direct tailnet connections on tailscale_port: an
+    environment file that names no port, an empty one here as one without PORT, is reported and left to do in the
+    words just status lists, read through tailscale_read and the status filter, and never changed. (Another port, the
+    package's own and no router are console()'s unit tests, and no router's port of 0 a policy test.)"""
+    extra = tailscale_vars(tmp_path) | {"opnsense_address": "192.0.2.1"}
+    defaults = Path(extra["proxmox_tailscale_defaults_file"])
+    # Written before the package is installed, which never writes over one that is there.
+    defaults.write_text("")
+    said = f"tailscaled on the node listens on a random port (no PORT in {defaults}), not 41641"
 
     def console(state):
         state.update(auto_approve=False, serve={"TCP": {"443": {"HTTPS": True}}})
@@ -322,14 +339,33 @@ def test_tailscale_role_reports_what_the_console_must_fix(tmp_path):
     result = run(PLAYBOOK, extra)
     expect(result, "homeserver", changed=True, note="run with an unapproved route")
     for text in [
-        f"Advertised but not approved, or served by another subnet router: {ROUTE}",
+        f"Advertised but not approved, or served by another subnet router: {WIDE}",
         "Tailscale Serve or Funnel is configured on the node",
         "Tailscale reports: UDP GRO forwarding is suboptimally configured on vmbr0",
+        said,
     ]:
         assert text in result[2], f"{text!r} missing\n{result[2][-3000:]}"
     # Left to do, as just status lists it: each but the health warning, which is shown only.
     left = next_steps(result[2])["tailscale"]
-    assert any(ROUTE in record["text"] for record in left.values()) and "health" not in left, left
+    assert any(WIDE in record["text"] for record in left.values()) and "health" not in left, left
+    assert defaults.read_text() == ""
+
+    def load(name, file):
+        spec = importlib.util.spec_from_file_location(name, ROLE / file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    filters = load("proxmox_tailscale_filters", "filter_plugins/proxmox_tailscale.py")
+    reads = load("tailscale_read", "library/tailscale_read.py")
+    state = read(Path(extra["fake_tailscale_state"]))
+    status = {"rc": 0, "stdout": json.dumps(fake_tailscale.status(state)), "stderr": "", "msg": ""}
+    found = filters.status(
+        status, defaults_read=reads.read_file(str(defaults)), port=41641, defaults_file=str(defaults)
+    )
+    in_status = [item["text"] for item in found["console"] if item["kind"] == "port"]
+    assert len(in_status) == 1 and in_status[0].startswith(said), found["console"]
+    assert left["port"]["text"] == in_status[0]
 
 
 def test_tailscale_role_upgrades_tailscale(tmp_path):
@@ -376,6 +412,30 @@ def test_tailscale_guard_follows_the_setup(tmp_path):
     assert s["loads"] == ["start tailnet-guard.service"] + ["reload tailnet-guard.service"] * 3
     assert s["restarts"] == 0 and not any(call[:2] == ["systemctl", "restart"] for call in s["calls"])
     expect(run(PLAYBOOK, ports), "homeserver", changed=0, note="run after the reload")
+
+
+def test_tailscale_guard_lets_a_mac_through_to_the_nas(tmp_path):
+    """A Mac that backs up to the NAS over the tailnet (timemachine_backups' tailnet_address): the guard lets its
+    tailnet address alone through to the NAS's SMB, at every address the NAS is given, and once the Mac is retired, no
+    longer. Each change is a reload, never a restart, and the run after it changes nothing."""
+    extra, path = settled(tmp_path)
+    mac = {"name": "laptop", "quota_gib": 2048, "uid": 3101, "tailnet_address": MAC_TAILNET}
+    over = extra | {"truenas_bootstrap_address": BOOTSTRAP, "timemachine_backups": [mac]}
+    expect(run(PLAYBOOK, over), "homeserver", changed=True, note="run with a Mac over the tailnet")
+    table = read(path)["table"]
+    assert f"{MAC_TAILNET} . {NAS} . tcp . 445" in table and f"{MAC_TAILNET} . {BOOTSTRAP} . tcp . 445" in table
+    assert "ip saddr . ip daddr . meta l4proto . th dport @guarded_allow_from accept" in table
+    allowed = table.split("set guarded_allow {", 1)[1].split("}", 1)[0]
+    assert "445" not in allowed, "every tailnet client would reach the NAS's SMB"
+    expect(run(PLAYBOOK, over), "homeserver", changed=0, note="run after it")
+
+    retired = over | {"timemachine_backups": [mac | {"retired": True}]}
+    expect(run(PLAYBOOK, retired), "homeserver", changed=True, note="run with the Mac retired")
+    s = read(path)
+    assert "guarded_allow_from" not in s["table"] and NAS + " . tcp . 443" in s["table"]
+    assert s["loads"] == ["start tailnet-guard.service"] + ["reload tailnet-guard.service"] * 2
+    assert s["restarts"] == 0
+    expect(run(PLAYBOOK, retired), "homeserver", changed=0, note="run after the Mac retired")
 
 
 @pytest.mark.parametrize(

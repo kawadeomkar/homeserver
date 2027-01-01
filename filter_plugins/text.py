@@ -7,9 +7,9 @@ characters would leave a sequence's payload behind as text. NEXT STEPS (callback
 record the roles made through these, since a record can quote what a machine answered, and every live run
 (filter_plugins/live_ansible.py) its reports and failures, its summary keeping each report to one line.
 
-Ported from claude-on-proxmox's filter_plugins/text.py (commit 55e53c2), its banner left out; the two projects stay
-independent, so a fix there is compared by hand. Pure, nothing read or written. Loaded by path as homeserver_text; it
-has no filters of its own.
+It began as claude-on-proxmox's filter_plugins/text.py (commit 55e53c2), and has changed since; the two projects stay
+independent, so a fix there is carried over by hand. Pure, nothing read or written. Loaded by path as homeserver_text;
+it has no filters of its own.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # Unicode's format, line and paragraph separators - the bidi overrides and isolates, zero-width characters - which
 # can make a line read in an order other than its own.
 _FORMAT_CATEGORIES = frozenset({"Cf", "Zl", "Zp"})
-_SPACES = re.compile(r" {2,}")
+_BLANKS = re.compile(r"[ \t\n]+")
 
 
 def plain_text(text):
@@ -46,13 +46,9 @@ def visible_text(text):
 
 
 def one_line(text, limit=120):
-    """text as one line of plain text, at most limit characters, ending in "…" when cut: each newline, carriage
-    return and tab a space, and runs of spaces one. None is ""."""
-    if text is None:
-        return ""
-    cleaned = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in visible_text(text))
-    cleaned = _SPACES.sub(" ", cleaned).strip()
-    limit = max(int(limit), 1)
+    """text as one line of plain text, at most limit characters, ending in "…" when cut: each run of spaces, tabs and
+    newlines one space. None is ""."""
+    cleaned = _BLANKS.sub(" ", visible_text(text)).strip()
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
 
 

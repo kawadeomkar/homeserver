@@ -69,13 +69,15 @@ virtualenv_found := quote(bin / 'python') + " -c 'import sys; sys.exit(sys.prefi
 lint_types := 'lock|yaml|ansible|python|docs|github|manifests|charts|talos'
 k8s_types := 'manifests|charts|talos'
 test_types := 'unit|policy|gitleaks|idempotence'
+# test's type that runs only when named, never with just test alone or in CI: the labs, which need the testing VM.
+lab_types := 'lab'
 fix_types := 'python|docs'
 
 # The playbooks check and deploy take, and suspend's and resume's options, each written once for every recipe that
 # takes them. --only is checked loosely, as the playbooks read it (blanks and empty names dropped); they refuse a name
 # that is no app, group or homeassistant.
-playbooks := 'site|truenas|router|proxmox|homeassistant|kubernetes'
-playbook_help := 'site (the default: every one but router, the NAS first), truenas, router, proxmox, homeassistant or kubernetes'
+playbooks := 'site|truenas|router|tailnet|proxmox|homeassistant|kubernetes'
+playbook_help := 'site (the default: every one but router, the NAS first), truenas, router, tailnet (which proxmox runs first), proxmox, homeassistant or kubernetes'
 only_pattern := '[a-z0-9, -]*'
 only_help := 'some apps, groups or homeassistant, comma-separated'
 check_help := 'what it would do, changing nothing'
@@ -85,8 +87,10 @@ playbook_args_help := "ansible-playbook's, after the playbook: --tags <stage>, -
 option_args_help := "ansible-playbook's, after --: before it, just reads a word that begins with - as one of this recipe's options"
 # status's sections, in the order the report shows them, and the file each run writes the report to, which the recipe
 # reads its exit code from.
-status_sections := 'admin|vms|nas|storage|cluster|apps|tailscale|backups'
+status_sections := 'admin|vms|nas|router|storage|cluster|apps|tailscale|backups'
 status_report := '.cache/status/report.json'
+# What contracts compares with its fake.
+contract_systems := 'nas|proxmox|router|tailnet|cluster'
 
 # The vault: git-ignored, at a path no commit ever held. Until 2026-10-20 it was committed as group_vars/all/vault.yml.
 vault := 'group_vars/all/local.vault.yml'
@@ -221,9 +225,9 @@ lint *types: _venv
 # its jobs, --pytest-args='-m cluster' (the VM, backup, Talos and Flux playbooks) and --pytest-args='-m "not cluster"'.
 # The other types leave it out: a marker or a shard meant for these would select nothing there, or replace the marker
 # that keeps the policy and gitleaks tests apart. Run pytest itself to narrow those.
-[arg('types', pattern=test_types)]
+[arg('types', pattern=test_types + '|' + lab_types)]
 [arg('pytest_args', long='pytest-args', help="idempotence: more for its pytest, e.g. --pytest-args='-m cluster'")]
-[doc('Every test, the failures named at the end; types: unit policy gitleaks idempotence')]
+[doc('Every test, the failures named at the end; types: unit policy gitleaks idempotence, and lab only when named, on the testing VM')]
 [group('code')]
 [no-exit-message]
 test pytest_args='' *types: _venv
@@ -404,6 +408,22 @@ test-gitleaks:
 test-idempotence pytest_args='':
     {{ bin }}/pytest -q -n auto --dist worksteal {{ pytest_args }} tests/integration
 
+# The labs: a role against the real product, booted in QEMU (tests/CLAUDE.md, "The labs"), on the testing VM alone. One
+# lab after another, since the testing VM holds one at a time, each stopping at its first failure, since a lab's tests
+# each start from what the one before left; the next lab still runs. -s keeps what a lab prints, its evidence, in the
+# log. One lab alone: pytest <its file> --lab -x -v -s.
+[private]
+[script]
+test-lab:
+    if [ "$(uname -s)" != Linux ] || [ ! -e /dev/kvm ]; then
+      echo "just test lab boots real products in QEMU, so it needs Linux with /dev/kvm: run it on the testing VM" >&2; exit 1
+    fi
+    rc=0
+    for lab in tests/integration/test_*_lab.py; do
+      echo "Lab: $lab"; {{ bin }}/pytest --lab -x -v -s --durations=0 "$lab" || rc=1
+    done
+    exit $rc
+
 # ruff's safe fixes, then its formatting, then a check that reports only what neither could fix (a long line the
 # formatter wrapped is fixed, though the first pass saw it).
 [private]
@@ -512,8 +532,8 @@ etcd-snapshot *ansible_args:
 # The setup's links are checked by vars_plugins/setup_links.py, which keeps stdout to the report alone.
 [arg('json', long='json', value='true', help='the report as JSON, alone on stdout')]
 [arg('mask', long='mask', value='true', help='every IPv4 and IPv6 address in the text as <addr>, for pasting; --json keeps them')]
-[arg('sections', help="some of admin vms nas storage cluster apps tailscale backups; then, after --, ansible-playbook's arguments")]
-[doc('What runs, where to reach it and what needs doing, read without changing anything; sections: admin vms nas storage cluster apps tailscale backups')]
+[arg('sections', help="some of admin vms nas router storage cluster apps tailscale backups; then, after --, ansible-playbook's arguments")]
+[doc('What runs, where to reach it and what needs doing, read without changing anything; sections: admin vms nas router storage cluster apps tailscale backups')]
 [group('machines')]
 [no-exit-message]
 [script]
@@ -539,6 +559,25 @@ status json='' mask='' *sections:
     if [ "$rc" -ne 0 ] || [ ! -s {{ status_report }} ]; then echo "just status: the run failed (ansible-playbook exited $rc)" >&2; exit 3; fi
     if [ -n "$json" ]; then cat {{ status_report }}; fi
     exit "$({{ bin }}/python -c 'import json, sys; print(json.load(open(sys.argv[1]))["exit"])' {{ status_report }})"
+
+# contracts reads the machines and the fakes the tests run on, and changes nothing (contracts.yml), a dry run as status
+# is. The machines to compare come first, checked here before anything runs, and ansible-playbook's arguments follow
+# them from the first word that begins with -. It ends with ansible-playbook's code: 0 when every answer has its fake's
+# shape, another when one differs or was not read. The log in logs/ holds no more than the screen does.
+[arg('systems', help="some of nas proxmox router tailnet cluster; then ansible-playbook's arguments")]
+[doc("Whether the machines' answers still have the shapes of the tests' fakes, read without changing anything; some of: nas proxmox router tailnet cluster")]
+[group('machines')]
+[no-exit-message]
+[script]
+contracts *systems:
+    systems=()
+    while [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; do
+      [[ $1 =~ ^({{ contract_systems }})$ ]] || { echo "just contracts knows no $1: it takes {{ replace(contract_systems, '|', ' ') }}" >&2; exit 3; }
+      systems+=("$1"); shift
+    done
+    extra=()
+    [ ${#systems[@]} -eq 0 ] || extra=(-e "{\"types\": \"$(IFS=,; echo "${systems[*]}")\"}")
+    exec {{ self }} _playbook contracts contracts --check ${extra[@]+"${extra[@]}"} ${@+"$@"}
 
 # Every playbook run. A missing playbook binary means just found a Python other than the project's virtualenv, or one
 # not yet installed: say so, rather than leave the shell's "No such file or directory" and a dangling latest.log. Then

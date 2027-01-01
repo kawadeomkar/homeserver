@@ -16,14 +16,17 @@ include names. Loaded by path as homeserver_run_view; it has no filters of its o
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import os
 import re
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import yaml
+from ansible.module_utils.parsing.convert_bool import boolean
 
 
 def _sibling(stem):
@@ -53,9 +56,8 @@ GLYPHS = {
     "failed": ("✗", "r"),
     "unreachable": ("✗", "r"),
     "ignored": ("↺", "d"),
-    "rescued": ("↺", "d"),
 }
-SEVERITY = ("skipped", "ok", "changed", "ignored", "rescued", "failed", "unreachable")
+SEVERITY = ("skipped", "ok", "changed", "ignored", "failed", "unreachable")
 # A row's state as its glyph: a spinner for the running one, filled in by the frame.
 ROW_GLYPHS = {
     "done": ("✓", "g"),
@@ -179,7 +181,7 @@ class Task:
         self.path = path  # file:line, as Ansible's Origin says it
         self.hosts = {}
         self.outcome = None
-        self.retry = None  # (attempt, total, delay, since)
+        self.retry = None  # (attempt, total, delay)
         self.items = 0
         self.detail = ""  # a command's last line, while it runs
         self.rc = None  # a command's exit code
@@ -188,12 +190,6 @@ class Task:
         self.hosts[host] = outcome
         self.outcome = max(self.hosts.values(), key=SEVERITY.index)
         self.end = now
-
-    def close(self, now):
-        if self.end is None:
-            self.end = now
-        if self.outcome is None:
-            self.outcome = "ok"
 
     def running(self):
         return self.end is None
@@ -266,6 +262,12 @@ class Row:
             return "done" if self.ran() else "skipped"
         return "todo" if self.waiting else "running"
 
+    def missing(self, state):
+        """Why a row that is absent, none or unrun has nothing to show."""
+        if state == "absent":
+            return self.absent or "not in this setup"
+        return self.reason or "not in this run" if state == "none" else "not reached"
+
     def fraction(self):
         """How far the row is, from 0 to 1, never less than it was drawn."""
         now = 1.0 if self.ended or self.absent is not None else self.reached / max(self.expected, self.reached, 1)
@@ -290,16 +292,26 @@ def _ended(task, now):
     return task.end if task.end is not None else now
 
 
+def _printed(parts, cols, color):
+    """Each part's lines as (coloured, plain) pairs, cut to the width, a blank one after each part that has any."""
+    out = []
+    for lines in filter(None, parts):
+        cut = [screen.cut(line, cols) for line in lines]
+        out += [(screen.render(line, color), screen.render(line, False)) for line in cut]
+        out.append(("", ""))
+    return out
+
+
 # --- the run -----------------------------------------------------------------------------------------------------
 class Run:
     """One run. title: the command it is (deploy proxmox); setup: the named setup's name, or ""; log: the run log's
     path as shown; options: the recipe's options given, by variable, as -e gave them."""
 
-    def __init__(self, title, now, check=False, log="", setup="", started_at=None, recipe=None, options=None):
+    def __init__(self, title, now, check=False, log="", setup="", recipe=None, options=None):
         self.title = title
         self.options = dict(options or {})
         self.started = now
-        self.started_at = time.localtime() if started_at is None else started_at
+        self.started_at = time.localtime()
         self.check = check
         self.log = log
         self.setup = setup
@@ -322,24 +334,11 @@ class Run:
         self._said = set()  # the rows ended_lines has said
 
     # --- what the plays compiled to -------------------------------------------------------------------------
-    def plays(self, plays, recipe=None):
+    def plays(self, plays):
         """Every play of the run, as (key, path, tasks, name), each task (key, role, meta): its stages, and what each
-        step expects. meta: file (the task file it comes from), include (an include's file's count, when literal)."""
-        given = recipe or self.recipe or generic(plays)
+        step expects. meta: file (the task file it comes from), listed (the tasks of a literal include)."""
         # A copy, since a play the declaration does not name adds a stage to this run's alone.
-        declared = recipes.Recipe(
-            given.name,
-            given.playbooks,
-            given.stages,
-            given.check_name,
-            given.window,
-            given.options,
-            given.commands,
-            given.unit,
-            given.units,
-            given.reader,
-        )
-        self.recipe = declared
+        self.recipe = declared = copy.copy(self.recipe or generic(plays))
         wanted = []
         for key, path, tasks, name in plays:
             file = Path(str(path).split(":", 1)[0]).name
@@ -351,7 +350,7 @@ class Run:
                 declared.stages = (*declared.stages, extra)
                 index = len(declared.stages) - 1
             when = declared.stages[index].when
-            if when and not truthy(self.options.get(when)):
+            if when and not boolean(self.options.get(when), strict=False):
                 # A stage only an option draws: its plays' tasks are the log's alone.
                 self.play_stage[key] = None
                 continue
@@ -374,32 +373,28 @@ class Run:
             # An include no step names is in the step its file's first task will be in, and the play's own tasks
             # beside it with it: talos-upgrade's play, which refuses, then includes the role's whole run.
             for index, (_task, role, meta) in enumerate(tasks):
-                if steps[index] is None and meta.get("include"):
+                if steps[index] is None and meta.get("listed"):
                     steps[index] = self._listed_steps(stage, play, meta.get("role") or role, meta)[0]
             steps = _neighbours(steps)
             for (task, role, meta), step in zip(tasks, steps, strict=True):
                 self.plan[task] = (stage, step)
                 self._expect(stage, step, 1)
-                if meta.get("include"):
+                if meta.get("listed"):
                     self._reserve(task, stage, step, play, meta.get("role") or role, meta)
 
     def _reserve(self, key, stage, step, play, role, meta):
         """An include whose file is literal, counted at the start: each task it lists in its own step, as the
         include's would be, so an include that brings a role's whole run (talos-upgrade's) counts each step's end."""
-        steps = self._listed_steps(stage, play, role, meta)
-        counts = {}
-        for into in steps:
-            into = step if into is None else into
-            counts[into] = counts.get(into, 0) + 1
+        steps = [step if into is None else into for into in self._listed_steps(stage, play, role, meta)]
+        counts = Counter(steps)
         self.reserved[key] = [(stage, into, count) for into, count in counts.items()]
         for into, count in counts.items():
             self._expect(stage, into, count)
-        self.include_into[key] = (stage, step if steps[0] is None else steps[0]) if steps else (stage, step)
+        self.include_into[key] = (stage, steps[0])
 
     def _listed_steps(self, stage, play, role, meta):
-        """The step each task a literal include lists will be in, None for none: [None] for an include of none."""
-        listed = meta.get("listed") or [("", meta.get("included", ""))] * int(meta["include"])
-        return _neighbours([self._step(stage, play, role, file, name) for name, file in listed]) or [None]
+        """The step each task a literal include lists will be in, None for none."""
+        return _neighbours([self._step(stage, play, role, file, name) for name, file in meta["listed"]])
 
     def _expect(self, stage, step, count):
         self.stages[stage].expected += count
@@ -466,10 +461,9 @@ class Run:
         task = self.current
         if task is None or not task.running() or now is None:
             return
-        fired = task.outcome is None
-        task.close(now)
+        task.end, task.outcome = now, "ok"
         stage = self.stages[task.stage]
-        if task.ends and fired and stage.absent is None:
+        if task.ends and stage.absent is None:
             stage.left = True
             if stage.said is not None:
                 # The play's last words: the notes' last, since its play is the one running.
@@ -577,11 +571,11 @@ class Run:
         if task is not None:
             task.items += 1
 
-    def tried(self, key, now, attempt, total, delay):
+    def tried(self, key, attempt, total, delay):
         """A retried task: its next try, how many there are, and how long each waits."""
         task = self.tasks.get(key)
         if task is not None:
-            task.retry = (attempt, total, delay, task.start)
+            task.retry = (attempt, total, delay)
 
     def absent(self, key):
         """The stage's absent task ran: this setup has no such stage."""
@@ -704,7 +698,7 @@ class Run:
     def _frame(self, now, cols, glyph, fold, window):
         narrow = cols < NARROW
         self.label = self.label_width()
-        out = [self._header(now), []]
+        out = [self._header(), []]
         flat = self.flat()
         for stage in self.stages:
             state = stage.state(self.over())
@@ -731,16 +725,13 @@ class Run:
         out.append(self._footer(now, glyph))
         return out
 
-    def _header(self, now, done=False):
+    def _header(self):
         line = [("homeserver", "b"), ("  " + self.title, "")]
         said = [self.setup] if self.setup else []
         if self.check:
             said.append("dry run, nothing is changed")
-        if not done:
-            said.append("started " + time.strftime("%H:%M", self.started_at))
-        if said:
-            line.append((" · " + " · ".join(said), "d"))
-        return line
+        said.append("started " + time.strftime("%H:%M", self.started_at))
+        return [*line, (" · " + " · ".join(said), "d")]
 
     def _row(self, row, indent, state, glyph, now, cols, narrow, stage_row=False):
         mark, style = (glyph, "c") if state == "running" else ROW_GLYPHS[state]
@@ -750,18 +741,16 @@ class Run:
             (mark, style),
             (" " + row.label.ljust(self.label), "d" if quiet else "b" if stage_row else ""),
         ]
+        seconds = row.seconds(now)
+        tail = [(screen.clock(seconds), "c")] if state == "running" else [(screen.duration(seconds), "")]
         if self.recipe.commands and not stage_row and not quiet and row.expected <= 1:
             # A command: no bar, since it is one task; how long it ran, and a failed one's exit code.
-            seconds = row.seconds(now)
             failed = [t.rc for t in row.tasks if t.outcome == "failed" and t.rc is not None]
             if failed:
                 line.append((f"exit {failed[-1]}", "r"))
-            tail = [(screen.clock(seconds), "c")] if state == "running" else [(screen.duration(seconds), "")]
             return screen.right(line, tail, cols)
-        if state == "absent":
-            return [*line, (row.absent or "not in this setup", "d")]
-        if state == "none":
-            return [*line, (row.reason or "not in this run", "d")]
+        if state in ("absent", "none"):
+            return [*line, (row.missing(state), "d")]
         if state in ("todo", "unrun"):
             if stage_row:
                 said = " · ".join(step.label for step in row.rows())
@@ -784,8 +773,6 @@ class Run:
         elif not narrow:
             changed = row.changed()
             line += [("   ", ""), (self._changed_said(changed), "y") if changed else ("—", "d")]
-        seconds = row.seconds(now)
-        tail = [(screen.clock(seconds), "c")] if state == "running" else [(screen.duration(seconds), "")]
         return screen.right(line, tail, cols)
 
     def _window(self, row, now, glyph, cols, indent, size):
@@ -805,13 +792,13 @@ class Run:
                 tail.append((f"{screen.plural(task.items, 'item')}  ", "d"))
             if running:
                 if task.retry:
-                    attempt, total, delay, _since = task.retry
+                    attempt, total, delay = task.retry
                     tail.append((f"try {attempt} of {total} · up to {screen.clock(total * delay)}  ", "d"))
                 tail.append((screen.clock(task.seconds(now)), "c"))
             elif task.outcome == "skipped":
                 tail.append(("skipped", "d"))
             else:
-                tail.append((screen.duration(task.seconds(now)), "d" if task.outcome in ("ignored", "rescued") else ""))
+                tail.append((screen.duration(task.seconds(now)), "d" if task.outcome == "ignored" else ""))
             out.append(screen.right(screen.cut(line, cols - screen.width(tail) - 2), tail, cols))
         return out
 
@@ -847,9 +834,9 @@ class Run:
         return f"{self.title} · {stage.label} {int(100 * stage.fraction())}%"
 
     # --- off a terminal ---------------------------------------------------------------------------------------
-    def ended_lines(self, now, cols=100, said=None):
+    def ended_lines(self, now, cols=100):
         """A line for each step that has ended since the last call, and for a stage this setup lacks."""
-        said = self._said if said is None else said
+        said = self._said
         out = []
         for index, stage in enumerate(self.stages):
             if stage.absent is not None or (stage.left and not self._plays_to_come(index)):
@@ -918,14 +905,7 @@ class Run:
         slow = sorted((t for t in self.order if t.seconds(now) >= 1), key=lambda t: -t.seconds(now))[:5]
         said = " · ".join(f"{t.name} {screen.duration(t.seconds(now))}" for t in slow)
         parts.append(self._labelled("SLOWEST", said, "d", cols))
-        out = []
-        for part in parts:
-            if part:
-                out += [
-                    (screen.render(screen.cut(line, cols), color), screen.render(screen.cut(line, cols), False))
-                    for line in part
-                ]
-                out.append(("", ""))
+        out = _printed(parts, cols, color)
         if next_lines:
             out += [(line.text(color), line.text(False)) for line in next_lines]
             out.append(("", ""))
@@ -951,9 +931,11 @@ class Run:
         table = [head]
         for row in rows:
             state = row.state(True)
-            mark, style = ROW_GLYPHS["todo"] if state in ("unrun", "none") else ROW_GLYPHS[state]
+            # A type named twice runs once: the second row expects nothing (none), and was no more reached.
+            unrun = state in ("unrun", "none")
+            mark, style = ROW_GLYPHS["unrun" if unrun else state]
             line = [(" ", ""), (mark, style), (" " + row.label.ljust(self.label), "d" if state == "unrun" else "")]
-            if state in ("unrun", "none"):
+            if unrun:
                 table.append([*line, ("not reached", "d")])
                 continue
             line.append((screen.duration(row.seconds(now)).rjust(7), ""))
@@ -968,14 +950,7 @@ class Run:
         broken = [t.name for t in self.order if not t.hidden and t.outcome == "failed"] if tests else []
         named = [*broken[:10], f"and {len(broken) - 10} more"] if len(broken) > 11 else broken
         parts.append(self._labelled("FAILED", " · ".join(named), "", cols))
-        out = []
-        for part in parts:
-            if part:
-                out += [
-                    (screen.render(screen.cut(line, cols), color), screen.render(screen.cut(line, cols), False))
-                    for line in part
-                ]
-                out.append(("", ""))
+        out = _printed(parts, cols, color)
         ran = [row for row in rows if row.tasks]
         failed = [row.label for row in rows if row.state(True) == "failed"]
         said = f"{screen.plural(len(ran), unit, units)} · {len(ran) - len(failed)} passed · {len(failed)} failed"
@@ -1021,15 +996,11 @@ class Run:
 
     def _summary_row(self, row, now, cols, flat):
         state = row.state(True)
-        mark, style = ROW_GLYPHS["todo"] if state == "unrun" else ROW_GLYPHS[state]
+        mark, style = ROW_GLYPHS[state]
         quiet = state in ("unrun", "absent", "none")
         line = [(" ", ""), (mark, style), (" " + row.label.ljust(self.label), "d" if quiet else "")]
-        if state == "unrun":
-            return [[*line, ("not reached", "d")]]
-        if state == "none":
-            return [[*line, (row.reason or "not in this run", "d")]]
-        if state == "absent":
-            return [[*line, (row.absent or "not in this setup", "d")]]
+        if quiet:
+            return [[*line, (row.missing(state), "d")]]
         changed = row.changed()
         line += [(screen.duration(row.seconds(now)).rjust(7) + str(row.reached).rjust(7), "")]
         line.append((str(changed).rjust(9) if changed else "—".rjust(9), "y" if changed else "d"))
@@ -1051,11 +1022,6 @@ class Run:
         out = [[*line, ("   " + parts[0], "d")]]
         out += [[(" " * column + part, "d")] for part in parts[1:]]
         return out
-
-
-def truthy(value):
-    """An option's value as Ansible reads a boolean: true, yes, on or 1, in any case."""
-    return str(value).strip().lower() in ("true", "yes", "on", "1", "y", "t") if value is not None else False
 
 
 def _neighbours(steps):

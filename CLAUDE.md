@@ -20,11 +20,10 @@ The repo targets exactly two setups, one host of each kind (hardware in `docs/MA
 |---|---|
 | `homeserver` | **Proxmox** hypervisor; the cluster runs in **Talos Linux** VMs on it, a control plane and a worker in both setups. Also on the tailnet, the one way in from outside, when `local.yml` sets `tailscale_enabled`, and the LAN's Tailscale subnet router when it gives `tailscale_advertise_routes` |
 | `truenas` | TrueNAS Community Edition; external storage for Proxmox's VM disks and backups and for the cluster's shared data. **Optional**: with no NAS address in `local.yml`, the NAS play ends by itself and everything stays on the Proxmox host |
-| `opnsense` | router and firewall; the LAN's DHCP reservations and the cluster's wildcard DNS record, by hand. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reads it through its API, backs its configuration up and restores it on request |
+| `opnsense` | router and firewall. **Optional**: with `opnsense_address` in `local.yml`, `roles/opnsense` reaches it through its API, keeps the cluster's wildcard DNS record in its Unbound and, with `router_dhcp_range`, the LAN's DHCP on its Dnsmasq (taken over from ISC's once, when asked), backs its configuration up and restores it on request; without it, all by hand |
 
-The decisions behind the cluster are `docs/KUBERNETES-PLAN.md`, its work packages and their status
-`docs/KUBERNETES-IMPLEMENTATION.md` (both gitignored). Still open: the owner's steps in `TODO.md`, the running backlog:
-DHCP reservations, a servers VLAN, the CA on each device.
+The cluster's decisions are `docs/KUBERNETES-PLAN.md`, its work packages' status `docs/KUBERNETES-IMPLEMENTATION.md`
+(both gitignored). Still open, in `TODO.md`: the router's DHCP cutover, a servers VLAN, the CA on each device.
 
 **History.** It began as manifests for one Ubuntu host on k3s; `docs/ISSUES.md` and `docs/MIGRATION-TRIAGE.md`
 (gitignored) audited that tree. A branch that still has hostPaths under `/opt`, NodePorts, k3s's bundled Traefik or
@@ -41,11 +40,11 @@ just vault                        # edit the secrets; just vault new: what is mi
 just lint                         # every linter, each a type: lock yaml ansible python docs github manifests charts talos (k8s: the last three)
 just test                         # every test, each a type: unit policy gitleaks idempotence; --pytest-args='-m cluster --shard 1/2' for more
 just fix                          # write what lint can fix: python (ruff), docs (every role's REFERENCE.md, written by docsible)
-just check truenas                # dry run with --diff of one playbook (truenas proxmox router homeassistant kubernetes); just deploy <playbook> applies it
+just check truenas                # dry run with --diff of one playbook (truenas tailnet proxmox router homeassistant kubernetes); just deploy <playbook> applies it
 just check / just deploy          # every playbook in order, the NAS first (site.yml, which leaves the router out); name site to pass anything with it (just check site --tags truenas_nfs)
 just talos-upgrade                # move the running cluster to the pins: etcd snapshot, nodes, Kubernetes; --check shows the plan; just etcd-snapshot takes a snapshot alone
 just suspend                      # every app to zero, Flux told to leave it, then Home Assistant's VM shut down; just resume brings them back; --only, --all (the cluster's VMs too), --check
-just status                       # what runs, where to reach it and what needs doing, read-only; sections named after it; --json; exit 0 ok, 1 problem, 2 unread, 3 failed
+just status                       # what runs, where to reach it and what needs doing, read-only; sections named after it; --json; exit 0 ok, 1 problem, 2 unread, 3 failed; just contracts: do the machines still answer in the shapes the tests' fakes do
 ```
 
 A recipe takes what it acts on as arguments and reads nothing from the environment but `VENV`, `VIRTUAL_ENV` and
@@ -77,13 +76,14 @@ playbook, since Ansible skips a link to a missing file without a word.
 
 ## Architecture
 
-Thirteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
+Fifteen roles, run by the playbooks at the top of the tree. The inventory has four groups and no addresses.
 
 | Role | What it does | What it never does |
 |---|---|---|
 | `truenas` | the NAS through its JSON-RPC WebSocket API, with custom modules, in tagged stages | destroy, wipe, export or upgrade a pool |
-| `opnsense` | the router through its API: its release checked, its configuration backed up, restored on request | update the router, delete a backup, restore unless asked |
+| `opnsense` | the router through its API: its release checked, the apps' wildcard DNS record kept, the LAN's DHCP on Dnsmasq, taken over from ISC's once when asked, its key's privileges granted when asked, its configuration backed up, restored on request; read for `just status` with GETs alone | update the router, install a plugin but those a restored configuration lists, delete a backup, restore unless asked, change an object it did not mark as its own, bar the takeover's hosts and a restore |
 | `proxmox_apt` | the host's deb822 sources and `dist-upgrade`; says when a reboot is needed | reboot the host |
+| `tailscale_policy` | the tailnet's whole policy, the host's entries and the user's own, rendered on the controller for the console | write to the tailnet, print the policy, write inside the repo |
 | `proxmox_tailscale` | the host on the tailnet, and the LAN's subnet router, behind a fail-closed nftables guard | log out, retag or restart tailscaled |
 | `proxmox_storage` | the NFS storages (`pvesm`), the boot delay and the wait for them at boot | remove a storage |
 | `proxmox_backup` | the nightly vzdump job | delete a job |
@@ -92,8 +92,9 @@ Thirteen roles, run by the playbooks at the top of the tree. The inventory has f
 | `haos_onboard` | a new Home Assistant's owner account, through its onboarding API | touch one that has an owner |
 | `talos` | Talos on the nodes, from the controller: install, configuration drift, bootstrap once | reboot a node to apply, upgrade outside `just talos-upgrade`, bootstrap twice |
 | `flux_bootstrap` | the Flux Operator, the age key, the cluster's settings and the FluxInstance | change the synced path unless told |
+| `contracts` | `just contracts`: whether the machines' answers still have the shapes of the tests' fakes | change what it reads, say a value or a name of the machine's |
 | `app_scale` | `just suspend` and `just resume`: the apps to zero and back, out of Flux's hands meanwhile | touch the platform, claims, Services or Ingresses |
-| `status` | `just status`: what runs and what needs doing, through an exact list of reads | change what it reads, or read a secret |
+| `status` | `just status`: what runs and what needs doing, through an exact list of reads, the NAS and the router through their roles' `status` entry points | change what it reads, or read a secret |
 
 **Each role's design is in its `README.md`**: what it refuses and why, what was seen on the real machines, and the tests
 and fakes that cover it. Read it before changing the role: a rule in `.claude/rules/` says so as Claude reaches the
@@ -103,10 +104,9 @@ role's files, its group_vars or its tests.
 its declaration in `filter_plugins/live_recipes.py` changed.
 
 **Configuration.** Role defaults change nothing; everything that describes these machines is in tracked group_vars,
-whose comments say what each file holds, apart from addresses and serials, in the git-ignored
-`group_vars/all/local.yml`. `group_vars/all/` is read alphabetically and the last file wins, so a tracked file there
-only reads `local.yml`'s settings. A host sees only its own groups' files, so whatever two plays read lives in
-`group_vars/all/`.
+whose comments say what each file holds, apart from addresses and serials, in the git-ignored `group_vars/all/local.yml`.
+`group_vars/all/` is read alphabetically and the last file wins, so a tracked file there only reads `local.yml`'s
+settings. A host sees only its own groups' files, so whatever two plays read lives in `group_vars/all/`.
 
 **The switches.** `nas_present` (a NAS address in `local.yml`), `kubernetes_present` (node addresses), `router_present`
 (`opnsense_address`), `haos_present` (`haos_mac`) and every other `*_present` are worked out, never set: each playbook's
@@ -125,8 +125,8 @@ say who owns a storage and what it is for, never the backend (`roles/truenas/REA
 
 What is easy to break wherever the change is; `docs/` (gitignored) holds the audits behind them.
 
-- **Every change to the NAS goes through `roles/truenas`.** No UI clicks, ad-hoc API calls or SSH; a fresh install plus
-  one run must rebuild it. Reads are fine; deleting, rollbacks and check clones are the owner's alone, by runbook.
+- **Every change to a machine goes through its role**: no UI clicks, ad-hoc API calls or SSH; a fresh install plus one
+  run must rebuild it. Reads are fine; the NAS's deletions, rollbacks and check clones are the owner's, by runbook.
 - **Flux holds cluster-admin, so merge rights on `main` are the cluster's admin boundary.** It applies whatever the
   synced branch holds. Whoever can merge to `main` controls the cluster, which is why `flux_sync_url` has no default and
   a fork syncs its own repository; another branch is unprotected, so syncing one takes `flux_sync_ref_unprotected: true`
@@ -137,12 +137,12 @@ What is easy to break wherever the change is; `docs/` (gitignored) holds the aud
 - **The NAS's NFS shares and the VM backups trust addresses, on a flat LAN.** NFS with `sec=sys` trusts the client's
   address, and the shares map root to root. The nightly backups hold every key of the cluster and its etcd, so treat
   `homeserver-backup` as secret-level. A device that leases a node's address or ARP-spoofs it reads them as root; the
-  owner's answer, decided 2026-10-17, is DHCP reservations and a servers VLAN (`TODO.md`), not Proxmox Backup Server's
-  encryption.
+  owner's answer, decided 2026-10-17, is DHCP reservations, which `roles/opnsense` keeps on the router, and a servers
+  VLAN (`TODO.md`), not Proxmox Backup Server's encryption.
 - **The Tailscale subnet router masquerades every tailnet client to the Proxmox host's address**, the very address the
   NAS exports VM disks and backups to. The tailnet policy's grants and the role's fail-closed nftables guard each keep
-  tailnet clients to the NAS's web UI, but any proxy on the host itself connects unseen by the guard. Reload
-  `tailnet-guard.service`; never restart it, which restarts Tailscale.
+  tailnet clients to the NAS's web UI (a Mac with a `tailnet_address` to its SMB too), but any proxy on the host itself
+  connects unseen by the guard. Reload `tailnet-guard.service`; never restart it, which restarts Tailscale.
 - **The nodes' firewall drops what no rule lets in** (`group_vars/kubernetes/talos.yml`), and **NetworkPolicies are
   enforced** (`k8s/CLAUDE.md`): a new port on a node, or a new path between pods or to the NAS, times out until a rule
   names it. Try a changed node rule first with `talosctl apply-config --mode try`: one that closes 50000 locks the role
@@ -193,7 +193,7 @@ keeps this file to 200 lines and 40,000 characters, and every other `CLAUDE.md` 
 | a role's design, refusals, history and tests | `roles/<role>/README.md`; the conventions every role keeps, `roles/CLAUDE.md` |
 | the manifests, Flux, the apps, storage, networking, monitoring, the GPU, Renovate | `k8s/CLAUDE.md` |
 | the output engine, NEXT STEPS, the live region | `filter_plugins/CLAUDE.md` |
-| the test types, the fakes, the policy tests | `tests/CLAUDE.md` |
+| the test types, the fakes, the labs against real products, the owner's proof after a merge, the policy tests | `tests/CLAUDE.md` |
 | CI's jobs, the ruleset, Dependabot | `.github/CLAUDE.md` |
 | what to read or know on paths a directory cannot cover (a role's group_vars, Poetry, the hooks, the linters) | `.claude/rules/`, a small file with `paths:`, in words and never an `@import`, which loads in every session |
 | a procedure followed by hand | `scripts/runbooks/` |

@@ -79,7 +79,7 @@ def stored(where: Path, name: str, data: dict | None = None, local: str = "---\n
 
 
 def links(root: Path) -> dict[Path, Path]:
-    return {rel: setups.target(root / rel) for rel in setups.FILES.values() if (root / rel).is_symlink()}
+    return {rel: (root / rel).readlink() for rel in setups.FILES.values() if (root / rel).is_symlink()}
 
 
 # ------------------------------------------------------------------------------------------------------ new ---
@@ -89,7 +89,7 @@ def test_a_new_setup_is_whole_readable_by_its_owner_alone_and_used(root, where):
     assert stat.S_IMODE(setup.stat().st_mode) == 0o700
     for file, rel in setups.FILES.items():
         assert stat.S_IMODE((setup / file).stat().st_mode) == 0o600, file
-        assert (root / rel).is_symlink() and setups.target(root / rel) == setup / file, rel
+        assert (root / rel).is_symlink() and (root / rel).readlink() == setup / file, rel
     assert is_template(setup / "vault.yml", setup / "vault_pass"), "the template, opening with its password"
     password = (setup / "vault_pass").read_text()
     assert len(password.strip()) == 64 and password.endswith("\n")
@@ -401,12 +401,15 @@ def test_a_vault_from_before_the_template_is_laid_out_as_it_every_value_kept():
     assert added == [
         "vault_truenas_mail_password",
         "vault_timemachine_passwords",
+        "vault_windowsbackup_passwords",
         "vault_opnsense_api_key",
         "vault_opnsense_api_secret",
         "vault_opnsense_backup_password",
         "vault_opnsense_root_password",
         "vault_proxmox_token_secret",
         "vault_tailscale_auth_key",
+        "vault_tailscale_policy_client_id",
+        "vault_tailscale_policy_client_secret",
     ]
     assert own_keys == ["vault_discord_token"] and own_comments == 2
     assert setups.onto_template(text, TEMPLATE) is None, "laid out once, then left as it is"
@@ -466,6 +469,7 @@ def test_a_laid_out_vault_keeps_its_password_vault_id_and_mode(root, capsys):
         [
             "vault_truenas_mail_password",
             "vault_timemachine_passwords",
+            "vault_windowsbackup_passwords",
             "vault_opnsense_api_key",
             "vault_opnsense_api_secret",
             "vault_opnsense_backup_password",
@@ -586,7 +590,7 @@ def test_just_vault_makes_lists_and_switches_setups(tmp_path):
     assert listed.returncode == 0 and "*  lab" in listed.stdout and "  home" in listed.stdout, listed.stdout
     switched = just(checkout, "vault", "switch", "home", SETUPS=store)
     assert switched.returncode == 0 and "uses setup home now" in switched.stdout, switched.stdout + switched.stderr
-    assert setups.target(checkout / LOCAL) == Path(store) / "home" / "local.yml"
+    assert (checkout / LOCAL).readlink() == Path(store) / "home" / "local.yml"
     plain = just(checkout, "vault", "new", SETUPS=store)
     assert plain.returncode != 0 and "uses setup home" in plain.stderr, "never written through a setup's links"
     nameless = just(checkout, "vault", "switch", SETUPS=store)
@@ -610,7 +614,7 @@ def test_just_vault_edits_another_setups_vault_without_switching(tmp_path):
     lab, home = store / "lab", store / "home"
     assert decrypt(lab / "vault.yml", lab / "vault_pass") == {"vault_haos_owner_password": "edited"}
     assert is_template(home / "vault.yml", home / "vault_pass")
-    assert setups.target(checkout / VAULT) == home / "vault.yml", "the checkout keeps its setup"
+    assert (checkout / VAULT).readlink() == home / "vault.yml", "the checkout keeps its setup"
 
     # The editor left the vault one key alone: the next edit opens it laid out as the template again.
     shown = tmp_path / "shown.yml"

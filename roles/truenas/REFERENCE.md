@@ -583,6 +583,17 @@ Description: Configure TrueNAS Community Edition through its API - address, pool
   
   
 
+  - **truenas_status_veeam_shares**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+    - **Description**: 
+   - The status entry point's alone, which the main one ignores. The SMB shares Veeam Agent backs up to, by name, whose newest backup file the read reports (truenas_info's veeam_shares); empty reads none.
+  
+  
+  
+  
+
 
 
 #### Key: status
@@ -665,6 +676,17 @@ Description: Configure TrueNAS Community Edition through its API - address, pool
   
   
 
+  - **truenas_status_veeam_shares**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+    - **Description**: 
+   - The status entry point's alone, which the main one ignores. The SMB shares Veeam Agent backs up to, by name, whose newest backup file the read reports (truenas_info's veeam_shares); empty reads none.
+  
+  
+  
+  
+
 
 
 </details>
@@ -729,6 +751,7 @@ Description: Configure TrueNAS Community Edition through its API - address, pool
 | [truenas_mail_password](defaults/main.yml#L125)   | str |  |    
 | [truenas_alert_services](defaults/main.yml#L128)   | list | `[]` |    
 | [truenas_services](defaults/main.yml#L133)   | dict | `{}` |    
+| [truenas_status_veeam_shares](defaults/main.yml#L138)   | list | `[]` |    
 
 
 

@@ -11,6 +11,7 @@ Pure data and parsing, no input or output: init.py asks the questions.
 
 import ipaddress
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ SECTIONS = {
     "proxmox": "Proxmox host",
     "nas": "TrueNAS NAS",
     "timemachine": "Time Machine backups of the Macs",
+    "windowsbackup": "Windows PCs' backups",
     "router": "OPNsense router",
     "remote": "Remote access through Tailscale",
     "cluster": "Kubernetes cluster",
@@ -31,14 +33,19 @@ SECTIONS = {
 SWITCHES = {
     "nas": ("Is there a TrueNAS NAS, for the VMs' disks, the backups and the apps' data?", "truenas_static_address"),
     "timemachine": ("Should Macs back up to the NAS with Time Machine, over SMB on the LAN?", "timemachine_backups"),
+    "windowsbackup": (
+        "Should Windows PCs back up to the NAS with Veeam Agent, over SMB on the LAN?",
+        "windows_backups",
+    ),
     "router": ("Is the LAN's router OPNsense, for Ansible to configure through its API?", "opnsense_address"),
     "remote": ("Should the Proxmox host join your tailnet through Tailscale, for remote access?", "tailscale_enabled"),
     "cluster": ("Should the Proxmox host run the Kubernetes cluster (Talos and Flux)?", "kubernetes_node_addresses"),
     "homeassistant": ("Should the Proxmox host run Home Assistant OS in a VM of its own?", "haos_mac"),
 }
 
-# A section that means something only with another on, whose switch is asked only then: Time Machine needs the NAS.
-NEEDS = {"timemachine": "nas"}
+# A section that means something only with another on, whose switch is asked only then: the Macs' and the PCs' backups
+# need the NAS.
+NEEDS = {"timemachine": "nas", "windowsbackup": "nas"}
 
 CONTROL_PLANE = "homeserver-cp-1"
 WORKER = "homeserver-worker-1"
@@ -112,7 +119,7 @@ def _split(text: str) -> list[str]:
     return [p for p in re.split(r"[,\s]+", text.strip()) if p]
 
 
-def _list_of(parse):
+def _list_of(parse: Callable[[str], Any]) -> Callable[[str], list]:
     def parse_list(text: str) -> list:
         items = _split(text)
         if not items:
@@ -134,6 +141,27 @@ def _mac(text: str) -> str:
             "a MAC must be locally administered: six pairs of hex digits, the second digit 2, 6, a or e (02:...)"
         )
     return text
+
+
+def _hw_mac(text: str) -> str:
+    """A machine's own MAC, as its network card has it: any unicast MAC, in lower case."""
+    text = text.strip().lower().replace("-", ":")
+    if not re.fullmatch(r"[0-9a-f][02468ace](:[0-9a-f]{2}){5}", text):
+        raise ValueError("a MAC is six pairs of hex digits separated by colons, its second digit even (00:...)")
+    return text
+
+
+def _dhcp_range(text: str) -> str:
+    text = text.strip().replace(" ", "")
+    first, sep, last = text.partition("-")
+    if not sep:
+        raise ValueError("give the pool as first-last, such as 192.0.2.50-192.0.2.150")
+    first, last = _ipv4(first), _ipv4(last)
+    if first.split(".")[:3] != last.split(".")[:3]:
+        raise ValueError("the pool's two ends must be in one /24")
+    if ipaddress.IPv4Address(first) >= ipaddress.IPv4Address(last):
+        raise ValueError("the pool's first address must come before its last")
+    return f"{first}-{last}"
 
 
 def _lb_range(text: str) -> str:
@@ -202,6 +230,15 @@ def _email(text: str) -> str:
     return text
 
 
+def _login(text: str) -> str:
+    """A Tailscale login, as the admin console's Users page shows it: an e-mail address, or a name at the provider
+    that signs it in (you@github)."""
+    text = text.strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+", text):
+        raise ValueError(f"{text!r} is not a Tailscale login, such as you@example.com or you@github")
+    return text
+
+
 def _port(text: str) -> int:
     value = _int(text)
     if not 1 <= value <= 65535:
@@ -223,8 +260,9 @@ def _count(text: str) -> int:
     return value
 
 
-def _mac_names(text: str) -> list[str]:
-    """timemachine_backups' names: each names a dataset, a login and a share (tm-<name>)."""
+def _machine_names(text: str) -> list[str]:
+    """timemachine_backups' or windows_backups' names: each names a dataset, a login and a share (tm-<name> for a Mac,
+    wb-<name> for a PC)."""
     names = _split(text.lower())
     if not names:
         raise ValueError("give at least one name, separated by commas")
@@ -305,7 +343,7 @@ def _fingerprint(text: str) -> str:
     return ":".join(hexes[i : i + 2] for i in range(0, 64, 2)).upper()
 
 
-def _choice(*options):
+def _choice(*options: str) -> Callable[[str], str]:
     def parse(text: str) -> str:
         value = text.strip().upper()
         if value not in options:
@@ -375,6 +413,8 @@ PARSERS = {
     "cidr": _cidr,
     "cidr_list": _list_of(_cidr),
     "mac": _mac,
+    "hw_mac": _hw_mac,
+    "dhcp_range": _dhcp_range,
     "lb_range": _lb_range,
     "https_url": _https_url,
     "http_url": _http_url,
@@ -383,6 +423,7 @@ PARSERS = {
     "domain": _domain,
     "names": _list_of(_name_or_address),
     "email": _email,
+    "login": _login,
     "port": _port,
     "mail_security": _choice("TLS", "SSL", "PLAIN"),
     "vmid": _vmid,
@@ -399,7 +440,7 @@ PARSERS = {
     "secret": _secret,
     "owner_password": _owner_password,
     "positive_int": _count,
-    "mac_names": _mac_names,
+    "machine_names": _machine_names,
     "quota_gib": _quota_gib,
     "uid": _uid,
     "smb_password": _smb_password,
@@ -408,11 +449,40 @@ PARSERS = {
 }
 
 # Composite kinds, asked part by part: node_map (each node's value, of fields' kind), node_sizes, haos_size,
-# pool_disks, macs (the Macs' names, then each one's quota and uid), mac_passwords (each Mac's, in the vault), and bool.
-COMPOSITE = {"node_map_ipv4", "node_map_mac", "node_sizes", "haos_size", "pool_disks", "macs", "mac_passwords", "bool"}
-# What just init offers a new Mac: a quota of 2048 GiB (give the Mac a limit of about half), and uids from 3101 up.
-MAC_QUOTA_GIB = 2048
-MAC_FIRST_UID = 3101
+# pool_disks, macs and pcs (the machines' names, then each one's quota and uid), mac_passwords and pc_passwords (each
+# machine's, in the vault), and bool.
+COMPOSITE = {
+    "node_map_ipv4",
+    "node_map_mac",
+    "node_sizes",
+    "haos_size",
+    "pool_disks",
+    "macs",
+    "pcs",
+    "mac_passwords",
+    "pc_passwords",
+    "bool",
+}
+
+
+@dataclass(frozen=True)
+class Machines:
+    """What differs between the Macs and the PCs that back up to the NAS, for just init's questions."""
+
+    key: str  # the setting that lists them
+    names: str  # what the question for their names calls them
+    quota_gib: int  # the quota offered a new one
+    first_uid: int  # the first uid offered a new one
+
+
+# Keyed by the kind of the setting that lists them. A Mac is offered 2048 GiB (give the Mac a limit of about half) and
+# uids from 3101 up, a PC 1024 GiB and uids from 3201 up.
+MACHINES = {
+    "macs": Machines("timemachine_backups", "the Macs' names", 2048, 3101),
+    "pcs": Machines("windows_backups", "the PCs' names", 1024, 3201),
+}
+# Each password kind's machines.
+PASSWORDS = {"mac_passwords": "macs", "pc_passwords": "pcs"}
 
 NODE_SIZE_FIELDS = {
     CONTROL_PLANE: ("cores", "memory_mib", "system_disk_gib"),
@@ -585,7 +655,8 @@ SETTINGS: tuple[Setting, ...] = (
         help="Each gets a dataset named <name>, and an SMB share and a login named tm-<name> "
         "(scripts/runbooks/timemachine.md). "
         "The quota counts the snapshots: give the Mac itself a limit of about half of it. The uid is the login's, "
-        "which a rebuilt NAS gives it again. A Mac retired by hand (retired: true) keeps its entry.",
+        "which a rebuilt NAS gives it again. What an entry holds besides, set by hand (retired: true, or the Mac's "
+        "tailnet_address, to back up over the tailnet), is kept.",
     ),
     S(
         "vault_timemachine_passwords",
@@ -600,14 +671,40 @@ SETTINGS: tuple[Setting, ...] = (
         "which never leaves the Mac. Changing one here is not enough: scripts/runbooks/timemachine.md says how to send "
         "a new one.",
     ),
+    # ----------------------------------------------------------------------------------------- Windows backups ---
+    S(
+        "windows_backups",
+        "windowsbackup",
+        "pcs",
+        "The PCs that back up to the NAS: each one's name, its dataset's quota in GiB and its login's uid",
+        need="required",
+        help="Each gets a dataset named <name>, and an SMB share and a login named wb-<name>; its backup job is made "
+        "on the PC with Veeam Agent (scripts/runbooks/windowsbackup.md). The quota counts the snapshots. The uid is "
+        "the login's, never a Mac's, which a rebuilt NAS gives it again. A PC retired by hand (retired: true) keeps "
+        "its entry.",
+    ),
+    S(
+        "vault_windowsbackup_passwords",
+        "windowsbackup",
+        "pc_passwords",
+        "Each PC's SMB password, 20 characters or more",
+        need="required",
+        secret=True,
+        after="windows_backups",
+        help="Long and random (openssl rand -base64 30 | pbcopy, which prints nothing, or your password manager's "
+        "generator), kept in your password manager and Veeam's job on the PC. Not the backup's own encryption "
+        "password, which never leaves the PC. Changing one here is not enough: scripts/runbooks/windowsbackup.md says "
+        "how to give the job the new one.",
+    ),
+    # A NAS setting, asked by --full alone, written after the Macs' and the PCs' as local.yml.example has it.
     S(
         "truenas_smb_closed_users",
-        "timemachine",
+        "nas",
         "usernames",
         "Logins on the NAS to take out of SMB, such as one made by hand that the deploy names",
-        after="timemachine_backups",
-        help="While a Mac backs up, just deploy truenas refuses an SMB login it does not know, which could log in over "
-        "SMB. Each login named here is taken out of SMB and otherwise left as it is (scripts/runbooks/timemachine.md).",
+        help="While a Mac or a PC backs up, just deploy truenas refuses an SMB login it does not know, which could log "
+        "in over SMB. Each login named here is taken out of SMB and otherwise left as it is "
+        "(scripts/runbooks/timemachine.md).",
     ),
     # -------------------------------------------------------------------------------------------------- Router ---
     S(
@@ -680,6 +777,35 @@ SETTINGS: tuple[Setting, ...] = (
         "Where a freshly installed router answers, for a restore onto it",
         help="Its factory LAN address, unless its console gave it another. Unset, the router's own address.",
     ),
+    S(
+        "router_dhcp_range",
+        "router",
+        "dhcp_range",
+        "The LAN's DHCP pool, for the router's Dnsmasq to serve with a reservation for each machine",
+        popular=True,
+        help="First-last in one /24: while ISC's DHCP serves the LAN, its range. Unset, the router's DHCP is left "
+        "alone. The first run takes it over from ISC's: just deploy router -e opnsense_dhcp_takeover=true "
+        "(scripts/runbooks/opnsense.md, section 8).",
+    ),
+    S(
+        "truenas_mac",
+        "router",
+        "hw_mac",
+        "The NAS's LAN MAC, for the router to reserve its address",
+        nas=True,
+        after="router_dhcp_range",
+        popular=True,
+        help="TrueNAS shows it under Network -> Interfaces. Unset, the NAS gets no reservation on the router.",
+    ),
+    S(
+        "proxmox_mac",
+        "router",
+        "hw_mac",
+        "The Proxmox host's LAN MAC, for the router to reserve its address",
+        after="router_dhcp_range",
+        popular=True,
+        help="ip link on the host shows it, on the bridge's port. Unset, the host gets no reservation on the router.",
+    ),
     # -------------------------------------------------------------------------------------------------- Remote ---
     S(
         "tailscale_enabled",
@@ -694,8 +820,20 @@ SETTINGS: tuple[Setting, ...] = (
         "cidr_list",
         "The LAN's IPv4 prefix, for the host to advertise as the LAN's subnet router",
         popular=True,
-        help="Unset, the host joins the tailnet alone and forwards nothing. Write the tailnet's policy in Tailscale's "
-        "admin console first: a new tailnet allows everything (scripts/runbooks/tailscale.md, section 1).",
+        help="Unset, the host joins the tailnet alone and forwards nothing. The host advertises it one bit wider "
+        "(a /23 for a /24), so a Mac at home keeps its own, more specific route to the LAN. Write the tailnet's "
+        "policy in Tailscale's admin console first, which just check tailnet writes, its auto-approver naming that "
+        "wider prefix: a new tailnet allows everything (scripts/runbooks/tailscale.md, section 1).",
+    ),
+    S(
+        "tailscale_login",
+        "remote",
+        "login",
+        "Your Tailscale login, as the admin console's Users page shows it",
+        # tailnet.yml, which proxmox.yml runs first, refuses Tailscale on without it.
+        need="required",
+        help="The tailnet's policy, which just check tailnet writes, holds tests that Tailscale runs on every save: "
+        "this login reaches the Proxmox host, and never the NAS's NFS. An e-mail address, or you@github.",
     ),
     S(
         "vault_tailscale_auth_key",
@@ -708,6 +846,28 @@ SETTINGS: tuple[Setting, ...] = (
         need="required",
         help="Pre-approved and tagged tag:homeserver (scripts/runbooks/tailscale.md, section 4). Spent at the first "
         "login; a spent one does nothing, so leave it in the vault.",
+    ),
+    S(
+        "vault_tailscale_policy_client_id",
+        "remote",
+        "secret",
+        "The id of the OAuth client that writes the tailnet's policy",
+        secret=True,
+        # Without it the policy stays a file to paste by hand, after every change local.yml makes to it.
+        need="recommended",
+        help="Made once in Tailscale's admin console, Settings, Trust credentials, with the scope policy_file alone "
+        "and no tags (scripts/runbooks/tailscale.md, section 1). Left empty, just deploy tailnet writes the policy to "
+        "a file for you to paste.",
+    ),
+    S(
+        "vault_tailscale_policy_client_secret",
+        "remote",
+        "secret",
+        "The OAuth client's secret",
+        secret=True,
+        need="recommended",
+        after="vault_tailscale_policy_client_id",
+        help="Shown once, when the client is made.",
     ),
     # ------------------------------------------------------------------------------------------------- Cluster ---
     S(

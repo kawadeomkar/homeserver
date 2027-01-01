@@ -77,11 +77,18 @@ without failing the read (its part then null, and why in `unread`): every disk's
 (`disk.temperatures` with `[]` and `true`, from the kernel's sensors, which TrueNAS keeps five minutes), and the
 addresses that have the NFS shares mounted, with how many live clients each is (`nfs.get_nfs3_clients`, and
 `nfs.get_nfs4_clients` asked for each client's address and status alone, a client that no longer renews its lease
-left out; their ports and everything else left out). No disk's serial or
-model is in what it reports, TrueNAS's alerts included: their texts quote them (Disk Temperature Is Too Hot and the
-SMART alerts a disk's serial, Pool Status Is Not Healthy a gone disk's model and serial), so each serial and model it
-knows, `disk.details`' and a gone disk's in a pool's topology, and the NAS's own serial, is replaced by the disk's
-device name, or left out where it has none.
+left out; their ports and everything else left out). No disk's serial or model is in what it returns, with `status`
+or without, since a run with `-v` prints the whole result: of each disk it keeps the name and the pool it is in.
+TrueNAS's alerts are no exception: their texts quote them (Disk Temperature Is Too Hot and the SMART alerts a disk's
+serial, Pool Status Is Not Healthy a gone disk's model and serial), so each serial and model it knows,
+`disk.details`' and a gone disk's in a pool's topology, and the NAS's own serial, is replaced by the disk's device
+name, or left out where it has none. One it cannot know stays: an alert about a disk that was in no pool and has been
+taken out since. Given the PCs' shares by name (`truenas_status_veeam_shares`, empty by
+default, which TrueNAS cannot tell from any other plain share), it also reports when each one's newest Veeam Agent
+backup file was written, after the reads above: the share and each folder directly in it listed
+(`filesystem.listdir`, names and types alone), and each `.vbk` and `.vib` in them read (`filesystem.stat`), never the
+chain's `.vbm` nor any other file, each call within 10 seconds, and the first that fails ends that share's read with
+why in `unread`.
 It changes nothing, tries each address once (`api_connect_wait: 0`), and never fails: a NAS that does not answer,
 refuses the key or presents another certificate than the pinned one leaves `truenas_status` without an `api_host`, with
 why in its `msg`, and the key goes to no other server. `roles/status` reports what it says.
@@ -234,9 +241,10 @@ vault's `vault_truenas_api_key`; the static address, then `truenas_bootstrap_add
 holds the NAS's configuration, and `group_vars/all/storage.yml` the VM storage layout, which the Proxmox play reads too,
 so a share and the storage that mounts it cannot drift apart. Addresses, the certificate pin and the pools' disk serials
 are `local.yml`'s. The play's pre-tasks, tagged `always`, refuse a switch given with `-e` (`switches_error`, first in
-every playbook), `nas_section_error`, `kubernetes_settings_error` and `timemachine_settings_error`, and when `local.yml`
-gives the NAS neither address they say so and end the host before the role runs (`always`, since `meta` tasks honour
-tags; the `debug` that says why is what gives the host a recap line). SSH stays off on the NAS, as does every sharing service but NFS, and SMB while no Mac backs up to it (below).
+every playbook), `nas_section_error`, `kubernetes_settings_error`, `timemachine_settings_error` and
+`windowsbackup_settings_error`, and when `local.yml` gives the NAS neither address they say so and end the host before the
+role runs (`always`, since `meta` tasks honour tags; the `debug` that says why is what gives the host a recap line). SSH
+stays off on the NAS, as does every sharing service but NFS, and SMB while no Mac or PC backs up to it (below).
 
 **Pools.** The two pools are named by class, never by hardware (`nas_pools` in `group_vars/all/storage.yml`;
 `local.yml` can name them otherwise with `truenas_pool_persistent` and `truenas_pool_ephemeral`): `persistent` is
@@ -259,6 +267,8 @@ so a rebuild matches, and the system dataset stays on the boot pool, off the sin
 | `ephemeral/jellyfin` | with a cluster: the media library, from before this repo | `create_only`: properties and NFSv4 ACLs left alone |
 | `persistent/timemachine` | with a Mac: the Macs' Time Machine backups' parent | SMB preset, quota every Mac's `quota_gib` together |
 | `persistent/timemachine/<name>` | each Mac's backup (`timemachine_backups`) | SMB preset, `sync=standard`, quota `quota_gib`, refquota three quarters of it |
+| `persistent/windowsbackup` | with a PC: the PCs' Veeam Agent backups' parent | SMB preset, quota every PC's `quota_gib` together |
+| `persistent/windowsbackup/<name>` | each PC's backup (`windows_backups`) | SMB preset, `sync=standard`, quota `quota_gib`, no refquota |
 
 - The persistent VMs keep synchronous writes synchronous. Their quota counts their snapshots, so a disk that fills
   never fills the pool under the backups, which share it; a thin qcow2 disk only grows.
@@ -291,7 +301,8 @@ unprivileged process on a client can speak NFS. The VM and backup shares go to t
 (`kubernetes_nas_datasets`, `group_vars/all/kubernetes.yml`) to the worker alone, all with root mapped to root: each
 app's pod makes its own mount point uid 1000.
 
-**Time Machine.** Each Mac in `local.yml`'s `timemachine_backups` (`{name, quota_gib, uid}`, optionally `retired`) gets,
+**Time Machine.** Each Mac in `local.yml`'s `timemachine_backups` (`{name, quota_gib, uid}`, optionally
+`tailnet_address` and `retired`) gets,
 from `group_vars/nas/timemachine.yml`, a dataset under `persistent/timemachine` made with the SMB preset (the only
 moment case-insensitivity can be chosen) with its quota, a refquota of three quarters of it and `sync=standard`, under a
 parent whose quota is every Mac's together (TrueNAS's mailed quota alert watches that one, since a Mac's own dataset has
@@ -300,23 +311,51 @@ vault's password (`vault_timemachine_passwords`), its directory owned by that lo
 stripped, and a Time Machine share `tm-<name>` with `auto_snapshot` (Samba snapshots the dataset a minute after a
 completed backup, but not within 15 minutes of its last, and deletes them after a week when the Mac next connects, as
 long as more than three newer remain) and a volume id derived from the Mac's name, so a rebuilt NAS announces the volume
-the Mac knows. With a Mac, SMB requires transport encryption and has the Apple extensions on, SMB1, NTLMv1, multichannel
-and the master-browser election off, and its auxiliary parameters and admin group pinned to TrueNAS's defaults, since
-either set by hand would undo the rest; each share refuses the Proxmox host's address, which every tailnet client
-reaches the LAN as, and pins its allow list empty, which would override that; the NAS announces itself over mDNS alone;
-the API key's own user is taken out of SMB; and the SMB stage starts the service, which the services stage keeps stopped
-otherwise. The Mac's own Time Machine limit, about half the quota, is the working limit. The refquota counts the disk
+the Mac knows. With a Mac or a PC (below), `group_vars/nas/smb.yml` hands the SMB stage both features' logins, passwords,
+owners and shares together, and what they share: SMB requires transport encryption and has the Apple extensions on,
+SMB1, NTLMv1, multichannel and the master-browser election off, and its auxiliary parameters and admin group pinned to
+TrueNAS's defaults, since either set by hand would undo the rest; each share refuses the Proxmox host's address, which
+every tailnet client reaches the LAN as, but the share of a Mac given a `tailnet_address`, which backs up over the
+tailnet and arrives as that address, and whose SMB the Proxmox host's tailnet guard opens to that Mac alone
+(`roles/proxmox_tailscale/README.md`); each pins its allow list empty, which would override that; the NAS announces
+itself over mDNS alone; the API key's own user is taken out of SMB; and the SMB stage starts the service, which the
+services stage keeps stopped otherwise. The Mac's own Time Machine limit, about half the quota, is the working limit. The refquota counts the disk
 image alone and is the disk the Mac sees; the quota counts the image and its snapshots, whose room is the rest. Should
 the snapshots fill it, writes fail inside an image that still shows free space, and a smaller limit on the Mac frees
 nothing they hold: `group_vars/nas/timemachine.yml` says why, and the runbook what to do. Samba reports the dataset's
 own statvfs here: its ZFS space hook (`zfs_core:zfs_space_enabled`) is off by default and TrueNAS never sets it. A
 retired Mac keeps its dataset and snapshots, its login closed (out of SMB, locked, its password disabled), its share and
-task disabled; with no Mac left backing up, the SMB stage stops SMB, and no login check stands in the way of that.
+task disabled; with no Mac or PC left backing up, the SMB stage stops SMB, and no login check stands in the way of that.
 `group_vars/all/timemachine.yml`'s `timemachine_settings_error`, which `truenas.yml` asserts before the role runs,
-refuses a bad name, quota or uid, a uid or name given twice, a key an entry does not have (a misspelt `retired`), an
-active Mac without a password of 20 characters, a password for a Mac not listed, a vault key that is no Mac's name,
-which it does not print since it may be a password typed as a key, and `timemachine_present` given with `-e`;
-`nas_section_error` refuses the setting without a NAS. The Mac's side is by hand: `scripts/runbooks/timemachine.md`.
+refuses a bad name (matched to its very end, so not one that ends in a newline, which a YAML block scalar gives), quota
+or uid, a uid or name given twice, a `tailnet_address` outside Tailscale's range, given twice or without the subnet
+router (`tailscale_advertise_routes`, with `tailscale_enabled` true or unset), a key an entry does not have (a misspelt
+`retired`), an active Mac without a password of 20 characters, a password for a Mac not listed, a vault key that is
+no Mac's name, which it does not print since it may be a password typed as a key, and `timemachine_present` given
+with `-e`; `nas_section_error` refuses the setting without a NAS. The Mac's side is by hand:
+`scripts/runbooks/timemachine.md`.
+
+**Windows backups.** Each PC in `local.yml`'s `windows_backups` (`{name, quota_gib, uid}`, optionally `retired`) backs
+up its whole disk with Veeam Agent for Microsoft Windows, free edition, and gets, from `group_vars/nas/windowsbackup.yml`,
+a dataset under `persistent/windowsbackup` made with the SMB preset, with its quota and `sync=standard` under a parent
+whose quota is every PC's together, an SMB-only login `wb-<name>` with its pinned uid and the vault's password
+(`vault_windowsbackup_passwords`), its directory owned by that login alone with the preset's template ACL stripped, and
+a plain share `wb-<name>` that refuses the Proxmox host's address, with SMB set up as for a Mac (above). The share's
+purpose is `DEFAULT_SHARE`, whose options are `aapl_name_mangling`, `hostsallow` and `hostsdeny` alone: TrueNAS refuses
+its Veeam preset without an enterprise licence. No refquota, unlike a Mac's: Veeam writes plain files, so a full dataset
+is a failed run that Veeam reports, not damage inside a disk image. Two snapshot tasks per PC, a daily one kept 14 days
+and a weekly one kept four weeks, both at 06:00, are the backup's one protection from the PC itself: the PC holds its
+login's password, so malware with administrator rights there can delete the backup files, but no snapshot. Each day
+Veeam folds its oldest increment into the full backup and deletes it, so the snapshots keep about twice a day's change
+for as long as they live, which four weeks keeps inside a 1 TiB quota at some 10 GiB a day; 06:00, since a snapshot
+taken while Veeam merges holds a half-written full backup, and a PC's nightly backup is over by then. Both allow empty
+snapshots, as the daily and weekly tasks above do. A retired PC keeps its dataset and snapshots, its login closed, its
+share and tasks disabled. `group_vars/all/windowsbackup.yml`'s `windowsbackup_settings_error`, which `truenas.yml`
+asserts beside the Macs', refuses what the Macs' check refuses, by the same rules, and a PC's uid that a Mac has too;
+`nas_section_error` refuses the setting without a NAS. The NAS announces nothing to Windows: the PC names its share by
+its path. Windows' Previous Versions tab may show none of the snapshots on this release, so it is not relied on. The
+PC's side, installing Veeam Agent and making its one job, is by hand, since the free edition imports no job:
+`scripts/runbooks/windowsbackup.md`.
 
 **Alerts.** When `local.yml` names a mail server, the NAS mails warnings and worse (a degraded pool, a pool filling
 up, a failed snapshot task) to `truenas_alert_email`, the password from the vault's `vault_truenas_mail_password`.
@@ -340,8 +379,13 @@ mail password may appear in any run's output. Other tests run it without a clust
 
 `test_truenas_role_backs_up_a_mac` runs `truenas.yml` with a Mac in `timemachine_backups`: the services stage alone
 starts nothing, then a dry run, an apply, a second apply and a dry run, the Mac retired (SMB stopped, nothing deleted),
-and its entry deleted, which nothing refuses. `tests/policy/test_roles.py` checks each of the section's refusals and
-what the NAS is handed per Mac, retired or not.
+and its entry deleted, which nothing refuses. `test_truenas_role_backs_up_a_pc` does the same with a PC and no Mac: a
+plain share, two snapshot tasks at 06:00 and no refquota; `test_smb_keeps_running_for_a_pc_once_every_mac_is_retired`
+backs a Mac and a PC up together, then retires the Mac, and SMB runs on for the PC. `tests/policy/test_roles.py` checks
+each of each section's refusals (`test_time_machine_settings_are_checked`, `test_windows_backup_settings_are_checked`,
+a name that ends in a newline among them), what the NAS is handed per Mac and per PC, retired or not and side by side
+(`test_windows_backups_give_each_pc_a_dataset_login_and_share`), that `tests/integration/truenas.yml` runs both of the
+real play's pre-tasks, and that a PC listed without a NAS address is refused.
 
 The SMB stage runs from `tests/integration/truenas_smb.yml`, the role with variables of its own: a Time Machine share
 for one Mac on a pool the run imports. The fake's SMB service, users, SMB shares and directory permissions follow
@@ -349,7 +393,9 @@ TrueNAS 25.10.7's middleware source rather than a capture, with its refusals (an
 Time Machine share without the Apple extensions or mDNS, an SMB user without a password, SMB turned on without one, a
 mode outside 001 to 777), and it is stricter in two places: an update's purpose without its options is refused, where
 TrueNAS fills them in from their defaults, and an update whose Time Machine options name no `vuid` gets a new one. On
-the real NAS the stage has run as a dry run only, so far (#142's, against the home NAS). The test runs a dry run, an
+the real NAS the stage has been deployed, for a Mac on 2026-11-29 and for a PC's share on 2026-12-05. The fake knows two
+purposes, `TIMEMACHINE_SHARE` and `DEFAULT_SHARE`, each with the options TrueNAS's API gives it, and only a Time
+Machine share has a `vuid` and needs mDNS and the Apple extensions. The test runs a dry run, an
 apply, a second apply and a dry run, then drift corrected once (a share disabled, an option changed, the directory's
 owner and ACL, the API key's user an SMB login again), a password changed in the vault alone (nothing sent) and then
 reset, and the login and share closed and opened again; no password, password hash or API key may appear in any run's

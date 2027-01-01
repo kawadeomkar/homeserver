@@ -13,7 +13,8 @@ It is stricter than TrueNAS in two places: an update's purpose without its optio
 options in from their defaults (normalize_legacy_fields), which would quietly reset them; and an update whose Time
 Machine options name no vuid gets a new one, as the API's description says, where 25.10.7 keeps the old. Users'
 password hashes are stand-ins
-(password_hash), not TrueNAS's, and the SMB shares know the TIMEMACHINE_SHARE purpose alone. The periodic snapshot
+(password_hash), not TrueNAS's, and the SMB shares know two purposes alone, TIMEMACHINE_SHARE and DEFAULT_SHARE, each
+with its own options (api/v25_10_5/smb.py). The periodic snapshot
 tasks, mail and alert services, alert.list, and the pools' health, capacity and scan follow the TrueNAS API v25.10
 reference (api.truenas.com) rather than a capture, times as the API sends them ({"$date": milliseconds}), and
 mail.config returns the password as set, as the reference documents. The disks follow TrueNAS 25.10.7's middleware
@@ -142,7 +143,8 @@ def partition(disk):
 
 def topology(vdev, guid, disks):
     """pool.query's topology: one data vdev, a RAIDZ of the pool's disks or a disk of its own. Each disk as libzfs gives
-    it (its name its path's, by partition UUID), with the device and disk pool.transform_topology adds."""
+    it (its name its path's, by partition UUID), with the device and disk pool.transform_topology adds; a RAIDZ or a
+    mirror has no path (null), and so no device or disk, as a real NAS answered on 2026-12-31 (`just contracts`)."""
     stats = {"read_errors": 0, "write_errors": 0, "checksum_errors": 0}
 
     def disk(name, n):
@@ -163,7 +165,15 @@ def topology(vdev, guid, disks):
     if vdev == "DISK":
         data = disk(disks[0], 0)
     else:
-        data = {"name": f"{vdev.lower()}-0", "type": vdev, "guid": guid, "status": "ONLINE", "stats": dict(stats)}
+        data = {
+            "name": f"{vdev.lower()}-0",
+            "type": vdev,
+            "path": None,
+            "guid": guid,
+            "status": "ONLINE",
+            "stats": dict(stats),
+            "unavail_disk": None,
+        }
         data["children"] = [disk(name, i) for i, name in enumerate(disks)]
     return {"data": [data], "log": [], "cache": [], "spare": [], "special": [], "dedup": []}
 
@@ -228,10 +238,21 @@ class CallError(Exception):
         self.errname = errname
 
 
-def prop(raw, source="DEFAULT"):
-    """A ZFS property as pool.dataset.query and pool.query return it."""
+# The properties whose `parsed` is not text, as a TrueNAS 25.10.7 NAS answered pool.dataset.query on 2026-12-31
+# (`just contracts`): on and off as booleans, counts as numbers, and a size as its bytes, or null, its `value` too,
+# when none is set.
+BOOLEAN_PROPS = frozenset({"atime", "exec", "readonly"})
+NUMBER_PROPS = frozenset({"copies", "recordsize"})
+SIZE_PROPS = frozenset({"quota", "refquota", "reservation", "refreservation"})
+
+
+def prop(raw, source="DEFAULT", key=""):
+    """A ZFS property as pool.dataset.query and pool.query return it, `key` saying which, for its `parsed`."""
     raw = str(raw)
-    return {"parsed": raw, "rawvalue": raw, "value": raw.upper(), "source": source}
+    if key in SIZE_PROPS and int(raw) == 0:
+        return {"parsed": None, "rawvalue": raw, "value": None, "source": source}
+    parsed = raw == "on" if key in BOOLEAN_PROPS else int(raw) if key in NUMBER_PROPS | SIZE_PROPS else raw
+    return {"parsed": parsed, "rawvalue": raw, "value": raw.upper(), "source": source}
 
 
 def initial_state(address):
@@ -556,9 +577,6 @@ class FakeTrueNAS:
 
     def m_interface_websocket_interface(self):
         return self.iface("eno1")
-
-    def m_interface_websocket_local_ip(self):
-        return self.s["address"]
 
     def m_interface_has_pending_changes(self):
         return self.s["interface_snapshot"] is not None
@@ -1123,11 +1141,11 @@ class FakeTrueNAS:
         }
         for key, default in self.DEFAULTS.items():
             if key in local:
-                ds[key] = prop(local[key], source)
+                ds[key] = prop(local[key], source, key)
             elif parent and key in self.INHERITED:
-                ds[key] = prop(parent[key]["rawvalue"], "INHERITED")
+                ds[key] = prop(parent[key]["rawvalue"], "INHERITED", key)
             else:
-                ds[key] = prop(default, "DEFAULT")
+                ds[key] = prop(default, "DEFAULT", key)
         return ds
 
     @staticmethod
@@ -1229,7 +1247,7 @@ class FakeTrueNAS:
         props = self.raw_props(data)
         self.check_acl(name, props)
         for key, value in props.items():
-            self.s["datasets"][name][key] = prop(value, "LOCAL")
+            self.s["datasets"][name][key] = prop(value, "LOCAL", key)
         self.mutated()
         return copy.deepcopy(self.s["datasets"][name])
 
@@ -1454,31 +1472,54 @@ class FakeTrueNAS:
             "hostsdeny": [],
         }
     )
+    # A plain share's options: exactly these three. Its mDNS and Apple-extension checks are a Time Machine share's.
+    DEFAULT_OPTIONS = types.MappingProxyType({"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": []})
+    PURPOSE_OPTIONS = types.MappingProxyType(
+        {"TIMEMACHINE_SHARE": TIMEMACHINE_OPTIONS, "DEFAULT_SHARE": DEFAULT_OPTIONS}
+    )
+
+    def purpose_options(self, purpose, where):
+        """The options a purpose has, with their defaults; a purpose the fake does not know is refused."""
+        if purpose not in self.PURPOSE_OPTIONS:
+            raise CallError(f"{where}.purpose: the fake knows only {' and '.join(sorted(self.PURPOSE_OPTIONS))}")
+        return self.PURPOSE_OPTIONS[purpose]
+
+    def share_options(self, purpose, given, where):
+        """A share's options, replaced whole: each one not given its purpose's default. Only a Time Machine share has
+        a vuid, and one not given is made anew."""
+        options = {**self.purpose_options(purpose, where), **(given or {})}
+        if purpose == "TIMEMACHINE_SHARE":
+            options["vuid"] = options["vuid"] or str(uuid.uuid4())
+        return options
 
     def check_smb_share(self, data, where):
-        """sharing.smb's model and validation, for what the fake knows: a Time Machine share."""
+        """sharing.smb's model and validation, for what the fake knows: a Time Machine share and a plain one."""
         unknown = set(data) - self.SMB_SHARE_FIELDS
         if unknown:
             raise CallError(f"{where}: Extra inputs are not permitted: {sorted(unknown)}")
         # api/v25_10_5/smb.py refuses options without purpose. Purpose without options it fills in from their defaults
         # (normalize_legacy_fields); the fake refuses that too, so no test passes on an update that would reset them.
+        # So the purpose is always there to choose the options by.
         if "purpose" in data and "options" not in data:
             raise CallError(f"{where}: Value error, You must set `options` if you set `purpose`.")
         if "options" in data and "purpose" not in data:
             raise CallError(f"{where}: Value error, You must set `purpose` if you set `options`.")
-        if "options" in data and set(data["options"] or {}) - set(self.TIMEMACHINE_OPTIONS):
-            extra = sorted(set(data["options"]) - set(self.TIMEMACHINE_OPTIONS))
-            raise CallError(f"{where}.options: Extra inputs are not permitted: {extra}")
+        if "options" in data:
+            known = self.purpose_options(data["purpose"], where)
+            extra = sorted(set(data["options"] or {}) - set(known))
+            if extra:
+                raise CallError(f"{where}.options: Extra inputs are not permitted: {extra}")
 
     def validate_smb_share(self, share, where):
-        if share["purpose"] != "TIMEMACHINE_SHARE":
-            raise CallError(f"{where}.purpose: the fake knows only TIMEMACHINE_SHARE")
+        self.purpose_options(share["purpose"], where)
         others = [sh for sh in self.s["smb_shares"] if sh["id"] != share.get("id")]
         if any(sh["name"].casefold() == share["name"].casefold() for sh in others):
             raise CallError(f"{where}.name: Share names are case-insensitive and must be unique", errname="EEXIST")
         path = share["path"]
         if not path.startswith("/mnt/") or path[5:] not in self.s["datasets"]:
             raise CallError(f"{where}.path: {path}: path does not exist.", errname="ENOENT")
+        if share["purpose"] != "TIMEMACHINE_SHARE":
+            return
         if share["enabled"] and not self.s["network"]["service_announcement"]["mdns"]:
             raise CallError(
                 f"{where}.purpose: mDNS must be enabled in order to use an SMB share as a time machine target."
@@ -1506,8 +1547,7 @@ class FakeTrueNAS:
             "audit": {"enable": False, "watch_list": [], "ignore_list": []},
             **copy.deepcopy(data),
         }
-        share["options"] = {**self.TIMEMACHINE_OPTIONS, **(data.get("options") or {})}
-        share["options"]["vuid"] = share["options"]["vuid"] or str(uuid.uuid4())
+        share["options"] = self.share_options(share["purpose"], data.get("options"), "sharingsmb_create")
         self.validate_smb_share(share, "sharingsmb_create")
         self.s.setdefault("smb_shares", []).append(share)
         self.mutated()
@@ -1522,8 +1562,7 @@ class FakeTrueNAS:
         if "options" in data:
             # The options are replaced whole, each one not given its default. Stricter than TrueNAS 25.10.7, which
             # keeps the old vuid: one not given is made anew, as the API's description says.
-            new["options"] = {**self.TIMEMACHINE_OPTIONS, **(data["options"] or {})}
-            new["options"]["vuid"] = new["options"]["vuid"] or str(uuid.uuid4())
+            new["options"] = self.share_options(new["purpose"], data["options"], "sharingsmb_update")
         self.validate_smb_share(new, "sharingsmb_update")
         share.clear()
         share.update(new)
@@ -1531,13 +1570,73 @@ class FakeTrueNAS:
         return copy.deepcopy(share)
 
     # -------------------------------------------------------------- filesystem
+    # Besides each dataset's own directory, the fake holds the files in state["files"], {path: {size, mtime}}, such as a
+    # PC's backup files, each under a dataset's directory, and the folders their paths make there.
     def directory(self, path, where):
-        """A dataset's own directory, as the path names it: the fake has no other."""
+        """A dataset's own directory, as the path names it, or a folder a file's path makes under one."""
+        if path in self.folders():
+            return {"uid": 0, "gid": 0, "mode": 0o755, "acl": False}
         if not path.startswith("/mnt/") or path[5:] not in self.s["datasets"]:
             raise CallError(f"{where}: Path {path} not found", errname="ENOENT")
         return self.s.setdefault("paths", {}).get(path) or {"uid": 0, "gid": 0, "mode": 0o755, "acl": False}
 
+    def folders(self):
+        """Every folder the files' paths make below a dataset's directory."""
+        out = set()
+        for path in self.s.get("files", {}):
+            parent = path.rsplit("/", 1)[0]
+            while parent.startswith("/mnt/") and parent[5:] not in self.s["datasets"]:
+                out.add(parent)
+                parent = parent.rsplit("/", 1)[0]
+        return out
+
+    # As filesystem.listdir answers at TS-25.10.7 (plugins/filesystem.py): one directory, never recursively, each
+    # entry with its name, path, type and size among others, and no times; a file is ENOTDIR, a missing path ENOENT.
+    # A select keeps those keys alone; the fake takes no filter, nor any other option.
+    def m_filesystem_listdir(self, path, filters=None, options=None):
+        if filters:
+            raise CallError("filesystem.listdir: the fake takes no filters")
+        if set(options or {}) - {"select"}:
+            raise CallError(f"filesystem.listdir: the fake takes a select alone: {sorted(options)}")
+        files = self.s.get("files", {})
+        if path in files:
+            raise CallError(f"filesystem.listdir: {path}: Not a directory", errname="ENOTDIR")
+        self.directory(path, "filesystem.listdir")
+        prefix = path.rstrip("/") + "/"
+        kinds = {}
+        for full in [*files, *(f"/mnt/{d}" for d in self.s["datasets"])]:
+            if full.startswith(prefix):
+                name, below, _ = full[len(prefix) :].partition("/")
+                kinds[name] = "DIRECTORY" if below or full not in files else kinds.get(name, "FILE")
+        out = []
+        for name, kind in sorted(kinds.items()):
+            size = files[prefix + name]["size"] if kind == "FILE" else 3
+            entry = {"name": name, "path": prefix + name, "realpath": prefix + name, "type": kind, "size": size}
+            out.append(entry | {"allocation_size": 512, "mode": 0o100644 if kind == "FILE" else 0o40755, "acl": False})
+        select = (options or {}).get("select")
+        return [{key: e[key] for key in select if key in e} for e in out] if select else out
+
     def m_filesystem_stat(self, path):
+        found = self.s.get("files", {}).get(path)
+        if found is not None:
+            return {
+                "realpath": path,
+                "type": "FILE",
+                "size": found["size"],
+                "allocation_size": found["size"],
+                "mode": stat.S_IFREG | 0o644,
+                "uid": 0,
+                "gid": 0,
+                "atime": float(found["mtime"]),
+                "mtime": float(found["mtime"]),
+                "ctime": float(found["mtime"]),
+                "btime": float(found["mtime"]),
+                "acl": False,
+                "is_mountpoint": False,
+                "is_ctldir": False,
+                "user": "root",
+                "group": "root",
+            }
         entry = self.directory(path, "filesystem.stat")
         user = next((u for u in self.s["users"] if u["uid"] == entry["uid"]), None)
         group = self.group_of(entry["gid"])

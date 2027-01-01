@@ -1,0 +1,89 @@
+---
+# Remote access through Tailscale, worked out once for every play that reads it: roles/proxmox_tailscale, which joins
+# the Proxmox host to the tailnet (group_vars/proxmox/tailscale.yml), roles/tailscale_policy, which renders the
+# tailnet's policy on this machine (tailnet.yml), and the router's rule for direct tailnet connections
+# (group_vars/router/nat.yml); the last two plays see no file of the host's groups. local.yml's settings are read here
+# and never set: group_vars/all/ is read alphabetically and the last file wins, so a value set in this file would
+# override local.yml's (tailscale_enabled, tailscale_advertise_routes, tailscale_login).
+
+# On with tailscale_enabled, or, without it, whenever local.yml lists routes. A string is left as it is, for the checks
+# to refuse, the Proxmox host's play's (roles/proxmox_tailscale), tailnet.yml's (tailscale_settings_error, below) and
+# the router's (router_settings_error): it would count as true, even "false", where it is not read as off.
+tailscale_on: "{{ tailscale_enabled | default(tailscale_advertise_routes | default([], true) | length > 0) }}"
+# The LAN's prefixes, IPv4 in CIDR form. None, the host joins the tailnet alone and forwards nothing from it.
+tailscale_routes: "{{ tailscale_advertise_routes | default([], true) }}"
+# The host advertises each route this many bits wider than the LAN's own (192.0.2.0/24 as 192.0.2.0/23), and the
+# policy's auto-approver names the wider prefix: group_vars/proxmox/tailscale.yml says why.
+tailscale_routes_wider: 1
+# The tag the host joins with: a tagged node's key never expires, and the policy owns, approves and grants by it.
+tailscale_host_tag: tag:homeserver
+# Every address local.yml gives the NAS, without its prefix length, each once: its static address and the one a fresh
+# install answers on, which is often the same. The host's guard lets tailnet clients reach only the NAS's web UI on
+# each, and the policy grants no more.
+tailscale_nas_addresses: >-
+  {{ [truenas_static_address | default('', true), truenas_bootstrap_address | default('', true)]
+     | map('string') | map('trim') | map('split', '/') | map('first') | select | unique | list }}
+
+# Whether just deploy tailnet writes the tailnet's policy itself, through Tailscale's API with the policy client in
+# the vault, rather than only render it for you to paste (roles/tailscale_policy/README.md, "The write").
+tailscale_policy_present: >-
+  {{ tailscale_on is true and vault_tailscale_policy_client_id | default('', true) | string | trim | length > 0
+     and vault_tailscale_policy_client_secret | default('', true) | string | length > 0 }}
+
+# The policy's inputs (roles/tailscale_policy/README.md). tailscale_policy_extra, the user's own entries, and
+# tailscale_policy_dir, where the policy is written, are set in local.yml by those names, when at all, and so not here.
+tailscale_policy_tag: "{{ tailscale_host_tag }}"
+tailscale_policy_routes: "{{ tailscale_routes }}"
+tailscale_policy_routes_wider: "{{ tailscale_routes_wider }}"
+tailscale_policy_nas: "{{ tailscale_nas_addresses }}"
+tailscale_policy_proxmox_address: "{{ proxmox_address | default('', true) | string | trim }}"
+tailscale_policy_macs: "{{ timemachine_tailnet }}"
+tailscale_policy_login: "{{ tailscale_login | default('', true) | string | trim }}"
+# The policy client, both or neither: without it the role only renders the file.
+tailscale_policy_client_id: "{{ vault_tailscale_policy_client_id | default('', true) if tailscale_policy_present else '' }}"
+tailscale_policy_client_secret: >-
+  {{ vault_tailscale_policy_client_secret | default('', true) if tailscale_policy_present else '' }}
+# The console's lock on the policy, on once the role writes it, its notice linking to the runbook in the repository
+# Flux syncs, when this setup names one.
+tailscale_policy_lock: true
+tailscale_policy_lock_link: >-
+  {{ (flux_sync_url | string | trim | regex_replace('[.]git$', '') ~ '/blob/main/scripts/runbooks/tailscale.md')
+     if flux_sync_url | default('', true) | string | trim is match('https://') else '' }}
+tailscale_policy_write_command: "{{ status_commands.tailnet_policy }}"
+
+# Empty when local.yml's Tailscale section makes sense to tailnet.yml, which asserts it first. It refuses
+# tailscale_enabled given as anything but true or false, Tailscale on without the owner's login, which the policy's
+# tests check access for, a login that is no login, one half of the vault's policy client without the other, and the
+# policy's settings with neither tailscale_enabled nor routes, which is what a misspelt one looks like.
+# tailscale_enabled: false keeps them, turned off on purpose; with routes it is refused by proxmox_tailscale's checks,
+# as a contradiction, and this play has nothing to render.
+tailscale_settings_error: >-
+  {%- set login = tailscale_login | default('', true) | string | trim -%}
+  {%- set given = {'tailscale_login': login, 'tailscale_policy_extra': tailscale_policy_extra | default({}, true)}
+                  | dict2items | selectattr('value') | map(attribute='key') | list -%}
+  {%- set unset = tailscale_enabled | default(none) is none and not tailscale_advertise_routes | default([], true) -%}
+  {%- set client = [vault_tailscale_policy_client_id | default('', true) | string | trim,
+                    vault_tailscale_policy_client_secret | default('', true) | string] | select | list | length -%}
+  {%- set users = "as the admin console's Users page shows it" -%}
+  {%- if tailscale_on is not boolean -%}
+  {%-   set out = 'tailscale_enabled in group_vars/all/local.yml must be true or false, not ' ~ tailscale_on | to_json
+                  ~ ': a string would count as true, even "false".' -%}
+  {%- elif tailscale_on and not login -%}
+  {%-   set out = 'Tailscale is on, but group_vars/all/local.yml gives no tailscale_login: your Tailscale login, '
+                  ~ users ~ " (you@example.com, or you@github), which the policy's tests check access for. Add it "
+                  ~ 'there (just init asks for it).' -%}
+  {%- elif tailscale_on and login is not match('^[^@\\s]+@[^@\\s]+\\Z') -%}
+  {%-   set out = 'tailscale_login in group_vars/all/local.yml must be your Tailscale login, ' ~ users
+                  ~ ', such as you@example.com or you@github, not ' ~ login | to_json ~ '.' -%}
+  {%- elif client == 1 -%}
+  {%-   set out = 'The vault gives one of vault_tailscale_policy_client_id and vault_tailscale_policy_client_secret '
+                  ~ 'without the other: give both, for just deploy tailnet to write the policy itself, or empty both, '
+                  ~ 'for it to render the file for you to paste (just vault).' -%}
+  {%- elif unset and given -%}
+  {%-   set out = 'group_vars/all/local.yml sets ' ~ given | join(' and ') ~ ' but neither tailscale_enabled nor '
+                  ~ 'tailscale_advertise_routes, so Tailscale is off, which usually means one of them is misspelt. '
+                  ~ 'Correct it, or remove ' ~ given | join(' and ') ~ '.' -%}
+  {%- else -%}
+  {%-   set out = '' -%}
+  {%- endif -%}
+  {{ out }}

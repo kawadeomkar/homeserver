@@ -4,11 +4,13 @@ The Proxmox host joins your tailnet (`roles/proxmox_tailscale`, with `tailscale_
 address. With `tailscale_advertise_routes` it is also the LAN's Tailscale subnet router: every VM on its bridge, the
 NAS, the router and every app behind Traefik answer from your tailnet at their LAN addresses, and none of them runs
 Tailscale. The role installs and keeps Tailscale on the host. This runbook covers what only Tailscale's admin
-console can do (the policy, DNS and the auth key), the run itself, and how to check it all from outside.
+console can do (pasting the policy `roles/tailscale_policy` renders, DNS and the auth key), the run itself, and how
+to check it all from outside.
 
 Values are named by their variable in `group_vars/all/local.yml`; examples use RFC 5737 placeholders:
 
-- `192.0.2.0/24` for the LAN;
+- `192.0.2.0/24` for the LAN (`tailscale_advertise_routes`), and `192.0.2.0/23` for the prefix the host advertises,
+  one bit wider (section 5);
 - `192.0.2.1` for the router;
 - `192.0.2.10` for the NAS (`truenas_static_address`);
 - `192.0.2.20` for the Proxmox host (`proxmox_address`).
@@ -21,7 +23,8 @@ alone, with root kept as root. Any tailnet client allowed to reach the NAS's NFS
 
 Two controls stop that, each enough alone:
 
-- **the tailnet policy below**, which gives the NAS only its HTTPS port;
+- **the tailnet policy below**, which gives the NAS only its HTTPS port, and a Mac that backs up over the tailnet its
+  SMB port besides;
 - **the role's guard on the host** (`roles/proxmox_tailscale/README.md`), which drops everything else to the NAS
   whatever the policy says.
 
@@ -31,25 +34,63 @@ would miss them.
 ## 1. The policy, before anything else
 
 A new tailnet lets every device reach every other on every port, subnet routes included, and the host would reach
-every device of yours. **Write this policy before the host's first run.**
+every device of yours. **Put this setup's policy in the tailnet before the host's first run.** `roles/tailscale_policy`
+renders it from `local.yml`, and with an OAuth client of the tailnet's writes it there itself; this section says how,
+and what each entry is for.
 
-In the admin console, open Access controls:
+1. **Render it.** In `group_vars/all/local.yml`, beside `tailscale_enabled` or `tailscale_advertise_routes`, set
+   `tailscale_login` to your login, as the admin console's Users page shows it (`you@example.com`, or `you@github`).
+   Run `just check tailnet`. It changes no machine: it writes the whole policy to `policy.hujson` in this setup's own
+   directory under `~/.tailscale/homeserver/` (`tailscale_policy_dir`), outside the repository and readable by you
+   alone, and NEXT STEPS says where.
+   `just deploy proxmox` and `just deploy` write it too, in their first play.
+2. **Keep what is yours.** The file is the whole policy, and pasting it replaces everything in Access controls, the
+   rule that allows everything included (under `grants` as `{"src": ["*"], "dst": ["*"], "ip": ["*"]}`, or in an
+   older tailnet under `acls` as `{"action": "accept", "src": ["*"], "dst": ["*:*"]}`). Anything else the tailnet's
+   policy holds that you mean to keep, such as another project's tags, grants and tests, goes into
+   `tailscale_policy_extra` in `local.yml`, in YAML with the policy's own section names
+   (`roles/tailscale_policy/README.md`, "Your own entries"); then run `just check tailnet` again.
+3. **Let the run write it.** In the admin console, open Settings, Trust credentials, and generate an OAuth client
+   with the scope Policy File (write) alone and no tags; the console adds the two read scopes that go with it. Never
+   give it Auth Keys, Devices: Core or Feature Settings. Put its id and secret in the vault (`just vault`) as
+   `vault_tailscale_policy_client_id` and `vault_tailscale_policy_client_secret`: Tailscale shows the secret once. Then
+   run `just check tailnet` again: with a read-only token it reads the tailnet's policy, has Tailscale check the new
+   one and shows what the write would change, by section and entry, never the policy whole.
 
-1. **Delete the rule that allows everything.** It is under `grants` as `{"src": ["*"], "dst": ["*"], "ip": ["*"]}`, or
-   in an older tailnet under `acls` as `{"action": "accept", "src": ["*"], "dst": ["*:*"]}`. Rules only add up, so
-   with it left in, nothing below takes anything away.
-2. **Add the sections below**, with your own login in place of `you@example.com`. Keep any other sections the policy
-   already has.
-3. **Save.** Tailscale runs the `tests` on every save and refuses a policy that fails them. They are the check on the
-   policy alone: the host's guard would hide a policy that lets too much through, so the checks from outside (step 9)
-   cannot. A policy that still allows everything fails the NAS's `deny` lines.
+   The first time, the tailnet's policy carries no marker of this project's, so the run refuses to replace it. Once
+   `just check tailnet` shows only what you mean to change, write it once, replacing what is there:
+
+   ```bash
+   just deploy tailnet -e tailscale_policy_overwrite=true
+   ```
+
+   From then on `just deploy tailnet`, and `just deploy proxmox` in its first play, writes each change, after backing
+   the old policy up to `backups/` in that directory (never deleted; a write that failed leaves its backup ending
+   `.pending`), and turns on the console's lock on Access controls, linking here. A policy saved in the console since is
+   refused, with what the write would undo: move what you mean to keep into `tailscale_policy_extra`, then replace it
+   with the same switch. To go back, `just deploy tailnet -e tailscale_policy_restore=latest` writes back this setup's
+   newest backup of a write that happened (or name one of its files); the next run writes this setup's policy again, or,
+   for a backup this setup did not write, such as the policy the first write replaced, refuses it until the overwrite.
+   `just status` says on its Tailscale section whether the tailnet holds this setup's policy.
+4. **Or paste it.** Without the client, the run only writes the file. In the admin console, open Access controls,
+   replace the whole text with the file's, and save; paste it again whenever `local.yml` changes what it renders (the
+   routes, the NAS, a Mac's `tailnet_address`, your own entries), which each run says.
+
+Either way, Tailscale runs the `tests` on every save and refuses a policy that fails them. They are the check on the
+policy alone: the host's guard would hide a policy that lets too much through, so the checks from outside (step 9)
+cannot. A policy that still allows everything fails the NAS's `deny` lines. The file carries its own comments; for a
+setup with routes, a NAS and a Mac that backs up over the tailnet it says, with the placeholders above (its header and
+marker left out here):
 
 ```jsonc
 {
-  // [] would mean the same: the tailnet's admins.
+  // The host's tag, which only the tailnet's admins may give a device.
   "tagOwners": { "tag:homeserver": ["autogroup:admin"] },
-  // The host's route is approved as soon as it is advertised, after a reinstall too.
-  "autoApprovers": { "routes": { "192.0.2.0/24": ["tag:homeserver"] } },
+  // The host's route is approved as soon as it is advertised, after a reinstall too: the prefix it advertises, one
+  // bit wider than the LAN (section 5). An approver for the LAN's own /24 does not approve it.
+  "autoApprovers": { "routes": { "192.0.2.0/23": ["tag:homeserver"] } },
+  // The Mac that backs up over the tailnet: its tailnet_address, named for the tests.
+  "hosts": { "mac-laptop": "<the Mac's tailnet address>" },
   // The LAN without the NAS, whose NFS shares trust the Proxmox host's address.
   "ipsets": { "ipset:lan-but-nas": ["add 192.0.2.0/24", "remove 192.0.2.10"] },
   "grants": [
@@ -57,32 +98,40 @@ In the admin console, open Access controls:
     { "src": ["autogroup:member"], "dst": ["ipset:lan-but-nas"], "ip": ["*"] },
     // The NAS: its web UI and API only. Never NFS (2049), the port mapper (111) or mountd.
     { "src": ["autogroup:member"], "dst": ["192.0.2.10"], "ip": ["tcp:443"] },
+    // That Mac alone, its SMB.
+    { "src": ["<the Mac's tailnet address>"], "dst": ["192.0.2.10"], "ip": ["tcp:445"] },
     // The host itself, at its tailnet address.
     { "src": ["autogroup:member"], "dst": ["tag:homeserver"], "ip": ["*"] },
     // Your devices among themselves.
     { "src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"] }
   ],
+  // Tailscale's own rule for a new tailnet, kept: Tailscale SSH to your own devices. The host runs no Tailscale SSH.
+  "ssh": [
+    { "action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot", "root"] }
+  ],
   // No grant has tag:homeserver as its source: the host cannot start a connection to any of your devices.
-  // Checked on every save. src is your own login, as the admin console's Users page shows it.
   "tests": [
     {
       "src": "you@example.com",
-      // The NAS's web UI, and the Proxmox UI at the host's LAN address.
-      "accept": ["192.0.2.10:443", "192.0.2.20:8006"],
-      // NFS, the port mapper and SSH on the NAS.
-      "deny": ["192.0.2.10:2049", "192.0.2.10:111", "192.0.2.10:22"]
-    }
+      // The NAS's web UI, the Proxmox UI at the host's LAN address, and the host's SSH and UI at its tailnet address,
+      // so no save, a console edit's included, can cut remote access to it.
+      "accept": ["192.0.2.10:443", "192.0.2.20:8006", "tag:homeserver:22", "tag:homeserver:8006"],
+      // NFS, the port mapper, SSH and SMB on the NAS.
+      "deny": ["192.0.2.10:2049", "192.0.2.10:111", "192.0.2.10:22", "192.0.2.10:445"]
+    },
+    // The Mac: its SMB, and still no NFS.
+    { "src": "mac-laptop", "accept": ["192.0.2.10:445"], "deny": ["192.0.2.10:2049"] }
   ]
 }
 ```
 
-Without a NAS, leave out the `ipsets` entry, the NAS's grant and the NAS's lines in `tests` (keeping
-`192.0.2.20:8006` and no `deny`), and give the first grant `"dst": ["192.0.2.0/24"]`.
-
-**The host alone** (`tailscale_enabled` without routes): keep `tagOwners`, the host's grant and your devices'
-grant. Leave out `autoApprovers`, the `ipsets` entry, the LAN's and the NAS's grants, and make the test reach the host
-at its tailnet address, which is all the tailnet reaches: `"accept": ["tag:homeserver:8006", "tag:homeserver:22"]`,
-no `deny`. Add the rest when you add the routes.
+The render picks the variant from `local.yml`, so there is nothing to choose by hand. Without a NAS it leaves out the
+`ipsets` entry, the NAS's grants and the NAS's lines in `tests`, and the first grant names the LAN's prefix itself.
+Without a Mac that backs up over the tailnet (`scripts/runbooks/timemachine.md`, Away from home) it leaves out
+`hosts`, the Mac's grant and its test: SMB stays the LAN's alone. The grants name the LAN, never the other half of the
+wider prefix, and the host's guard drops anything sent there besides: tailnet clients reach the LAN's own prefix
+alone. **The host alone** (`tailscale_enabled` without routes) keeps `tagOwners`, the host's grant, your devices'
+grant and the SSH rule, and its test reaches the host at its tailnet address alone, which is all the tailnet reaches.
 
 ## 2. DNS
 
@@ -117,8 +166,14 @@ left there does nothing.
 ## 5. The run, from home
 
 1. In `group_vars/all/local.yml`, set `tailscale_enabled: true`, and for the subnet router
-   `tailscale_advertise_routes: [<the LAN's prefix>]`. Update the
-   password-manager copy of `local.yml`.
+   `tailscale_advertise_routes: [<the LAN's prefix>]`, with `tailscale_login` (section 1). Update the password-manager
+   copy of `local.yml`. The host advertises the prefix one bit wider (`tailscale_routes_wider` in
+   `group_vars/all/tailscale.yml`): a
+   /23 for a /24 LAN, whose third number is the LAN's when even and the one below when odd (`192.0.2.0/24` gives
+   `192.0.2.0/23`, `x.y.7.0/24` gives `x.y.6.0/23`). A Mac at home then keeps its own route to the LAN, the more
+   specific, and stays off the tunnel (section 8); the LAN's own prefix would tie with it, and which one it takes is
+   not documented. The guard still lets tailnet clients reach the LAN's prefix alone. The policy's auto-approver
+   (section 1) names the wider prefix.
 2. Run `just check proxmox`. Expect:
    - the keyring, `tailscale.sources`, the packages, the guard's three files and, with routes, the sysctl file;
    - "Would enable the guard at boot and load the guard";
@@ -132,13 +187,27 @@ left there does nothing.
    admin console to fix." It may also print Tailscale's own warning that UDP GRO forwarding is suboptimal on `vmbr0`;
    that concerns throughput only.
 5. On the host, check the guard:
-   - `nft list table inet tailnet_guard` shows every address `local.yml` gives the NAS in `guarded`;
+   - `nft list table inet tailnet_guard` shows the LAN's own prefix in `routes`, and every address `local.yml` gives
+     the NAS in `guarded`;
    - `systemctl show -p Requires,After tailscaled` names `tailnet-guard.service`.
 
 `just status tailscale admin` says the same from this machine at any time: the node, its routes as served or
 not, the guard as loaded, forwarding, what only the admin console can fix, and the tailnet address of each admin page.
 With a cluster, `just status apps tailscale` adds how the apps answer from the tailnet and whether the tailnet's
 split DNS (step 2) sends their domain to the router, read from this machine's own Tailscale.
+
+### A host that advertised the LAN's own prefix
+
+A host set up before the route was advertised wider advertises the LAN's own prefix, which the policy approves. The
+first `just deploy proxmox` of the newer role advertises the wider one and withdraws the old: an approver for the LAN's
+own prefix does not cover it, and Tailscale applies approvers only as it receives an advertisement, so the LAN drops
+off the tailnet, the run's own connection with it when run from away.
+
+1. First, put the policy in the tailnet (section 1), whose approver names the wider prefix: `just deploy tailnet` with
+   the policy client, else paste the file `just check tailnet` writes and save.
+2. Then `just check proxmox`, which shows the routes changing, and `just deploy proxmox`, from home if you can.
+3. Should the route still wait for approval, approve it in the admin console (Machines, the host, Edit route
+   settings). From away, the host itself still answers at its tailnet name meanwhile: `ssh root@<name>`.
 
 ## 6. The machine in the console
 
@@ -166,9 +235,17 @@ Without routes, a device needs nothing more than Tailscale. With them:
 
 - **Phones and laptops:** macOS, iOS, Windows and Android use subnet routes by default. Linux needs
   `tailscale set --accept-routes`.
-- **At home:** such a device sends LAN traffic through the tunnel to the host rather than straight to the target. That
-  still works, but it stops while the host is down, and the NAS sees the host's address. Turn on VPN On Demand on
-  iOS and macOS so that Tailscale disconnects on your home Wi-Fi.
+- **At home:** LAN traffic through the tunnel still works, but stops while the host is down, the NAS sees the host's
+  address, and a Mac's Time Machine backup fails or takes the long way (`scripts/runbooks/timemachine.md`).
+  - **macOS** picks the most specific route: its own route to the LAN beats the host's, one bit wider (section 5), so
+    LAN traffic goes straight to the target. `route -n get <the NAS's address>` names `en…` for the LAN and `utun…`
+    for the tunnel.
+  - **Linux** does not: tailscaled's routing rule reads the tailnet's routes before the system's own table, whatever
+    their length, so a Linux device that accepts routes sends LAN traffic through the host at home
+    (`ip route get <the NAS's address>` names `tailscale0`). Turn the routes off there:
+    `tailscale set --accept-routes=false`.
+  - **Any other device**, or a Mac that still names `utun…` at home: check the same way, and on iOS and macOS turn on
+    VPN On Demand, so that Tailscale disconnects on your home Wi-Fi.
 
 ## 9. Check it from outside
 
@@ -189,6 +266,7 @@ alone. From a phone on mobile data:
   - `nc -vzu <nas> 2049`
   - `nc -vz <nas> 111`
   - `showmount -e <nas>`
+  - `nc -vz <nas> 445`: SMB, which only a Mac that backs up over the tailnet reaches
 - **The guard alone**, with a NAS. Widen the policy for one test device to every port on the NAS for a few minutes:
   1. The commands above must still time out.
   2. On the host, `nft list counters table inet tailnet_guard` shows `guarded_dropped` rising, and

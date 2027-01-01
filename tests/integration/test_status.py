@@ -33,6 +33,7 @@ import subprocess
 import sys
 import termios
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -46,6 +47,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tests" / "policy"))
 sys.path.insert(0, str(ROOT / "tests"))
 import certs  # noqa: E402
+import fake_opnsense  # noqa: E402
 import fake_pve  # noqa: E402
 import fake_tailscale  # noqa: E402
 import fake_talos  # noqa: E402
@@ -57,6 +59,10 @@ from helpers import (  # noqa: E402
     example_tree,
     example_without_kubernetes,
 )
+from test_idempotence import write  # noqa: E402
+from test_opnsense import certificate, no_secret, requests, router_vars, wait_for  # noqa: E402
+from test_tailnet_policy import CLIENT_ID  # noqa: E402
+from test_tailnet_policy import FakeApi as FakeTailscaleApi  # noqa: E402
 from vt import VT  # noqa: E402
 
 GIB = 2**30
@@ -393,7 +399,14 @@ def seed(path, **more):
     state["vms"]["301"]["pending"] = {"memory": 16384}
     state["content"] = {
         "local-lvm": [
-            {"volid": f"local-lvm:vm-{vmid}-disk-{n}", "vmid": vmid, "content": "images", "size": size * GIB}
+            {
+                "volid": f"local-lvm:vm-{vmid}-disk-{n}",
+                "vmid": vmid,
+                "content": "images",
+                "format": "raw",
+                "size": size * GIB,
+                "ctime": fake_pve.made_at({"type": "lvmthin"}),
+            }
             for vmid, n, size in [(300, 0, 32), (301, 0, 32), (301, 1, 20), (301, 2, 100), (310, 0, 32)]
         ]
     }
@@ -412,7 +425,7 @@ def tree(tmp_path):
     """The repository's playbooks, roles, group_vars, callback and justfile, with a Proxmox-only cluster's local.yml,
     the cluster's credentials in a directory of their own, and the fake cluster's state beside the fake host's."""
     root = example_tree(tmp_path / "tree", PROXMOX_ONLY_CLUSTER_LOCAL_YML)
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()
@@ -638,7 +651,7 @@ def test_the_report_of_a_proxmox_only_host_and_its_cluster(tree, tmp_path):
 
     report = report_of(tree)
     assert stat.S_IMODE((tree / ".cache" / "status" / "report.json").stat().st_mode) == 0o600
-    assert report["setup"] == {"nas": False, "cluster": True, "home_assistant": True}
+    assert report["setup"] == {"nas": False, "cluster": True, "home_assistant": True, "router": False}
     assert report["exit"] == 0, report["attention"]
     # In the sections' order: the VMs', the storage's, the apps', the backups'.
     assert [(a["subject"], a["command"]) for a in report["attention"]] == [
@@ -734,7 +747,7 @@ def test_the_report_of_a_proxmox_only_host_and_its_cluster(tree, tmp_path):
     assert " Kubernetes API   https://192.0.2.30:6443" in out
     assert "BACKUPS  no backup job: 300, 301 and 310 are not backed up" in out
     assert "etcd snapshot                —  none yet  in ~/.talos/homeserver/etcd  → just etcd-snapshot" in out
-    assert out.rstrip().endswith(" · sections: admin vms nas storage cluster apps tailscale backups · --json"), out
+    assert lines[-3] == "sections: admin vms nas router storage cluster apps tailscale backups · --json", out
     assert max(len(line) for line in lines) <= 100, out
 
 
@@ -918,7 +931,8 @@ def test_just_status_exits_with_the_reports_code(tree, tmp_path):
 
     # A section just status does not have: the recipe refuses it before anything runs, with 3.
     rc, out, err = just_status(tree, state, "vms", "disks")
-    assert rc == 3 and "just status has no section disks: it takes admin vms nas storage cluster" in err, out + err
+    refusal = "just status has no section disks: it takes admin vms nas router storage cluster"
+    assert rc == 3 and refusal in err, out + err
     assert "ATTENTION" not in out and "reading" not in out
     # And a make-style parameter, rather than reading it as a section.
     rc, out, err = just_status(tree, state, "TYPE=vms")
@@ -1087,18 +1101,20 @@ def test_a_host_that_does_not_answer(tree, tmp_path):
 
 # What roles/truenas's status entry point may ask: truenas_info's reads, nothing that changes the NAS.
 ROUTE = "192.0.2.0/24"
+# ROUTE as the host advertises it, one bit wider (group_vars/proxmox/tailscale.yml).
+WIDE = "192.0.2.0/23"
 TAILSCALE_SETTINGS = {"accept-routes": False, "accept-dns": False, "ssh": False, "auto-update": False}
 
 
-def seed_tailscale(path, routes=(ROUTE,), approved=True, split_dns=None, **more):
+def seed_tailscale(path, routes=(ROUTE,), advertised=(WIDE,), approved=True, split_dns=None, **more):
     """The fake host's Tailscale as roles/proxmox_tailscale leaves it: installed, tailscaled and the guard running, the
-    node logged in with its tag and preferences, the routes advertised (approved when `approved`), the guard's table
-    as the role's own template writes it, and forwarding on with routes."""
+    node logged in with its tag and preferences, the routes advertised one bit wider (approved when `approved`), the
+    guard's table as the role's own template writes it, holding the routes as given, and forwarding on with routes."""
     state = fake_tailscale.fresh_state()
     state["packages"]["installed"].update(fake_tailscale.REPOSITORY)
     for unit in ("tailscaled.service", fake_tailscale.GUARD):
         state["units"][unit] = {"enabled": True, "active": True}
-    prefs = dict(fake_tailscale.DEFAULT_PREFS) | TAILSCALE_SETTINGS | {"advertise-routes": ",".join(routes)}
+    prefs = dict(fake_tailscale.DEFAULT_PREFS) | TAILSCALE_SETTINGS | {"advertise-routes": ",".join(advertised)}
     state["node"] = {"backend": "Running", "tags": ["tag:homeserver"], "prefs": prefs}
     state["auto_approve"] = approved
     state["sysctl"]["net.ipv4.ip_forward"] = "1" if routes else "0"
@@ -1115,7 +1131,14 @@ def seed_tailscale(path, routes=(ROUTE,), approved=True, split_dns=None, **more)
     state["split_dns"] = split_dns or {}
     state.update(more)
     path.write_text(json.dumps(state))
+    # tailscaled's environment file as the package writes it, beside the state (tailscale_defaults).
+    path.with_name("tailscaled").write_text(fake_tailscale.DEFAULTS_FILE)
     return state
+
+
+def tailscale_defaults(state):
+    """The variable that points the host's reads at the seeded environment file, rather than this machine's."""
+    return {"proxmox_tailscale_defaults_file": str(state.with_name("tailscaled"))}
 
 
 def tailscale_environment(state):
@@ -1139,7 +1162,7 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     env["PATH"] = env["PATH"].replace(
         str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
     )
-    variables = extra_vars(tree, tailscale_advertise_routes=[ROUTE])
+    variables = extra_vars(tree, tailscale_advertise_routes=[ROUTE], **tailscale_defaults(tailscale))
     cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check", "-e", variables]
     proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     out = proc.stdout
@@ -1166,8 +1189,8 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     tail = report["tailscale"]
     name = f"pve.{fake_tailscale.SUFFIX}"
     assert (tail["backend"], tail["dns_name"], tail["tags"]) == ("Running", name, ["tag:homeserver"])
-    assert tail["routes"] == [{"route": ROUTE, "wanted": True, "advertised": True, "served": approved}]
-    assert tail["guard"] == {"loaded": True, "routes": [ROUTE], "guarded": [], "allow": {}}
+    assert tail["routes"] == [{"route": WIDE, "wanted": True, "advertised": True, "served": approved}]
+    assert tail["guard"] == {"loaded": True, "routes": [ROUTE], "guarded": [], "allow": {}, "allow_from": {}}
     assert tail["forwarding"] is True and tail["differ"] == []
     # Nothing of another device, its owner or the tailnet's name, which for a personal tailnet is a login.
     text = json.dumps(report) + out
@@ -1175,7 +1198,7 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
         assert secret not in text
 
     attention = [(a["level"], a["text"]) for a in report["attention"] if a["subject"] == "tailscale"]
-    unapproved = f"Advertised but not approved, or served by another subnet router: {ROUTE}."
+    unapproved = f"Advertised but not approved, or served by another subnet router: {WIDE}."
     expected = [*([] if approved else [unapproved]), "the tailnet has no split DNS for homeserver.invalid:"]
     assert [level for level, _ in attention] == ["todo"] * len(expected), attention
     assert all(text.startswith(e) for (_, text), e in zip(attention, expected, strict=True)), attention
@@ -1185,19 +1208,22 @@ def test_the_hosts_tailscale(tree, tmp_path, approved):
     assert "TAILSCALE  subnet router on the Proxmox host · 1.104.1 · ● running" in out, out
     assert f" Node       {name} · {fake_tailscale.NODE_ADDRESSES[0]} · tag:homeserver · key expiry off" in out
     served = "served by this host" if approved else "not served by this host"
-    assert f" Routes     {ROUTE} advertised, {served}" in out
+    assert f" Routes     {WIDE} advertised, {served}" in out
     assert " Guard      loaded · forwarding on" in out
     assert " Prefs      accept-routes off · accept-dns off · ssh off · auto-update off · as configured" in out
+    # No router is managed here, so no rule names a port: the port is only shown.
+    assert " Path       no peer connected · 1 idle · home DERP sfo · port 41641\n" in out, out
+    assert tail["port"] == {"listens": 41641, "wanted": 0}
     assert re.search(rf" Proxmox VE +https://192\.0\.2\.20:8006 +https://{re.escape(name)}:8006", out), out
     tailnet = "through the route" if approved else "route not served by this host"
     assert re.search(rf" Kubernetes API +https://192\.0\.2\.30:6443 +{tailnet}$", out, re.M), out
     if approved:
         # Tailnet clients arrive as the host's own address, which Traefik's allowed range (loopback) leaves out.
-        reach = f" Tailnet    the same URLs, through {ROUTE}\n"
+        reach = f" Tailnet    the same URLs, through {WIDE}\n"
         reach += "            clients arrive as 192.0.2.20, outside the allowlist\n"
         assert reach in out, out
     else:
-        assert f" Tailnet    through {ROUTE}, which this host does not serve" in out, out
+        assert f" Tailnet    through {WIDE}, which this host does not serve" in out, out
     assert max(len(line) for line in out.splitlines()) <= 100, out
 
 
@@ -1228,18 +1254,126 @@ def test_tailscale_that_is_not_running_is_a_problem(tree, tmp_path):
     assert "TAILSCALE  subnet router on the Proxmox host · ● not running" in proc.stdout
 
 
+def test_the_tailnet_s_policy(tree, tmp_path):
+    """The Policy line and its things to do, through fake_tailscale_api.py: a hand-written policy that the next run
+    refuses; once tailnet.yml has taken it over, a policy that matches, written when the backup says, the console
+    locked; then, once the directory's setup file names another setup, as when two setups are given one
+    tailscale_policy_dir, nothing of when this setup wrote, since that directory's backups are the other setup's
+    writes. Each run asks for a read-only token, reads the policy and the lock, and writes nothing; neither the policy,
+    its login, the secret nor a token reaches the report or the output."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    work = tmp_path / "api-certificates"
+    work.mkdir()
+    api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
+    try:
+        env = environment(tree, state, **tailscale_environment(tailscale))
+        env["PATH"] = env["PATH"].replace(
+            str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+        )
+        login = "owner-login-sentinel@example.com"
+        given = {"tailscale_advertise_routes": [ROUTE], "tailscale_login": login, **api.vars()}
+
+        def status():
+            variables = extra_vars(tree, **given)
+            cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check", "-e", variables]
+            proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            made = [(c["method"], c["path"].removeprefix("/api/v2"), c["scope"]) for c in api.calls()]
+            assert made == [
+                ("POST", "/oauth/token", None),
+                ("GET", "/tailnet/-/acl", "policy_file:read"),
+                ("GET", "/tailnet/-/settings", "policy_file:read"),
+            ], made
+            report = report_of(tree)
+            text = json.dumps(report) + proc.stdout + proc.stderr
+            for secret in (login, api.secret, CLIENT_ID, "homeserver marker", "access_token", "Bearer"):
+                assert secret not in text, secret
+            items = [(a["level"], a["text"], a["command"]) for a in report["attention"] if "policy" in a["text"]]
+            policy = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+            return report["tailscale"]["policy"], items, policy
+
+        found, items, line = status()
+        assert (found["state"], found["kind"], found["lock"]) == ("refused", "unmarked", False), found
+        stays = "the next run refuses it until tailscale_policy_extra in group_vars/all/local.yml holds what is meant"
+        text = f"the tailnet's policy was written by hand, not by this project: {stays} to stay"
+        assert items == [("todo", text, "just check tailnet")], items
+        assert line == " Policy     written by hand, the next run refuses it · console not locked", line
+
+        takeover = {**given, "tailscale_policy_overwrite": True}
+        cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "tailnet.yml"]
+        cmd += ["-e", extra_vars(tree, **takeover)]
+        run_env = env | {"ANSIBLE_STDOUT_CALLBACK": "ansible.builtin.default"}
+        proc = subprocess.run(cmd, cwd=tree, env=run_env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr
+        api.calls()
+        backup = next((tmp_path / "home" / ".tailscale" / "homeserver").glob("*/backups/*.hujson")).name
+        when = f"{backup[:4]}-{backup[4:6]}-{backup[6:8]} {backup[9:11]}:{backup[11:13]} UTC"
+
+        found, items, line = status()
+        assert (found["state"], found["lock"]) == ("matches", True), found
+        assert items == [], items
+        assert line == f" Policy     matches this configuration · written on {when} · console locked", line
+
+        # The policy's directory, wherever the role puts it, its setup file naming another setup.
+        (policy,) = (tmp_path / "home" / ".tailscale").rglob("policy.hujson")
+        (policy.parent / "setup").write_text("192.0.2.31\n")
+        found, items, line = status()
+        assert (found["state"], found["written"], found["lock"]) == ("matches", "", True), found
+        assert items == [], items
+        assert line == " Policy     matches this configuration · console locked", line
+    finally:
+        api.stop()
+
+
+def test_just_status_never_offers_another_setup_s_policy_to_paste(tree, tmp_path):
+    """Two setups given one tailscale_policy_dir, neither with the policy client: the first claims the directory (its
+    setup file, as its first run there leaves it; test_tailnet_policy.py's
+    test_a_directory_another_setup_claims_is_refused_before_anything_is_written refuses the second's tailnet.yml there),
+    and the second's just status says its local.yml does not render, with the role's refusal, never that the policy
+    there, the first setup's, is this one's to paste."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    tailscale = tmp_path / "tailscale.json"
+    seed_tailscale(tailscale)
+    env = environment(tree, state, **tailscale_environment(tailscale))
+    env["PATH"] = env["PATH"].replace(
+        str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
+    )
+    shared = tmp_path / "shared-policy"
+    shared.mkdir()
+    (shared / "setup").write_text("192.0.2.31\n")
+    given = {
+        "tailscale_advertise_routes": [ROUTE],
+        "tailscale_login": "owner@example.com",
+        "tailscale_policy_dir": str(shared),
+    }
+    cmd = [str(BIN / "ansible-playbook"), "-i", "inventory.example", "status.yml", "--check"]
+    cmd += ["-e", extra_vars(tree, **given)]
+    proc = subprocess.run(cmd, cwd=tree, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    found = report_of(tree)["tailscale"]["policy"]
+    line = next(line for line in proc.stdout.splitlines() if line.startswith(" Policy "))
+    assert "to paste" not in line and "path" not in found, (line, found)
+    assert found["state"] == "invalid" and "is another setup's" in found["why"], found
+    assert "does not render from local.yml" in line, line
+    said = [line for line in proc.stdout.splitlines() if "tailscale_policy_dir" in line or "another setup" in line]
+    assert said and not any("192.0.2.31" in line for line in said), said
+
+
 # What just status may call on the NAS, reads alone: roles/truenas's status entry point, truenas_info with its status
 # option, whose one pool.snapshot.query reads the enabled Time Machine shares' snapshots together, by name alone, and
-# whose last three reads, the disks' temperatures and the NFS clients, may each fail without the NAS going unread.
+# whose last reads, the disks' temperatures, the NFS clients and the PCs' backup files, may each fail without the NAS
+# going unread.
 NAS_READS = {
     "auth.login_with_api_key",
-    "network.configuration.config",
     "disk.details",
     "system.info",
     "system.version",
     "system.ready",
     "interface.websocket_interface",
-    "interface.websocket_local_ip",
     "interface.query",
     "interface.has_pending_changes",
     "pool.query",
@@ -1255,6 +1389,8 @@ NAS_READS = {
     "disk.temperatures",
     "nfs.get_nfs3_clients",
     "nfs.get_nfs4_clients",
+    "filesystem.listdir",
+    "filesystem.stat",
 }
 
 
@@ -1374,7 +1510,7 @@ def nas_tree(tmp_path):
     """local.yml.example's setup, a NAS, a cluster and Home Assistant, with the cluster's credentials and state as
     the tree fixture has them."""
     root = example_tree(tmp_path / "tree")
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()
@@ -1440,8 +1576,9 @@ def test_the_nas_is_read_through_its_api(nas_tree, nas, tmp_path):
     # One login, nothing but reads, nothing changed, and no secret anywhere.
     calls = nas_calls(nas)
     assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
-    # No Time Machine share, so no snapshot is read.
+    # No Time Machine share, so no snapshot is read, and no PC, so no file.
     assert "pool.snapshot.query" not in calls, calls
+    assert not [call for call in calls if call.startswith("filesystem.")], calls
     assert json.loads(nas["state"].read_text())["mutations"] == 0
     written = (nas_tree / ".cache" / "status" / "report.json").read_text()
     for secret in (fake_truenas.API_KEY, fake_truenas.SYSTEM_SERIAL, fake_truenas.PRIVATE_KEY):
@@ -1484,6 +1621,7 @@ def test_the_macs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     queries = [call["params"] for call in logged if call["method"] == "pool.snapshot.query"]
     datasets = ["persistent/timemachine/laptop", "persistent/timemachine/desk"]
     assert queries == [[[["dataset", "in", datasets]], {"select": ["name"]}]], queries
+    assert not [call for call in calls if call.startswith("filesystem.")], "no PC, no file read"
     assert json.loads(nas["state"].read_text())["mutations"] == 0
 
     seed_nas(nas["state"])
@@ -1495,6 +1633,118 @@ def test_the_macs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
     assert todo == [("todo", "tm-laptop", "its newest Time Machine backup completed 11 d ago")], todo
     assert attention[0]["command"].startswith("on the Mac, Time Machine's settings"), attention
     assert " Macs       tm-laptop backed up 11 d ago, 0.4 / 2.0 TiB, snapshots 20 GiB" in out, out
+
+
+PCS = [
+    {"name": "desktop", "quota_gib": 1024, "uid": 3201},
+    {"name": "office", "quota_gib": 1024, "uid": 3202, "retired": True},
+]
+DESKTOP = "/mnt/persistent/windowsbackup/desktop"
+DESKTOP_JOB = f"{DESKTOP}/Job DESKTOP"
+
+
+def seed_pcs(path, newest_ago=5 * 3600):
+    """PCS' shares as roles/truenas leaves them, SMB running: desktop's backup 300 GiB of a 1 TiB quota, its snapshots
+    20 GiB, a full backup and two increments in its job's folder, the newest `newest_ago` seconds old, beside the
+    chain's metadata and a disk image copied there by hand, both newer; and office's share disabled, a retired PC's,
+    with a backup file of its own."""
+    fake = fake_truenas.FakeTrueNAS(path)
+    fake.load()
+    fake.s["datasets"]["persistent/windowsbackup"] = fake.new_dataset("persistent/windowsbackup", {})
+    for pc in PCS:
+        dataset = f"persistent/windowsbackup/{pc['name']}"
+        fake.s["datasets"][dataset] = fake.new_dataset(dataset, {"quota": str(pc["quota_gib"] * GIB)})
+        fake.m_sharing_smb_create(
+            {
+                "name": f"wb-{pc['name']}",
+                "path": f"/mnt/{dataset}",
+                "purpose": "DEFAULT_SHARE",
+                "enabled": not pc.get("retired", False),
+                "options": {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": []},
+            }
+        )
+    fake.s["space"]["persistent/windowsbackup/desktop"] = [300 * GIB, 724 * GIB]
+    fake.s["snapshot_space"] = fake.s.get("snapshot_space", {}) | {"persistent/windowsbackup/desktop": 20 * GIB}
+    # Whole seconds, as the Macs' seed and the report's clock: a fraction would let the newest read a second younger
+    # than `newest_ago` when the report's second began before it.
+    now = int(time.time())
+    fake.s["files"] = {
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-01T020000.vbk": {"size": 200 * GIB, "mtime": now - newest_ago - 600},
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-02T020000.vib": {"size": GIB, "mtime": now - newest_ago - 86400},
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-03T020000.vib": {"size": GIB, "mtime": now - newest_ago},
+        f"{DESKTOP_JOB}/Job DESKTOP.vbm": {"size": 2**20, "mtime": now - 60},
+        f"{DESKTOP}/disk.VHDX": {"size": 215 * GIB, "mtime": now - 30},
+        "/mnt/persistent/windowsbackup/office/Job OFFICE/Job OFFICE2026-01-01T020000.vbk": {"size": GIB, "mtime": now},
+    }
+    next(s for s in fake.s["services"] if s["service"] == "cifs").update(enable=True, state="RUNNING")
+    fake.s["mutations"] = 0
+    fake.save()
+
+
+def unwrapped(out, key):
+    """The report's one line for `key` ("PCs") with every line it wrapped onto, joined as it reads unwrapped: the
+    report wraps between phrases at its width, hangs the next under the key's column (twelve spaces) and drops the
+    " · " between the two, so a check of the whole line does not depend on where the wrap falls. None without one."""
+    lines = out.splitlines()
+    found = [i for i, line in enumerate(lines) if line.startswith(f" {key} ")]
+    if len(found) != 1:
+        return None
+    parts = [lines[found[0]]]
+    for line in lines[found[0] + 1 :]:
+        if not line.startswith(" " * 12) or not line.strip():
+            break
+        parts.append(line.strip())
+    return " · ".join(parts)
+
+
+def test_the_pcs_backups_are_read_from_the_nas(nas_tree, nas, tmp_path):
+    """Each PC's backup, judged by local.yml's PCs beside the Macs, from its share, its dataset and its newest backup
+    file, in the same login and with nothing but reads: the share and its job's folder listed, each .vbk's and .vib's
+    time read, never the chain's metadata's or the disk image's, nor a retired PC's disabled share. The Macs' line
+    first, then the PCs'. Then desktop's newest file eleven days old: late, a thing to do."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    seed_nas(nas["state"])
+    seed_macs(nas["state"])
+    seed_pcs(nas["state"])
+    nas["calls"].write_text("")
+    given = nas_vars(nas, timemachine_backups=MACS, windows_backups=PCS)
+    rc, out, err = just_status(nas_tree, state, "nas", **given)
+    report = report_of(nas_tree)
+    assert rc == report["exit"] == 0, out + err
+    found = report["nas"]
+    keys = ("name", "configured", "retired", "enabled", "read", "used", "quota", "snapshots_used")
+    assert [tuple(b[key] for key in keys) for b in found["windows_backups"]] == [
+        ("wb-desktop", True, False, True, True, 300 * GIB, 2**40, 20 * GIB),
+        ("wb-office", True, True, False, False, 0, 2**40, 0),
+    ]
+    assert found["smb"] == {"enabled": True, "state": "RUNNING", "shares": 3}
+    lines = out.splitlines()
+    macs = next(i for i, line in enumerate(lines) if line.startswith(" Macs       tm-laptop backed up 2 h ago"))
+    pcs = " PCs        wb-desktop backup written 5 h ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
+    assert unwrapped(out, "PCs") == pcs, out + json.dumps(found["windows_backups"])
+    assert next(i for i, line in enumerate(lines) if line.startswith(" PCs ")) > macs, out
+    calls = nas_calls(nas)
+    assert calls.count("auth.login_with_api_key") == 1 and set(calls) <= NAS_READS, calls
+    logged = [json.loads(line) for line in nas["calls"].read_text().splitlines()]
+    listed = [call["params"] for call in logged if call["method"] == "filesystem.listdir"]
+    assert listed == [[where, [], {"select": ["name", "type"]}] for where in (DESKTOP, DESKTOP_JOB)], listed
+    read = sorted(call["params"][0] for call in logged if call["method"] == "filesystem.stat")
+    assert read == sorted(
+        f"{DESKTOP_JOB}/Job DESKTOP2026-11-0{day}T020000.{ext}" for day, ext in ((1, "vbk"), (2, "vib"), (3, "vib"))
+    )
+    assert json.loads(nas["state"].read_text())["mutations"] == 0
+
+    seed_nas(nas["state"])
+    seed_pcs(nas["state"], newest_ago=11 * 86400 + 600)
+    rc, out, err = just_status(nas_tree, state, "nas", **nas_vars(nas, windows_backups=PCS))
+    assert rc == 0, out + err
+    attention = report_of(nas_tree)["attention"]
+    todo = [(a["level"], a["subject"], a["text"]) for a in attention]
+    assert todo == [("todo", "wb-desktop", "its newest Veeam backup file was written 11 d ago")], todo
+    assert attention[0]["command"].startswith("on the PC, Veeam Agent's last run"), attention
+    late = " PCs        wb-desktop backup written 11 d ago, 0.3 / 1.0 TiB, snapshots 20 GiB · wb-office retired"
+    assert unwrapped(out, "PCs") == late, out
 
 
 # The NAS section's header in local.yml.example's setup, whether or not it also says the address the NAS answered at.
@@ -1781,6 +2031,183 @@ def test_the_sections_shown_read_only_the_machines_they_need(nas_tree, nas, tmp_
     assert " nas " not in reading(out) and report_of(nas_tree)["nas"] == {} and nas_calls(nas) == [], out
 
 
+# ------------------------------------------------------------------------------------------------- router ---
+# What just status may ask the router: roles/opnsense's status entry point, opnsense_status, GETs alone. The router is
+# test_opnsense.py's fake_opnsense.py; the setup is this file's Proxmox-only cluster with Home Assistant, whose nodes
+# the router reserves (router_dhcp_range), after the DHCP takeover: ISC's plugin gone, Dnsmasq serving.
+ROUTER_READS = [
+    "/api/core/firmware/info",
+    "/api/diagnostics/system/system_time",
+    "/api/diagnostics/system/system_resources",
+    "/api/diagnostics/system/system_disk",
+    "/api/unbound/service/status",
+    "/api/dnsmasq/service/status",
+    "/api/dnsmasq/leases/search",
+    "/api/core/backup/backups/this",
+]
+NODE_MACS = CLUSTER_VARS["kubernetes_node_macs"]
+RESERVED = {"homeserver-cp-1": "192.0.2.30", "homeserver-worker-1": "192.0.2.31"}
+
+
+@pytest.fixture
+def fake_router(tmp_path):
+    """fake_opnsense.py on a port of its own, with a certificate of its own, as test_opnsense.py runs it, its calls
+    logged; in the shape test_opnsense.py's helpers take."""
+    cert, key, fingerprint = certificate(tmp_path, "router")
+    state, calls = tmp_path / "router.json", tmp_path / "router-calls.jsonl"
+    write(state, fake_opnsense.initial_state())
+    calls.touch()
+    port = free_port()
+    with (tmp_path / "router.log").open("w") as log:
+        proc = subprocess.Popen(
+            [
+                *(sys.executable, HERE / "fake_opnsense.py", "--port", str(port), "--cert", cert, "--key", key),
+                *("--state", state, "--call-log", calls),
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        if not wait_for(port):
+            proc.kill()
+            pytest.fail("fake OPNsense did not start")
+        # Nothing listens at the fresh install's port: just status never asks it.
+        yield {
+            "port": port,
+            "bootstrap": free_port(),
+            "state": state,
+            "calls": calls,
+            "fingerprint": fingerprint,
+            "backups": tmp_path / "router-backups",
+        }
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def seed_router(router, version=fake_opnsense.RELEASE, addresses=None, backed_up=True):
+    """The router after the DHCP takeover: Dnsmasq serving the pool, each node's host entry at `addresses` (the
+    reserved ones unless given), the nodes and Home Assistant leasing, and its newest revision backed up."""
+    state = fake_opnsense.initial_state(version, plugins=())
+    dnsmasq = state["dnsmasq"]
+    dnsmasq["settings"]["enable"] = "1"
+    dnsmasq["running"] = True
+    # Each object with the uuid the model gives it, which the configuration a save renders carries.
+    pool = {"interface": "lan", "start_addr": "192.0.2.100", "end_addr": "192.0.2.199"}
+    dnsmasq["ranges"] = [{"uuid": str(uuid.uuid4())} | fake_opnsense.DNSMASQ_RANGE | pool]
+    dnsmasq["hosts"] = [
+        {"uuid": str(uuid.uuid4())} | fake_opnsense.DNSMASQ_HOST | {"host": name, "hwaddr": NODE_MACS[name], "ip": ip}
+        for name, ip in (addresses or RESERVED).items()
+    ]
+    dnsmasq["clients"] = [*NODE_MACS.values(), CLUSTER_VARS["haos_mac"]]
+    write(router["state"], state)
+    if backed_up:
+        # As roles/opnsense keeps its backups, which refuses a directory others can read.
+        router["backups"].mkdir(mode=0o700, exist_ok=True)
+        stored = router["backups"] / fake_opnsense.running(state)["id"]
+        stored.write_text("")
+        stored.chmod(0o600)
+    router["calls"].write_text("")
+    return state
+
+
+def router_status_vars(router, **more):
+    """The fake router's address, port, certificate and key, in place of local.yml's and the vault's, and the LAN's
+    DHCP given to it."""
+    return router_vars(router, router_dhcp_range="192.0.2.100-192.0.2.199", **more)
+
+
+def router_block(out):
+    """The router's section of a report's text, its head first."""
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("ROUTER  "))
+    end = next(i for i in range(start, len(lines)) if not lines[i])
+    return lines[start:end]
+
+
+def test_the_router_is_read_with_gets_alone(tree, fake_router, tmp_path):
+    """just status reads the router through roles/opnsense's status entry point: every request a GET of its list, no
+    secret and no MAC in the output or the report, and a router as roles/opnsense leaves it needs nothing. Among its
+    reserved machines is the Proxmox host: scripts/runbooks/opnsense.md, section 8, has the owner give proxmox_mac with
+    router_dhcp_range, but the host keeps the static address the installer gave it (REBUILD.md, section 3) and never
+    asks the DHCP, so no lease is how it should be: shown dim, and nothing to do, in the report that read the host."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    seed_router(fake_router)
+    # Built here: gitleaks flags a MAC written out.
+    proxmox_mac = ":".join(["02", "00", "00", "00", "00", "20"])
+    rc, out, err = just_status(tree, state, **router_status_vars(fake_router, proxmox_mac=proxmox_mac))
+    report = report_of(tree)
+    assert rc == report["exit"] == 0, out + err
+    assert report["setup"] == {"nas": False, "cluster": True, "home_assistant": True, "router": True}
+    assert not [a for a in report["attention"] if a["subject"] in ("router", *RESERVED, "homeassistant", "pve")], report
+    # Nothing but GETs of its list, each once, and nothing on the router changed.
+    asked = [(method, path.split("?")[0]) for _, method, path in requests(fake_router)]
+    assert asked == [("GET", path) for path in ROUTER_READS], asked
+    assert "router ok " in reading(out), out
+    block = router_block(out)
+    assert block[0] == f"ROUTER  OPNsense {fake_opnsense.RELEASE} at 127.0.0.1 · up 12 d", out
+    assert " Updates    not checked since it booted" in block, out
+    assert " Services   Unbound running · Dnsmasq running" in block, out
+    leases = " Leases     homeserver-cp-1 192.0.2.30 · homeserver-worker-1 192.0.2.31 · homeassistant 192.0.2.100"
+    assert leases in block, out
+    assert "VMS  pve" in out and "proxmox ok " in reading(out), out
+    assert any(line.rstrip().endswith("pve no lease") for line in block), out
+    assert any(line.startswith(" Backup     the running revision · made ") for line in block), out
+    assert any(
+        line.startswith(" OPNsense") and f"https://127.0.0.1:{fake_router['port']}" in line for line in out.splitlines()
+    )
+    text = out + err + (tree / ".cache" / "status" / "report.json").read_text()
+    no_secret(text)
+    assert not [m for m in (*NODE_MACS.values(), CLUSTER_VARS["haos_mac"], proxmox_mac) if m in text.lower()], "a MAC"
+    assert max(len(line) for line in out.splitlines()) <= 100, out
+
+
+def test_a_node_leased_another_address_and_an_untested_series(tree, fake_router, tmp_path):
+    """What happened on 2026-12-29: the router leased the control plane an address other than its reserved one, and
+    just status said only that the cluster's API timed out. Now a problem, exit 1, with the command that puts the
+    reservation back; and a router on a series roles/opnsense was not tested on (opnsense_tested_series, the role's
+    default, which status.yml's import brings in) is a thing to do."""
+    state = tmp_path / "pve.json"
+    seed(state)
+    seed_router(fake_router, version="27.1.2", addresses={**RESERVED, "homeserver-cp-1": "192.0.2.130"})
+    rc, out, err = just_status(tree, state, "router", **router_status_vars(fake_router))
+    report = report_of(tree)
+    assert rc == report["exit"] == 1, out + err
+    # Problems first, then things to do.
+    assert [(a["level"], a["subject"], a["command"]) for a in report["attention"]] == [
+        ("problem", "homeserver-cp-1", "just deploy router"),
+        (
+            "todo",
+            "router",
+            "the role's tests against the new series, then add it to opnsense_tested_series in "
+            "roles/opnsense's defaults (scripts/runbooks/opnsense.md, section 3)",
+        ),
+    ], report["attention"]
+    assert report["attention"][0]["text"] == "the router leases it 192.0.2.130, not its reserved 192.0.2.30"
+    assert " Leases     homeserver-cp-1 192.0.2.130, not 192.0.2.30 · homeserver-worker-1 192.0.2.31" in out, out
+
+
+def test_an_inventory_made_before_the_router_group_reads_as_before(tree, fake_router, tmp_path):
+    """An inventory copied before inventory.example had [router] (the NUC's, of 2026-10-20), with opnsense_address: the
+    run warns of no group the reading play names, the router is a source not read, and the report says the inventory
+    has no host for it, with what to add. (Without a router it reads as before: the policy test of the reading play's
+    host pattern, and the filter's unit test of a source no host reads.)"""
+    state = tmp_path / "pve.json"
+    seed(state)
+    (tree / "old.ini").write_text("[proxmox]\nhomeserver\n[nas]\ntruenas\n[kubernetes]\nhomeserver-k8s\n")
+    seed_router(fake_router)
+    rc, out, err = just_status(tree, state, "router", inventory="old.ini", **router_status_vars(fake_router))
+    report = report_of(tree)
+    assert rc == report["exit"] == 2 and "WARNING" not in err, out + err
+    assert [(a["level"], a["text"], a["command"]) for a in report["attention"] if a["subject"] == "router"] == [
+        (
+            "unread",
+            "the router was not read: the inventory has no host for it",
+            "add its group from inventory.example to inventory",
+        )
+    ], report["attention"]
+    assert requests(fake_router) == []
+
+
 # ------------------------------------------------------------------------------------------------ backups ---
 DAY = 86400
 
@@ -1909,7 +2336,7 @@ SETUPS = {
 def test_each_setup_reports_what_it_has(setup, nas, tmp_path):
     local_yml, sections, attention, code = SETUPS[setup]
     root = example_tree(tmp_path / "tree", local_yml)
-    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins")
+    shutil.copytree(ROOT / "callback_plugins", root / "callback_plugins", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(ROOT / "justfile", root)
     (root / "run").mkdir()
     (tmp_path / "home").mkdir()

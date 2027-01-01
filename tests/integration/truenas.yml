@@ -1,7 +1,7 @@
 ---
 # roles/truenas with this repo's own NAS configuration, pointed at fake_truenas.py. Addresses, the cluster's
-# nodes included, the Macs that back up with Time Machine, their passwords and the API key come from the test as extra
-# vars. Its pre-task is the real play's Time Machine check.
+# nodes included, the Macs that back up with Time Machine, the PCs that back up with Veeam Agent, their passwords and the
+# API key come from the test as extra vars. Its pre-tasks are the real play's Time Machine and Windows backups checks.
 - name: Configure the fake NAS
   hosts: nas
   gather_facts: false
@@ -9,13 +9,24 @@
     - ../../group_vars/all/storage.yml
     - ../../group_vars/all/kubernetes.yml
     - ../../group_vars/all/timemachine.yml
+    - ../../group_vars/all/windowsbackup.yml
+    - ../../group_vars/all/status.yml
+    - ../../group_vars/nas/smb.yml
+    - ../../group_vars/nas/status.yml
     - ../../group_vars/nas/timemachine.yml
     - ../../group_vars/nas/truenas.yml
+    - ../../group_vars/nas/windowsbackup.yml
   pre_tasks:
     - name: Refuse an incomplete Time Machine section
       ansible.builtin.assert:
         that: timemachine_settings_error | length == 0
         fail_msg: "{{ timemachine_settings_error | join(' ') }}"
+        quiet: true
+      tags: [always]
+    - name: Refuse an incomplete Windows backups section
+      ansible.builtin.assert:
+        that: windowsbackup_settings_error | length == 0
+        fail_msg: "{{ windowsbackup_settings_error | join(' ') }}"
         quiet: true
       tags: [always]
   roles:

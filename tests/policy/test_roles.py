@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 import ansible.module_utils
+import jinja2
 import pytest
 import yaml
 from ansible.plugins.loader import fragment_loader, init_plugin_loader
@@ -196,19 +197,22 @@ def test_module_attributes_match_ansible_module(path):
 # local.yml.example without its Kubernetes section, and the line that turns on remote access through Tailscale,
 # which it leaves commented.
 EXAMPLE_LOCAL_YML = example_without_kubernetes()
-TAILSCALE_LOCAL_YML = "tailscale_advertise_routes: [192.0.2.0/24]\n"
+TAILSCALE_LOCAL_YML = "tailscale_advertise_routes: [192.0.2.0/24]\ntailscale_login: you@example.com\n"
 TAILSCALE_CHECK = "TASK [proxmox_tailscale : Check the role's inputs]"
+# The tailnet's policy, which proxmox.yml renders first, on localhost, with Tailscale on; without, its play says why.
+POLICY_CHECK = "TASK [tailscale_policy : Check the role's inputs]"
+POLICY_SKIPPED = "no tailnet policy to render"
 
 
 def argspec_pass(tree, playbook="site.yml", *extra):
     """Run `playbook` with only the tasks tagged `always`: the argument-spec validation Ansible adds to each
-    role, and the roles' and playbooks' own input checks. truenas_info and opnsense_info, also always, would connect to
-    the NAS and the router."""
+    role, and the roles' and playbooks' own input checks. truenas_info, opnsense_info and opnsense_privileges, also
+    always, would connect to the NAS and the router."""
     return ansible_cli(
         tree,
         "ansible-playbook",
         *["-i", "inventory.example", playbook, "--tags", "__argspec_only__"],
-        *["--skip-tags", "truenas_info,opnsense_info", "-e", "ansible_connection=local"],
+        *["--skip-tags", "truenas_info,opnsense_info,opnsense_privileges", "-e", "ansible_connection=local"],
         *["-e", "vault_truenas_api_key=stub"],
         *["-e", "vault_opnsense_api_key=stub", "-e", "vault_opnsense_api_secret=stub"],
         *["-e", "vault_opnsense_backup_password=stub"],
@@ -228,14 +232,16 @@ NO_BACKUP = "are not backed up, because this setup has no NAS"
 @pytest.mark.parametrize(
     ("local_yml", "extra", "validations", "present", "absent"),
     [
-        pytest.param(None, CLUSTER_ARGS, 11, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP], id="nas-cluster-haos"),
-        pytest.param(EXAMPLE_LOCAL_YML, (), 7, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP], id="nas"),
+        pytest.param(
+            None, CLUSTER_ARGS, 11, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP, POLICY_CHECK], id="nas-cluster-haos"
+        ),
+        pytest.param(EXAMPLE_LOCAL_YML, (), 7, [*NAS_PLAY_RUNS, TAILSCALE_CHECK], [NO_BACKUP, POLICY_CHECK], id="nas"),
         pytest.param(
             EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML,
             (),
-            7,
-            [NAS_PLAY_RUNS[0], TAILSCALE_CHECK],
-            [NO_BACKUP],
+            8,
+            [NAS_PLAY_RUNS[0], TAILSCALE_CHECK, POLICY_CHECK],
+            [NO_BACKUP, POLICY_SKIPPED],
             id="nas-tailscale",
         ),
         pytest.param(
@@ -260,9 +266,9 @@ NO_BACKUP = "are not backed up, because this setup has no NAS"
         pytest.param(
             PROXMOX_ONLY_LOCAL_YML + TAILSCALE_LOCAL_YML,
             (),
-            6,
-            [NAS_PLAY_ENDS[0], TAILSCALE_CHECK],
-            ["TASK [truenas :", NO_BACKUP],
+            7,
+            [NAS_PLAY_ENDS[0], TAILSCALE_CHECK, POLICY_CHECK],
+            ["TASK [truenas :", NO_BACKUP, POLICY_SKIPPED],
             id="proxmox-only-tailscale",
         ),
         pytest.param(
@@ -748,12 +754,13 @@ def test_pool_names_follow_local_yml(tmp_path):
         "truenas_mail_server: smtp.example.org",
         "truenas_alert_email: a@b.c",
         "timemachine_backups: [{name: laptop, quota_gib: 2048, uid: 3101}]",
+        "windows_backups: [{name: desktop, quota_gib: 1024, uid: 3201}]",
         "truenas_smb_closed_users: [someone]",
     ],
 )
 def test_nas_settings_given_without_an_address_are_refused(tmp_path, setting):
-    """Pool names, the alert mail and the Macs' backups are TrueNAS settings: given without a NAS address they read as
-    a misspelt address."""
+    """Pool names, the alert mail and the Macs' and PCs' backups are TrueNAS settings: given without a NAS address they
+    read as a misspelt address."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + setting + "\n")
     rc, out = argspec_pass(tree, "proxmox.yml")
     assert rc != 0, out[-3000:]
@@ -820,6 +827,21 @@ def test_backup_storage_is_for_a_setup_without_a_nas(tmp_path):
     assert resolve_on(tree, "truenas", "nas_section_error") == ""
 
 
+@pytest.mark.parametrize("address", ["pve.example.org", "192.0.2.20\n", ""])
+def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_nas(tmp_path, address):
+    """The NAS exports the VM and backup shares to the Proxmox host's address alone and every SMB share refuses it, and
+    TrueNAS matches no host name: a host name is refused with a NAS, by every playbook, Macs and PCs listed or not, and
+    so is an address that ends in a newline, as a YAML block scalar gives it, the check holding to the very end.
+    Without a NAS it is left to the roles that read it."""
+    message = "proxmox_address must be an IPv4 address with a NAS"
+    given = json.dumps({"proxmox_address": address})
+    tree = example_tree(tmp_path / "nas")
+    assert message in resolve_on(tree, "truenas", "nas_section_error", "-e", given)
+    assert resolve_on(tree, "truenas", "nas_section_error", "-e", json.dumps({"proxmox_address": "192.0.2.20"})) == ""
+    alone = example_tree(tmp_path / "alone", PROXMOX_ONLY_LOCAL_YML)
+    assert resolve_on(alone, "truenas", "nas_section_error", "-e", given) == ""
+
+
 def test_alert_mail_follows_local_yml(tmp_path):
     """No mail server in local.yml, no mail settings and no alert service; with one, both, with authentication
     only when a user is given. The password comes from the vault."""
@@ -861,6 +883,13 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
             {"Laptop!": SMB_PASSWORD},
             ["timemachine_backups: Laptop!: the name must be 1 to 16 lower-case letters, digits and hyphens"],
             id="bad-name",
+        ),
+        # A YAML block scalar (name: |) ends the name in a newline, which a regular expression's $ lets through.
+        pytest.param(
+            [{**MAC, "name": "laptop\n"}],
+            {"laptop\n": SMB_PASSWORD},
+            ["the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="name-ends-in-a-newline",
         ),
         pytest.param(
             [MAC, {**MAC, "uid": 3102}],
@@ -919,7 +948,7 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
         pytest.param(
             [{**MAC, "retierd": True}],
             {"laptop": SMB_PASSWORD},
-            ["timemachine_backups: laptop: unknown key(s) retierd; an entry has name, quota_gib, uid and"],
+            ["timemachine_backups: laptop: unknown key(s) retierd; an entry has name, quota_gib, uid and, if it is"],
             id="misspelt-key",
         ),
         # The password typed inside the template's braces without its name: YAML reads it as a key with no value.
@@ -991,17 +1020,6 @@ def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
     assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
 
 
-def test_a_proxmox_address_that_is_no_ipv4_is_refused_with_a_mac(tmp_path):
-    """Each share refuses SMB from the Proxmox host's address, and TrueNAS matches no host name there."""
-    given = {
-        "timemachine_backups": [MAC],
-        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
-        "proxmox_address": "pve.example.org",
-    }
-    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
-    assert any("proxmox_address must be an IPv4 address with a Mac listed" in error for error in errors), errors
-
-
 def test_timemachine_present_given_with_e_is_refused(tmp_path):
     """The switch is worked out from timemachine_backups; given with -e it is a string, true whatever it says."""
     tree = example_tree(tmp_path)
@@ -1011,15 +1029,120 @@ def test_timemachine_present_given_with_e_is_refused(tmp_path):
     assert any("timemachine_present is worked out from timemachine_backups" in error for error in errors), errors
 
 
-def test_the_time_machine_test_playbook_runs_the_real_pre_task():
-    """tests/integration/truenas.yml asserts the Time Machine section as truenas.yml does, so the integration tests
-    run the check just deploy truenas runs."""
-    name = "Refuse an incomplete Time Machine section"
-    real = next(play for play in yaml.safe_load((ROOT / "truenas.yml").read_text()) if play.get("pre_tasks"))
-    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "truenas.yml").read_text())
-    ours = [t for t in real["pre_tasks"] if t["name"] == name]
-    assert ours and [t for t in test["pre_tasks"] if t["name"] == name] == ours, "the pre-task is missing or differs"
-    assert test["roles"] == real["roles"]
+# A Mac's Tailscale address, built: the leak checks refuse a CGNAT address written out.
+MAC_TAILNET = ".".join(["100", "64", "0", "30"])
+NOT_TAILNET = "Mac's own Tailscale address, an IPv4 address in Tailscale's 100.64/10 range"
+
+
+@pytest.mark.parametrize(
+    ("macs", "routes", "expected"),
+    [
+        pytest.param([{**MAC, "tailnet_address": MAC_TAILNET}], ["192.0.2.0/24"], [], id="over-the-tailnet"),
+        pytest.param([{**MAC, "tailnet_address": MAC_TAILNET, "retired": True}], ["192.0.2.0/24"], [], id="retired"),
+        pytest.param(
+            [{**MAC, "tailnet_address": "192.0.2.30"}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="lan-address",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET + "\n"}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="ends-in-a-newline",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": [MAC_TAILNET]}],
+            ["192.0.2.0/24"],
+            [f"timemachine_backups: laptop: tailnet_address must be the {NOT_TAILNET}"],
+            id="a-list",
+        ),
+        pytest.param(
+            [
+                {**MAC, "tailnet_address": MAC_TAILNET},
+                {**MAC, "name": "studio", "uid": 3102, "tailnet_address": MAC_TAILNET},
+            ],
+            ["192.0.2.0/24"],
+            ["timemachine_backups: studio: its tailnet_address is another Mac's too."],
+            id="twice",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET}],
+            [],
+            ["timemachine_backups: laptop: tailnet_address needs the Proxmox host to be the LAN's Tailscale subnet"],
+            id="no-subnet-router",
+        ),
+        # A retired Mac's address is used by nothing: kept after Tailscale is gone, or by the Mac now taking it over.
+        pytest.param(
+            [
+                {**MAC, "tailnet_address": MAC_TAILNET, "retired": True},
+                {**MAC, "name": "studio", "uid": 3102, "tailnet_address": MAC_TAILNET},
+            ],
+            ["192.0.2.0/24"],
+            [],
+            id="retired-one-passes-its-address-on",
+        ),
+        pytest.param(
+            [{**MAC, "tailnet_address": MAC_TAILNET, "retired": True}],
+            [],
+            [],
+            id="retired-without-a-subnet-router",
+        ),
+    ],
+)
+def test_a_macs_tailnet_address_is_checked(tmp_path, macs, routes, expected):
+    """What truenas.yml and proxmox.yml refuse in a Mac's tailnet_address: an address Tailscale would not give, matched
+    to its very end, and, for a Mac still backing up, one another such Mac has, and one without the subnet router that
+    would carry it."""
+    given = {
+        "timemachine_backups": macs,
+        "vault_timemachine_passwords": {mac["name"]: SMB_PASSWORD for mac in macs if not mac.get("retired")},
+        "tailscale_advertise_routes": routes,
+    }
+    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
+    assert len(errors) == len(expected), errors
+    for text in expected:
+        assert any(text in error for error in errors), f"{text!r} not in {errors}"
+
+
+def test_a_mac_over_the_tailnet_needs_tailscale_on(tmp_path):
+    """Routes listed with tailscale_enabled: false, which proxmox.yml refuses as a contradiction: truenas.yml refuses
+    the Mac's tailnet_address as well, rather than open its share to the Proxmox host's address with no guard
+    deployed for it."""
+    given = {
+        "timemachine_backups": [{**MAC, "tailnet_address": MAC_TAILNET}],
+        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
+        "tailscale_advertise_routes": ["192.0.2.0/24"],
+        "tailscale_enabled": False,
+    }
+    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
+    assert len(errors) == 1 and "tailnet_address needs the Proxmox host to be the LAN's Tailscale subnet" in errors[0]
+    assert "with tailscale_enabled true or unset" in errors[0], errors
+
+
+def test_a_mac_backs_up_over_the_tailnet(tmp_path):
+    """A Mac with a tailnet_address: the Proxmox host's guard lets that address alone through to the NAS's SMB, at
+    every address the NAS is given, and the Mac's share stops refusing the Proxmox host's address, which its
+    connections carry once masqueraded. Another Mac's share still refuses it, and a retired Mac gets nothing."""
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML)
+    other = {**MAC, "name": "studio", "uid": 3102}
+    old = {**MAC, "name": "old", "uid": 3103, "retired": True, "tailnet_address": ".".join(["100", "64", "0", "31"])}
+    given = {
+        "timemachine_backups": [{**MAC, "tailnet_address": MAC_TAILNET}, other, old],
+        "vault_timemachine_passwords": {"laptop": SMB_PASSWORD, "studio": SMB_PASSWORD},
+    }
+    pve = resolve_on(tree, "truenas", "proxmox_address")
+    denied = "truenas_smb_shares_timemachine | map(attribute='options') | map(attribute='hostsdeny') | list"
+    assert resolve_on(tree, "truenas", denied, "-e", json.dumps(given)) == [[], [pve], [pve]]
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow_from", "-e", json.dumps(given)) == [
+        {"source": MAC_TAILNET, "host": "192.0.2.10", "port": "tcp/445"},
+        {"source": MAC_TAILNET, "host": "192.0.2.50", "port": "tcp/445"},
+    ]
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow", "-e", json.dumps(given)) == ["tcp/443"]
+    # Without a Mac over the tailnet, nothing.
+    without = {**given, "timemachine_backups": [MAC]}
+    assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_allow_from", "-e", json.dumps(without)) == []
+    assert resolve_on(tree, "truenas", denied, "-e", json.dumps(without)) == [[pve]]
 
 
 # What the NAS is handed for Time Machine, from group_vars/nas/timemachine.yml: the passwords by name alone, since a
@@ -1133,6 +1256,381 @@ def test_time_machine_gives_each_mac_a_dataset_login_and_share(tmp_path):
     assert got["api_user_smb"] is None and got["smb_service"] == {"enabled": False, "state": "stopped"}
     assert got["cifs"] is None
     assert "service_announcement" not in got["network"]
+
+
+# A PC that backs up to the NAS with Veeam Agent, and a second password, built at run time.
+PC = {"name": "desktop", "quota_gib": 1024, "uid": 3201}
+OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
+
+
+@pytest.mark.parametrize(
+    ("pcs", "passwords", "macs", "expected"),
+    [
+        pytest.param([PC], {"desktop": SMB_PASSWORD}, [], [], id="one-pc"),
+        pytest.param([{**PC, "retired": True}], {}, [], [], id="retired-needs-no-password"),
+        pytest.param("desktop", {}, [], ["windows_backups is a list of PCs"], id="not-a-list"),
+        pytest.param(PC, {"desktop": SMB_PASSWORD}, [], ["windows_backups is a list of PCs"], id="a-mapping"),
+        pytest.param(True, {}, [], ["windows_backups is a list of PCs"], id="a-boolean-not-a-list"),
+        pytest.param(["desktop"], {}, [], ["each entry of windows_backups is a PC"], id="entry-not-a-mapping"),
+        pytest.param(
+            [{**PC, "name": "Desktop!"}],
+            {"Desktop!": SMB_PASSWORD},
+            [],
+            ["windows_backups: Desktop!: the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="bad-name",
+        ),
+        # A YAML block scalar (name: |) ends the name in a newline, which a regular expression's $ lets through.
+        pytest.param(
+            [{**PC, "name": "desktop\n"}],
+            {"desktop\n": SMB_PASSWORD},
+            [],
+            ["the name must be 1 to 16 lower-case letters, digits and hyphens"],
+            id="name-ends-in-a-newline",
+        ),
+        pytest.param(
+            [{**PC, "name": 1234}],
+            {"1234": SMB_PASSWORD},
+            [],
+            ["the name must be text, such as desktop: quoted, if it is all digits"],
+            id="name-not-text",
+        ),
+        pytest.param(
+            [{**PC, "name": SMB_PASSWORD}],
+            {SMB_PASSWORD: OTHER_PASSWORD},
+            [],
+            ["windows_backups: an entry whose name is too long to show: the name must be 1 to 16"],
+            id="password-typed-as-the-name",
+        ),
+        pytest.param(
+            [PC, {**PC, "uid": 3202}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop is given twice."],
+            id="name-twice",
+        ),
+        pytest.param(
+            [{**PC, "quota_gib": 10}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
+            id="quota-too-small",
+        ),
+        pytest.param(
+            [{**PC, "quota_gib": True}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
+            id="quota-a-boolean",
+        ),
+        pytest.param(
+            [{"name": "desktop", "quota_gib": 1024}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
+            id="uid-missing",
+        ),
+        pytest.param(
+            [{**PC, "uid": 950}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
+            id="uid-too-low",
+        ),
+        pytest.param(
+            [PC, {**PC, "name": "tower"}],
+            {"desktop": SMB_PASSWORD, "tower": SMB_PASSWORD},
+            [],
+            ["windows_backups: tower: uid 3201 is another PC's or a Mac's too."],
+            id="uid-twice",
+        ),
+        pytest.param(
+            [{**PC, "uid": 3101}],
+            {"desktop": SMB_PASSWORD},
+            [MAC],
+            ["windows_backups: desktop: uid 3101 is another PC's or a Mac's too."],
+            id="uid-of-a-mac",
+        ),
+        pytest.param(
+            [{**PC, "uid": 3101}],
+            {"desktop": SMB_PASSWORD},
+            [{**MAC, "retired": True}],
+            ["windows_backups: desktop: uid 3101 is another PC's or a Mac's too."],
+            id="uid-of-a-retired-mac",
+        ),
+        pytest.param([PC], {"desktop": SMB_PASSWORD}, [MAC], [], id="beside-a-mac"),
+        pytest.param(
+            [{**PC, "retired": "yes"}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: retired must be true or false."],
+            id="retired-not-a-boolean",
+        ),
+        pytest.param(
+            [PC],
+            {},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="no-password",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": "short"},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="short-password",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": {"password": SMB_PASSWORD}},
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="password-not-a-string",
+        ),
+        pytest.param(
+            [PC],
+            {"desktop": SMB_PASSWORD, "old": SMB_PASSWORD},
+            [],
+            ["vault_windowsbackup_passwords has a password for old, which windows_backups does not list"],
+            id="password-for-no-pc",
+        ),
+        pytest.param(
+            [{**PC, "retierd": True}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: unknown key(s) retierd; an entry has name, quota_gib, uid and"],
+            id="misspelt-key",
+        ),
+        # The password typed inside the template's braces without its name: YAML reads it as a key with no value.
+        pytest.param(
+            [PC],
+            {SMB_PASSWORD: None},
+            [],
+            [
+                "windows_backups: desktop: the vault has no SMB password of 20 characters or more",
+                "vault_windowsbackup_passwords has a key that is no PC's name, not shown here in case it is a password",
+            ],
+            id="password-typed-as-a-key",
+        ),
+        # A password pasted into a PC's entry without its key: YAML reads it as a key with no value.
+        pytest.param(
+            [{**PC, SMB_PASSWORD: None}],
+            {"desktop": SMB_PASSWORD},
+            [],
+            ["windows_backups: desktop: unknown key(s) one too long to show"],
+            id="password-typed-as-an-entry-key",
+        ),
+        pytest.param(
+            [PC],
+            f"desktop: {SMB_PASSWORD}",
+            [],
+            ["vault_windowsbackup_passwords must be a mapping of each PC's name to its SMB password"],
+            id="passwords-not-a-mapping",
+        ),
+        # Windows backups turned off keep their passwords in the vault, which nothing reads then.
+        pytest.param([], {"desktop": SMB_PASSWORD}, [], [], id="no-pc-left-passwords"),
+        # The key as the template leaves it, "": unset.
+        pytest.param([], "", [], [], id="no-pc-passwords-unset"),
+        pytest.param(
+            [PC],
+            "",
+            [],
+            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
+            id="passwords-unset",
+        ),
+        pytest.param([{**PC, "retired": True}], "", [], [], id="retired-pc-passwords-unset"),
+    ],
+)
+def test_windows_backup_settings_are_checked(tmp_path, pcs, passwords, macs, expected):
+    """What truenas.yml refuses in the Windows backups section before the role runs, by the same rules as the Macs';
+    a PC's uid is checked against the Macs' too, since both are logins on the one NAS; no message carries a password."""
+    given = {"windows_backups": pcs, "vault_windowsbackup_passwords": passwords, "timemachine_backups": macs}
+    errors = resolve_on(example_tree(tmp_path), "truenas", "windowsbackup_settings_error", "-e", json.dumps(given))
+    if not expected:
+        assert errors == []
+    for text in expected:
+        assert any(text in error for error in errors), f"{text!r} not in {errors}"
+    secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
+    secrets += (
+        [str(v) for pc in pcs if isinstance(pc, dict) for v in (*pc, pc.get("name"))] if isinstance(pcs, list) else []
+    )
+    assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
+
+
+def test_windowsbackup_present_given_with_e_is_refused(tmp_path):
+    """The switch is worked out from windows_backups; given with -e it is a string, true whatever it says."""
+    tree = example_tree(tmp_path)
+    given = json.dumps({"windowsbackup_present": "false"})
+    errors = resolve_on(tree, "truenas", "windowsbackup_settings_error", "-e", given)
+    assert any("windowsbackup_present is worked out from windows_backups" in error for error in errors), errors
+    assert "windowsbackup_present is worked out from windows_backups" in " ".join(
+        resolve_on(tree, "truenas", "switches_error", "-e", given)
+    )
+
+
+@pytest.mark.parametrize("playbook", ["truenas.yml", "proxmox.yml"])
+def test_a_complete_pc_without_a_nas_address_is_refused(tmp_path, playbook):
+    """A PC listed with its password but no NAS address is what a misspelt address looks like: refused by both
+    playbooks before anything runs, as a Mac is, never taken for a setup without a NAS and its backups dropped."""
+    tree = example_tree(
+        tmp_path, PROXMOX_ONLY_LOCAL_YML + "windows_backups: [{name: desktop, quota_gib: 1024, uid: 3201}]\n"
+    )
+    passwords = json.dumps({"vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD}})
+    rc, out = argspec_pass(tree, playbook, "-e", passwords)
+    assert rc != 0, out[-3000:]
+    assert "sets windows_backups but neither truenas_static_address nor truenas_bootstrap_address" in out, out[-3000:]
+    assert SMB_PASSWORD not in out
+
+
+@pytest.mark.parametrize(
+    "name", ["Refuse an incomplete Time Machine section", "Refuse an incomplete Windows backups section"]
+)
+def test_the_nas_test_playbook_runs_the_real_pre_tasks(name):
+    """tests/integration/truenas.yml asserts the Time Machine and Windows backups sections as truenas.yml does, so the
+    integration tests run the checks just deploy truenas runs."""
+    real = next(play for play in yaml.safe_load((ROOT / "truenas.yml").read_text()) if play.get("pre_tasks"))
+    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "truenas.yml").read_text())
+    ours = [t for t in real["pre_tasks"] if t["name"] == name]
+    assert ours and [t for t in test["pre_tasks"] if t["name"] == name] == ours, "the pre-task is missing or differs"
+    assert test["roles"] == real["roles"]
+
+
+# What the NAS is handed for the PCs, from group_vars/nas/windowsbackup.yml and group_vars/nas/smb.yml: Time Machine's,
+# each feature's own lists the PCs'.
+WINDOWS_BACKUP_INPUTS = TIME_MACHINE_INPUTS.replace("_timemachine", "_windowsbackup")
+
+
+def test_windows_backups_give_each_pc_a_dataset_login_and_share(tmp_path):
+    """Per PC a dataset with its quota and no refquota under one of their own, a daily and a weekly task, an SMB-only
+    login with its uid, its directory's owner and a plain share that refuses the Proxmox host, and the SMB service
+    started by the SMB stage; a retired PC's login, share and tasks closed and its password not wanted; nothing
+    without a PC; and a Mac beside a PC, each with its own."""
+    tree = example_tree(tmp_path)
+    pve = resolve_on(tree, "truenas", "proxmox_address")
+    old = {"name": "old", "quota_gib": 512, "uid": 3202, "retired": True}
+    given = {"windows_backups": [PC, old], "vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD}}
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(given))
+    assert [(d["name"], d["share_type"], d["properties"]) for d in got["datasets"]] == [
+        ("persistent/windowsbackup", "SMB", {"quota": (1024 + 512) * 2**30}),
+        ("persistent/windowsbackup/desktop", "SMB", {"quota": 1024 * 2**30, "sync": "STANDARD"}),
+        ("persistent/windowsbackup/old", "SMB", {"quota": 512 * 2**30, "sync": "STANDARD"}),
+    ]
+    assert set(got["all_datasets"]) >= {d["name"] for d in got["datasets"]}
+    # Daily for 14 days and weekly for four weeks, both at 06:00; the weekly task keeps the name it was deployed with,
+    # so the NAS updates it in place.
+    daily = {"minute": "00", "hour": "06", "dom": "*", "month": "*", "dow": "*"}
+    weekly = {**daily, "dow": "7"}
+    assert got["tasks"] == [
+        {
+            "dataset": f"persistent/windowsbackup/{name}",
+            "allow_empty": True,
+            "recursive": False,
+            "enabled": enabled,
+            "naming_schema": schema,
+            "lifetime_value": value,
+            "lifetime_unit": unit,
+            "schedule": schedule,
+        }
+        for name, enabled in (("desktop", True), ("old", False))
+        for schema, value, unit, schedule in (
+            ("daily-%Y-%m-%d_%H-%M", 14, "DAY", daily),
+            ("weekly-%Y-%m-%d_%H-%M", 4, "WEEK", weekly),
+        )
+    ]
+    assert set(got["all_tasks"]) >= {"persistent/windowsbackup/desktop", "persistent/windowsbackup/old"}
+    assert got["smb"] == {
+        "aapl_extensions": True,
+        "encryption": "REQUIRED",
+        "enable_smb1": False,
+        "ntlmv1_auth": False,
+        "multichannel": False,
+        "localmaster": False,
+        "smb_options": "",
+        "admin_group": None,
+    }
+    assert got["users"] == [
+        {
+            "username": "wb-desktop",
+            "uid": 3201,
+            "full_name": "Windows backups, desktop",
+            "smb": True,
+            "shell": "/usr/sbin/nologin",
+            "locked": False,
+            "password_disabled": False,
+        },
+        {
+            "username": "wb-old",
+            "uid": 3202,
+            "full_name": "Windows backups, old",
+            "smb": False,
+            "shell": "/usr/sbin/nologin",
+            "locked": True,
+            "password_disabled": True,
+        },
+    ]
+    assert got["passwords"] == ["wb-desktop"] and got["api_user_smb"] is False
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(given)) == {
+        "wb-desktop": SMB_PASSWORD
+    }
+    assert got["permissions"] == [
+        {"path": f"/mnt/persistent/windowsbackup/{name}", "user": f"wb-{name}", "group": f"wb-{name}", "mode": "700"}
+        for name in ("desktop", "old")
+    ]
+    assert got["shares"] == [
+        {
+            "name": f"wb-{name}",
+            "path": f"/mnt/persistent/windowsbackup/{name}",
+            "purpose": "DEFAULT_SHARE",
+            "comment": f"Windows backups, {name}",
+            "enabled": enabled,
+            "options": {"aapl_name_mangling": False, "hostsallow": [], "hostsdeny": [pve]},
+        }
+        for name, enabled in (("desktop", True), ("old", False))
+    ]
+    assert got["smb_service"] == {"enabled": True, "state": "started"} and got["cifs"] is None
+    assert got["network"]["service_announcement"] == {"netbios": False, "mdns": True, "wsd": False}
+
+    # Every PC retired: the service is stopped by the SMB stage, with no login check, and no password is wanted, the
+    # passwords as the template leaves them, "", too.
+    for passwords in ({}, ""):
+        retired = {"windows_backups": [{**PC, "retired": True}, old], "vault_windowsbackup_passwords": passwords}
+        got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(retired))
+        assert got["smb_service"] == {"enabled": False, "state": "stopped"} and got["cifs"] is None
+        assert got["passwords"] == [] and not [sh for sh in got["shares"] if sh["enabled"]]
+        assert not [t for t in got["tasks"] if t["enabled"]] and len(got["datasets"]) == 3
+    # An active PC's password unset is empty, which truenas.yml's check refuses before the role runs.
+    unset = {"windows_backups": [PC], "vault_windowsbackup_passwords": ""}
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(unset)) == {"wb-desktop": ""}
+
+    # No PC: nothing of the PCs', and with no Mac either nothing for the SMB stage, SMB stopped.
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS)
+    assert (got["datasets"], got["tasks"], got["smb"], got["users"], got["shares"]) == ([], [], {}, [], [])
+    assert got["api_user_smb"] is None and got["smb_service"] == {"enabled": False, "state": "stopped"}
+    assert "service_announcement" not in got["network"]
+
+    # A Mac and a PC: each its own login, password, owner and share, the Mac's first, and one SMB service.
+    both = {
+        **given,
+        "timemachine_backups": [MAC],
+        "vault_timemachine_passwords": {"laptop": OTHER_PASSWORD},
+    }
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(both))
+    assert [u["username"] for u in got["users"]] == ["tm-laptop", "wb-desktop", "wb-old"]
+    assert [(sh["name"], sh["purpose"]) for sh in got["shares"]] == [
+        ("tm-laptop", "TIMEMACHINE_SHARE"),
+        ("wb-desktop", "DEFAULT_SHARE"),
+        ("wb-old", "DEFAULT_SHARE"),
+    ]
+    assert [p["user"] for p in got["permissions"]] == ["tm-laptop", "wb-desktop", "wb-old"]
+    assert resolve_on(tree, "truenas", "truenas_user_passwords", "-e", json.dumps(both)) == {
+        "tm-laptop": OTHER_PASSWORD,
+        "wb-desktop": SMB_PASSWORD,
+    }
+    assert {"persistent/timemachine/laptop", "persistent/windowsbackup/desktop"} <= set(got["all_datasets"])
+    assert got["smb_service"] == {"enabled": True, "state": "started"}
+    # The Mac retired beside an active PC: SMB stays up for the PC.
+    mac_retired = {**both, "timemachine_backups": [{**MAC, "retired": True}], "vault_timemachine_passwords": ""}
+    got = resolve_on(tree, "truenas", WINDOWS_BACKUP_INPUTS, "-e", json.dumps(mac_retired))
+    assert got["smb_service"] == {"enabled": True, "state": "started"} and got["passwords"] == ["wb-desktop"]
 
 
 def without(settings, *names):
@@ -1569,6 +2067,14 @@ ROUTER_LOCAL_YML = (
 )
 
 
+# local.yml's DHCP lines: the pool and the Proxmox host's MAC, with the cluster's nodes and their MACs.
+DHCP_LOCAL_YML = f'router_dhcp_range: 192.0.2.100-192.0.2.199\nproxmox_mac: "{mac(9)}"\n'
+CLUSTER_PART_MACS = (
+    PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML)
+    + f'kubernetes_node_macs: {{homeserver-cp-1: "{mac(1)}", homeserver-worker-1: "{mac(2)}"}}\n'
+)
+
+
 def test_router_play_passes_its_checks(tmp_path):
     """With the router section, router.yml's role validates its arguments and passes its own input checks; the
     connection itself (opnsense_info) is left out here."""
@@ -1576,6 +2082,54 @@ def test_router_play_passes_its_checks(tmp_path):
     assert rc == 0, out[-3000:]
     assert out.count("Validating arguments against arg spec 'main'") == 1, out[-3000:]
     assert "validate | Check the role's inputs" in out, out[-3000:]
+
+
+@pytest.mark.parametrize(
+    ("local_yml", "records"),
+    [
+        pytest.param(
+            None,
+            [
+                {
+                    "hostname": "*",
+                    "domain": "homeserver.internal",
+                    "address": "192.0.2.40",
+                    "description": "the apps' domain, to Traefik",
+                }
+            ],
+            id="cluster",
+        ),
+        pytest.param(example_without_kubernetes(), [], id="no-cluster"),
+    ],
+)
+def test_the_routers_dns_records_follow_the_cluster(tmp_path, local_yml, records):
+    """With a cluster, the router answers every name under the apps' domain with Traefik's address
+    (group_vars/router/dns.yml); without one, it keeps no record of its own, which deletes one a cluster left."""
+    assert resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dns_records") == records
+
+
+def test_the_routers_dhcp_follows_the_machines(tmp_path):
+    """With router_dhcp_range, the router's Dnsmasq gets the pool and a host entry for each machine this repo knows:
+    the nodes and the Proxmox host at their addresses, Home Assistant by name (group_vars/router/dhcp.yml)."""
+    local_yml = PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS
+    local_yml += f'haos_mac: "{mac(3)}"\n'
+    dhcp = resolve_on(example_tree(tmp_path, local_yml), "opnsense", "opnsense_dhcp")
+    assert {k: v for k, v in dhcp.items() if k != "hosts"} == {
+        "interface": "lan",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.199",
+        "domain": "lan.internal",
+        "lease_time": 86400,
+        "host_lease_time": 604800,
+    }
+    assert [(h["name"], h["mac"], h["address"]) for h in dhcp["hosts"]] == [
+        ("homeserver-cp-1", mac(1), "192.0.2.30"),
+        ("homeserver-worker-1", mac(2), "192.0.2.31"),
+        ("homeassistant", mac(3), ""),
+        ("pve", mac(9), "192.0.2.20"),
+    ]
+    tree = example_tree(tmp_path / "none", PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML)
+    assert resolve_on(tree, "opnsense", "opnsense_dhcp is none") is True
 
 
 def test_router_play_ends_without_an_address(tmp_path):
@@ -1617,11 +2171,105 @@ def test_router_play_ends_without_an_address(tmp_path):
             "asks for opnsense_backup_accept and opnsense_bootstrap_cert_sha256, but",
             id="backup-options-without-address",
         ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + PROXMOX_ONLY_CLUSTER_LOCAL_YML.removeprefix(PROXMOX_ONLY_LOCAL_YML).replace(
+                "kubernetes_node_addresses", "kubernetes_node_adresses"
+            ),
+            (),
+            "but no kubernetes_node_addresses, which usually means it is misspelt",
+            id="misspelt-cluster",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "truenas_mail_server: smtp.example.org\n",
+            (),
+            "sets truenas_mail_server but neither truenas_static_address nor truenas_bootstrap_address",
+            id="nas-settings-without-a-nas",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + "haos_vmid: 310\n",
+            (),
+            "sets haos_vmid but no haos_mac, which usually means it is misspelt",
+            id="misspelt-home-assistant",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.100"),
+            (),
+            "router_dhcp_range in group_vars/all/local.yml must be the pool as two IPv4 addresses",
+            id="dhcp-range-not-a-range",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "198.51.100.100-198.51.100.199"),
+            (),
+            "The router would reserve 192.0.2.20 for pve, outside router_dhcp_range's /24",
+            id="dhcp-reserved-outside",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + f'truenas_mac: "{mac(8)}"\ntruenas_static_address: 192.0.2.20/24\n',
+            (),
+            "The router would reserve 192.0.2.20 for both",
+            id="dhcp-address-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML + CLUSTER_PART_MACS.replace(mac(1), mac(9)),
+            (),
+            f"homeserver-cp-1 and pve have the same MAC, {mac(9)}",
+            id="dhcp-mac-twice",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML.replace(mac(9), "nope"),
+            (),
+            "proxmox_mac must be a MAC written as six pairs of hex digits joined by colons, not nope",
+            id="dhcp-mac-format",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=homeserver.internal"),
+            "router_dhcp_domain is homeserver.internal, the apps' domain too",
+            id="dhcp-domain-is-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + DHCP_LOCAL_YML,
+            ("-e", "router_dhcp_domain=lan.homeserver.internal"),
+            "router_dhcp_domain is lan.homeserver.internal, under the apps' domain homeserver.internal",
+            id="dhcp-domain-under-the-apps",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.35-192.0.2.199")
+            + CLUSTER_PART_MACS,
+            (),
+            "router_dhcp_range 192.0.2.35-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40-192.0.2.49",
+            id="dhcp-pool-over-metallb",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML
+            + DHCP_LOCAL_YML.replace("192.0.2.100-192.0.2.199", "192.0.2.45-192.0.2.199")
+            + CLUSTER_PART_MACS.replace("192.0.2.40-192.0.2.49", "192.0.2.40/29"),
+            (),
+            "router_dhcp_range 192.0.2.45-192.0.2.199 shares addresses with kubernetes_lb_range 192.0.2.40/29",
+            id="dhcp-pool-over-metallb-cidr",
+        ),
+        pytest.param(
+            ROUTER_LOCAL_YML + f'proxmox_mac: "{mac(9)}"\n',
+            (),
+            "sets proxmox_mac but no router_dhcp_range, which usually means it is misspelt",
+            id="dhcp-mac-without-range",
+        ),
+        # Given with -e, a string, which the Proxmox host's play refuses: this one would read it as Tailscale off and
+        # turn the router's rule for direct tailnet connections off.
+        pytest.param(
+            ROUTER_LOCAL_YML + "tailscale_enabled: true\n",
+            ("-e", "tailscale_enabled=false"),
+            'tailscale_enabled must be true or false, not "false": given with -e it is a string',
+            id="tailscale-string",
+        ),
     ],
 )
 def test_router_settings_that_make_no_sense_are_refused(tmp_path, local_yml, extra, message):
     """Refused before the role runs, by the play on localhost, so an inventory without the router group cannot hide
-    them."""
+    them. The cluster's, the NAS's and Home Assistant's settings are refused too: the DNS record and the DHCP hosts
+    follow them, and a misspelt kubernetes_node_addresses would read as no cluster and delete the record."""
     rc, out = argspec_pass(example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + local_yml), "router.yml", *extra)
     assert rc != 0, out[-3000:]
     assert message in out and "TASK [opnsense :" not in out, out[-3000:]
@@ -1639,6 +2287,14 @@ def test_inventory_without_the_router_group(tmp_path, local_yml, refused):
     assert (rc != 0) == refused, out[-3000:]
     if refused:
         assert "add [router] and opnsense to inventory" in out, out[-3000:]
+
+
+def test_tailnet_test_playbook_runs_the_real_plays_roles():
+    """tests/integration/tailnet.yml runs tailnet.yml's role with tailnet.yml's pre-tasks, so the integration tests
+    run what just deploy tailnet, and proxmox.yml's first play, do."""
+    (real,) = yaml.safe_load((ROOT / "tailnet.yml").read_text())
+    (test,) = yaml.safe_load((ROOT / "tests" / "integration" / "tailnet.yml").read_text())
+    assert test["roles"] == real["roles"] and test["pre_tasks"] == real["pre_tasks"]
 
 
 def test_router_test_playbook_runs_the_real_plays_roles():
@@ -1997,6 +2653,9 @@ def test_tailscale_guard_follows_the_setup(tmp_path, local_yml, guarded):
     tree = example_tree(tmp_path, local_yml)
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_guard_hosts") == guarded
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_advertise_routes") == ["192.0.2.0/24"]
+    # The policy, rendered on localhost, which sees group_vars/all alone, keeps tailnet clients from the same NAS.
+    assert resolve_on(tree, "localhost", "tailscale_policy_nas") == guarded
+    assert resolve_on(tree, "localhost", "tailscale_policy_routes") == ["192.0.2.0/24"]
 
 
 @pytest.mark.parametrize(
@@ -2009,19 +2668,28 @@ def test_tailscale_guard_follows_the_setup(tmp_path, local_yml, guarded):
 )
 def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled, routes):
     """tailscale_enabled in local.yml turns Tailscale on, the host then joining the tailnet alone, and routes without
-    it turn it on too, the host then also the subnet router; with neither, it stays off."""
+    it turn it on too, the host then also the subnet router; with neither, it stays off. The router's rule for direct
+    tailnet connections names the host's address as the Tailscale node while it is on, and none while it is off, so
+    the NAT stage turns the rule off."""
     tree = example_tree(tmp_path, local_yml)
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_enabled") is enabled
     assert resolve_on(tree, "homeserver", "proxmox_tailscale_advertise_routes") == routes
+    assert resolve_on(tree, "opnsense", "opnsense_tailscale_address") == ("192.0.2.20" if enabled else "")
 
 
 @pytest.mark.parametrize(
     ("given", "refusal"),
     [
+        # tailnet.yml, proxmox.yml's first play, refuses local.yml's setting before the role reads it.
         pytest.param(
             {"tailscale_enabled": "false"},
-            'proxmox_tailscale_enabled must be true or false, not "false"',
+            'tailscale_enabled in group_vars/all/local.yml must be true or false, not "false"',
             id="enabled-string",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_enabled": "false"},
+            'proxmox_tailscale_enabled must be true or false, not "false"',
+            id="role-enabled-string",
         ),
         pytest.param(
             {"tailscale_enabled": False},
@@ -2033,20 +2701,27 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
             "proxmox_tailscale_tags must name at least one tag",
             id="no-tag-without-routes",
         ),
+        # Given to the role itself: local.yml's routes are refused first by the policy's play (below).
         pytest.param(
-            {"tailscale_advertise_routes": "192.0.2.0/24"},
+            {"proxmox_tailscale_advertise_routes": "192.0.2.0/24"},
             "proxmox_tailscale_advertise_routes must be a list, not a string.",
             id="routes-string",
         ),
         pytest.param(
-            {"tailscale_advertise_routes": ["2001:db8::/32"]},
+            {"proxmox_tailscale_advertise_routes": ["2001:db8::/32"]},
             "IPv6 routes are not advertised",
             id="routes-ipv6",
         ),
         pytest.param(
-            {"tailscale_advertise_routes": ["192.0.2.0"]},
+            {"proxmox_tailscale_advertise_routes": ["192.0.2.0"]},
             "proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form",
             id="routes-not-cidr",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_routes": ["192.0.2.5/24"]},
+            "proxmox_tailscale_advertise_routes takes IPv4 networks in CIDR form (network/prefix length), with no host "
+            'bits set; these are not: "192.0.2.5/24".',
+            id="routes-host-bits",
         ),
         pytest.param(
             {"proxmox_tailscale_tags": []},
@@ -2078,6 +2753,53 @@ def test_tailscale_turns_on_with_its_flag_or_routes(tmp_path, local_yml, enabled
             "Each of proxmox_tailscale_guard_allow is tcp/<port> or udp/<port>",
             id="guard-port",
         ),
+        pytest.param(
+            {"proxmox_tailscale_guard_allow_from": [{"source": "192.0.2.30", "host": "192.0.2.99", "port": "tcp/445"}]},
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-unguarded-host",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_guard_allow_from": [{"source": "192.0.2.30", "host": "192.0.2.10", "port": "smb"}]},
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-port",
+        ),
+        pytest.param(
+            {
+                "proxmox_tailscale_guard_allow_from": [
+                    {"source": "192.0.2.30\n", "host": "192.0.2.10", "port": "tcp/445"}
+                ]
+            },
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-source-ends-in-a-newline",
+        ),
+        pytest.param(
+            {
+                "proxmox_tailscale_guard_allow_from": [
+                    {"source": "192.0.2.30", "host": "192.0.2.10", "port": "tcp/445", "until": "tomorrow"}
+                ]
+            },
+            "Each of proxmox_tailscale_guard_allow_from is {source, host, port}",
+            id="guard-allow-from-extra-key",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_wider": -1},
+            "proxmox_tailscale_advertise_wider must be a whole number of bits, 0 or more, not -1.",
+            id="wider-negative",
+        ),
+        pytest.param(
+            {"proxmox_tailscale_advertise_wider": 25},
+            "proxmox_tailscale_advertise_wider is 25 bits, more than the prefix length of 192.0.2.0/24",
+            id="wider-than-the-route",
+        ),
+        # proxmox.yml reads the Time Machine section too, since the guard lets a Mac's tailnet address through.
+        pytest.param(
+            {
+                "timemachine_backups": [{**MAC, "tailnet_address": "192.0.2.30"}],
+                "vault_timemachine_passwords": {"laptop": SMB_PASSWORD},
+            },
+            "timemachine_backups: laptop: tailnet_address must be the Mac's own Tailscale address",
+            id="mac-tailnet-address",
+        ),
     ],
 )
 def test_tailscale_settings_are_checked(tmp_path, given, refusal):
@@ -2087,6 +2809,138 @@ def test_tailscale_settings_are_checked(tmp_path, given, refusal):
     rc, out = argspec_pass(tree, "proxmox.yml", "-e", json.dumps(given))
     assert rc != 0, out[-3000:]
     assert refusal in out, out[-3000:]
+
+
+def test_tailnet_play_passes_its_checks(tmp_path):
+    """With Tailscale on, tailnet.yml's role validates its arguments and renders the policy, here without writing it;
+    without Tailscale the play says why and ends before the role."""
+    rc, out = argspec_pass(example_tree(tmp_path / "on", EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML), "tailnet.yml")
+    assert rc == 0 and out.count("Validating arguments against arg spec 'main'") == 1, out[-3000:]
+    assert POLICY_CHECK in out and POLICY_SKIPPED not in out, out[-3000:]
+    rc, out = argspec_pass(example_tree(tmp_path / "off", EXAMPLE_LOCAL_YML), "tailnet.yml")
+    assert rc == 0 and POLICY_SKIPPED in out and POLICY_CHECK not in out, out[-3000:]
+
+
+def test_local_yml_s_routes_are_refused_first_by_the_policy_s_play(tmp_path):
+    """Every route the host's play refuses, the policy's play, proxmox.yml's first, refuses first: a policy is never
+    rendered, or written to the tailnet, for a route the host cannot advertise."""
+    netmask = "192.0.2.0/" + ".".join(["255"] * 3 + ["0"])
+    routes = ["192.0.2.20", netmask, " 192.0.2.0/24", "192.0.2.0/024", "192.0.2.5/24"]
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + TAILSCALE_LOCAL_YML)
+    rc, out = argspec_pass(tree, "proxmox.yml", "-e", json.dumps({"tailscale_advertise_routes": routes}))
+    assert rc != 0 and POLICY_CHECK in out, out[-3000:]
+    assert "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form" in out, out[-3000:]
+    assert all(json.dumps(route).replace('"', '\\"') in out for route in routes), out[-3000:]
+    assert TAILSCALE_CHECK not in out, "the host's play never starts"
+
+
+@pytest.mark.parametrize(
+    ("tailscale", "given", "refusal"),
+    [
+        pytest.param(
+            True,
+            {"tailscale_login": ""},
+            "Tailscale is on, but group_vars/all/local.yml gives no tailscale_login",
+            id="no-login",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_login": "you at example.com"},
+            "tailscale_login in group_vars/all/local.yml must be your Tailscale login",
+            id="login",
+        ),
+        pytest.param(
+            False,
+            {"tailscale_login": "you@example.com"},
+            "sets tailscale_login but neither tailscale_enabled nor tailscale_advertise_routes, so Tailscale is off",
+            id="login-without-tailscale",
+        ),
+        pytest.param(
+            False,
+            {"tailscale_policy_extra": {"groups": {}}},
+            "sets tailscale_policy_extra but neither tailscale_enabled nor tailscale_advertise_routes",
+            id="extra-without-tailscale",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": "192.0.2.0/24"},
+            'tailscale_policy_routes must be a list, not "192.0.2.0/24".',
+            id="routes-string",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": ["2001:db8::/32"]},
+            "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form",
+            id="routes-ipv6",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_advertise_routes": ["192.0.2.0"]},
+            "tailscale_policy_routes takes the LAN's IPv4 networks in CIDR form, with no host bits set (192.0.2.0/24); "
+            'these are not: "192.0.2.0".',
+            id="routes-not-cidr",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_extra": {"TagOwners": {"tag:homeserver": []}}},
+            "tailscale_policy_extra names TagOwners, which Tailscale may read as tagOwners",
+            id="extra-in-another-case",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_extra": {"tagOwners": {"tag:homeserver": []}}},
+            "tailscale_policy_extra sets tagOwners tag:homeserver, which the project's entries set to",
+            id="extra-replaces-the-base",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_dir": "policy"},
+            "tailscale_policy_dir must be an absolute path, or begin with ~/",
+            id="relative-dir",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_dir": "{{ playbook_dir }}/.policy"},
+            "tailscale_policy_dir must be outside the repository",
+            id="dir-in-the-repository",
+        ),
+        pytest.param(
+            True,
+            {"vault_tailscale_policy_client_id": "id-without-its-secret"},
+            "The vault gives one of vault_tailscale_policy_client_id and vault_tailscale_policy_client_secret",
+            id="half-a-client",
+        ),
+        pytest.param(
+            True,
+            {"tailscale_policy_restore": "latest"},
+            "tailscale_policy_restore writes a backup back through Tailscale's API, which needs the policy client",
+            id="restore-without-a-client",
+        ),
+        pytest.param(
+            True,
+            {
+                "vault_tailscale_policy_client_id": "id",
+                "vault_tailscale_policy_client_secret": "secret",
+                "tailscale_policy_api": "http://api.tailscale.com/api/v2",
+            },
+            "tailscale_policy_api must be Tailscale's API over HTTPS",
+            id="api-over-http",
+        ),
+    ],
+)
+def test_tailnet_settings_are_checked(tmp_path, tailscale, given, refusal):
+    """Each setting the policy cannot use stops tailnet.yml, and so proxmox.yml, with its own sentence, before
+    anything is written."""
+    tree = example_tree(tmp_path, EXAMPLE_LOCAL_YML + (TAILSCALE_LOCAL_YML if tailscale else ""))
+    rc, out = argspec_pass(tree, "tailnet.yml", "-e", json.dumps(given))
+    assert rc != 0 and refusal in out, out[-3000:]
+
+
+def test_tailscale_turned_off_keeps_its_login(tmp_path):
+    """tailscale_enabled: false turns Tailscale off on purpose, so the login it keeps is no misspelling."""
+    given = {"tailscale_enabled": False, "tailscale_advertise_routes": [], "tailscale_login": "you@example.com"}
+    rc, out = argspec_pass(example_tree(tmp_path, EXAMPLE_LOCAL_YML), "tailnet.yml", "-e", json.dumps(given))
+    assert rc == 0 and POLICY_SKIPPED in out and "tailscale_enabled is false in" in out, out[-3000:]
 
 
 # ------------------------------------------------------------------------------------------ Home Assistant ---
@@ -2200,15 +3054,17 @@ STATUS_SETUPS = [
     pytest.param(example_without_kubernetes(), HAOS_ONLY_ARGS, id="nas"),
     pytest.param(PROXMOX_ONLY_CLUSTER_LOCAL_YML, CLUSTER_ARGS, id="proxmox-only-cluster"),
     pytest.param(PROXMOX_ONLY_LOCAL_YML, (), id="proxmox-only"),
+    pytest.param(PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, (), id="proxmox-only-router"),
 ]
 
 
 @pytest.mark.parametrize(("local_yml", "extra"), STATUS_SETUPS)
 def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
     """just status passes roles/status's checks with the tracked configuration and the sections it names, in each setup:
-    the main entry point's on the Proxmox host, the cluster's host and the NAS's (which read nothing without a cluster
-    or a NAS), roles/truenas's status entry point's on the NAS's when there is one, the report's on the controller."""
-    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas "}))
+    the main entry point's on the Proxmox host, the cluster's host, the NAS's and the router's (which read nothing
+    without a cluster, a NAS or a router), roles/truenas's status entry point's on the NAS's and roles/opnsense's on
+    the router's when there is one, the report's on the controller."""
+    types = ("-e", json.dumps({"types": " vms,, storage,apps,nas,router "}))
     rc, out = argspec_pass(example_tree(tmp_path, local_yml), "status.yml", *extra, *types)
     assert rc == 0, out[-3000:]
 
@@ -2219,18 +3075,32 @@ def test_status_passes_the_argument_specs(tmp_path, local_yml, extra):
             for host in re.findall(r"^ok: \[([^\]]+)\]", section.split("TASK [", 1)[0], re.M)
         }
 
-    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas"}, out[-3000:]
+    assert validated("main") == {"homeserver", "homeserver-k8s", "truenas", "opnsense"}, out[-3000:]
     nas = local_yml is None or "truenas_static_address" in (local_yml or "")
-    assert validated("status") == ({"truenas"} if nas else set()), out[-3000:]
+    router = "opnsense_address" in (local_yml or "")
+    expected = ({"truenas"} if nas else set()) | ({"opnsense"} if router else set())
+    assert validated("status") == expected, out[-3000:]
     assert out.count("Validating arguments against arg spec 'report'") == 1, out[-3000:]
+
+
+def test_status_commands_name_every_command_the_report_raises():
+    """Each thing to do the report raises takes its command from status_commands (group_vars/all/status.yml) by key: a
+    key the filter asks for that the group_vars lack leaves its item without a command, and one the group_vars give
+    that no item asks for is a command no one sees."""
+    source = (ROOT / "roles" / "status" / "filter_plugins" / "status.py").read_text()
+    raised = set(re.findall(r'commands\.get\("([a-z_]+)"', source))
+    # And by BACKUP_WORDS, whose "command" and "quota" each kind of backup to the NAS hands commands.get.
+    raised |= set(re.findall(r'"(?:command|quota)": "([a-z_]+)"', source))
+    given = set(yaml.safe_load((ROOT / "group_vars" / "all" / "status.yml").read_text())["status_commands"])
+    assert raised and raised == given, (sorted(raised - given), sorted(given - raised))
 
 
 def test_status_refuses_a_section_it_does_not_have(tmp_path):
     types = json.dumps({"types": "vms,disks"})
     rc, out = argspec_pass(example_tree(tmp_path), "status.yml", *CLUSTER_ARGS, "-e", types)
     assert rc != 0, out[-3000:]
-    message = "The report has no section disks: its sections are admin, vms, nas, storage, cluster, apps, tailscale, "
-    message += "backups."
+    message = "The report has no section disks: its sections are admin, vms, nas, router, storage, cluster, apps, "
+    message += "tailscale, backups."
     assert message in out, out[-3000:]
 
 
@@ -2248,28 +3118,37 @@ def test_status_refuses_a_kept_upgrade_answer_at_a_relative_path(tmp_path):
     assert rc != 0 and "status_upgrades_kept_file must be an absolute path, or empty." in out, out[-3000:]
 
 
+def reading_play_hosts(play, groups):
+    """status.yml's reading play's host pattern, rendered for an inventory with `groups`, as its parts."""
+    return jinja2.Template(play["hosts"]).render(groups={group: [] for group in groups}).split(":")
+
+
 @pytest.mark.parametrize(("local_yml", "source"), [(None, "nas"), (PROXMOX_ONLY_LOCAL_YML, "")])
 def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source):
     """just status reads the NAS through roles/truenas's status entry point, with the NAS play's own connection
     settings (the static address, then the bootstrap one; the pinned certificate), and only with a NAS; it judges each
-    Time Machine share by local.yml's Macs, each service by the NAS play's configuration, and each NFS client by the
-    machines local.yml gives addresses."""
+    Time Machine share by local.yml's Macs, each PC's share by its PCs, each service by the NAS play's configuration,
+    and each NFS client by the machines local.yml gives addresses."""
     tree = example_tree(tmp_path, local_yml)
     names = (
-        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address}"
+        "{'status_source': status_source, 'truenas_api_hosts': truenas_api_hosts, 'static': status_nas_static_address,"
+        " 'veeam': truenas_status_veeam_shares}"
     )
     found = resolve_on(tree, "truenas", names)
     assert found["status_source"] == source
+    assert found["veeam"] == [], "no PC, no file read"
     if source:
         assert found["truenas_api_hosts"] == ["192.0.2.10", "192.0.2.50"]
     # The NAS's static address, the first it is tried at, which status compares with the one that answered.
     assert found["static"] == ("192.0.2.10" if source else "")
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
-    assert "nas" in play["hosts"].split(":")
+    assert "nas" in reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"])
     imports = [t for t in play["pre_tasks"] if "ansible.builtin.import_role" in t]
     assert [t["ansible.builtin.import_role"] for t in imports] == [
         {"name": "truenas", "tasks_from": "status"},
+        {"name": "opnsense", "tasks_from": "status"},
         {"name": "proxmox_tailscale", "tasks_from": "status"},
+        {"name": "tailscale_policy", "tasks_from": "status"},
     ]
     # Only with a NAS, and only when a section shown needs it.
     assert imports[0]["when"] == ["'nas' in group_names and nas_present", "'nas' in status_types | status_sources"]
@@ -2284,6 +3163,15 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
         found = resolve_on(tree, "truenas", names, "-e", json.dumps({"timemachine_backups": macs}))
         assert found["macs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in found["shares"]]
         assert [mac["share"] for mac in found["macs"]] == ["tm-laptop", "tm-desk", "tm-old"]
+        # Each PC likewise, beside a Mac, and the read handed its share by name, since TrueNAS cannot tell a PC's
+        # share from any other plain share.
+        pcs = [PC, {**PC, "name": "office", "uid": 3202, "retired": True}]
+        names = "{'pcs': status_nas_pcs, 'shares': truenas_smb_shares, 'veeam': truenas_status_veeam_shares}"
+        given = {"windows_backups": pcs, "timemachine_backups": [MAC]}
+        found = resolve_on(tree, "truenas", names, "-e", json.dumps(given))
+        handed = [s for s in found["shares"] if s["purpose"] == "DEFAULT_SHARE"]
+        assert found["pcs"] == [{"share": s["name"], "retired": not s["enabled"]} for s in handed]
+        assert [pc["share"] for pc in found["pcs"]] == found["veeam"] == ["wb-desktop", "wb-office"]
     # The services as the NAS play keeps them, SMB's as its SMB stage does, without a Mac and with one; and the
     # machines of this setup by address, by which the report names who has the NFS shares mounted.
     names = "{'services': status_nas_services, 'truenas': truenas_services, 'known': status_nas_known_clients}"
@@ -2296,26 +3184,89 @@ def test_status_reads_the_nas_as_its_play_reaches_it(tmp_path, local_yml, source
 
 
 @pytest.mark.parametrize(
-    ("more", "enabled"),
-    [("", False), ("tailscale_enabled: true\n", True), ("tailscale_advertise_routes: [192.0.2.0/24]\n", True)],
-    ids=["off", "host-only", "routes"],
+    ("local_yml", "source", "dhcp"),
+    [
+        (PROXMOX_ONLY_LOCAL_YML, "", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML, "router", False),
+        (PROXMOX_ONLY_LOCAL_YML + ROUTER_LOCAL_YML + DHCP_LOCAL_YML, "router", True),
+    ],
+    ids=["no-router", "router", "router-dhcp"],
 )
-def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled):
+def test_status_reads_the_router_as_its_play_reaches_it(tmp_path, local_yml, source, dhcp):
+    """just status reads the router through roles/opnsense's status entry point, with the router play's own connection
+    settings (the address, the pinned certificate), only with a router and only when a section shown needs it; it
+    judges the DHCP's service and leases only when the setup gives the LAN's DHCP to the router, and its release
+    against the series roles/opnsense was tested on, the role's own default, which the play's import brings in."""
+    tree = example_tree(tmp_path, local_yml)
+    names = "{'source': status_source, 'dhcp': status_router_dhcp, 'host': opnsense_api_host}"
+    found = resolve_on(tree, "opnsense", names)
+    assert found == {"source": source, "dhcp": dhcp, "host": "192.0.2.1" if source else ""}
+    play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas", "router"]) == [
+        "proxmox",
+        "kubernetes",
+        "nas",
+        "router",
+    ]
+    # An inventory made before the router group has none, and the pattern leaves it out rather than have Ansible warn.
+    assert reading_play_hosts(play, ["proxmox", "kubernetes", "nas"]) == ["proxmox", "kubernetes", "nas"]
+    (read,) = [t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "opnsense"]
+    assert read["ansible.builtin.import_role"] == {"name": "opnsense", "tasks_from": "status"}
+    assert read["when"] == ["'router' in group_names and router_present", "'router' in status_types | status_sources"]
+    # The router play's guards, as status.yml asserts the NAS's and the cluster's.
+    assert any("router_settings_error" in str(t.get("ansible.builtin.assert", {})) for t in play["pre_tasks"])
+    router_vars = yaml.safe_load((ROOT / "group_vars" / "router" / "status.yml").read_text())
+    assert "opnsense_status" in router_vars["status_router_state"]
+    assert "opnsense_tested_series" in router_vars["status_router_series"]
+    # The reserved machines go to the read with their MACs, which it alone sees, and the report never.
+    (task,) = yaml.safe_load((ROOT / "roles" / "opnsense" / "tasks" / "status.yml").read_text())
+    assert task["failed_when"] is False and task["register"] == "opnsense_status"
+    assert "opnsense_dhcp" in task["opnsense_status"]["reserved"]
+
+
+@pytest.mark.parametrize(
+    ("more", "enabled", "port"),
+    [
+        ("", False, 0),
+        ("tailscale_enabled: true\n", True, 0),
+        ("tailscale_advertise_routes: [192.0.2.0/24]\n", True, 0),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\n", True, 41641),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\ntailscale_port: 41642\n", True, 41642),
+        (ROUTER_LOCAL_YML + "tailscale_enabled: true\nopnsense_tailscale_direct: false\n", True, 0),
+        (ROUTER_LOCAL_YML, False, 0),
+    ],
+    ids=["off", "host-only", "routes", "router", "router-own-port", "router-direct-off", "router-tailscale-off"],
+)
+def test_status_reads_tailscale_as_the_proxmox_play_keeps_it(tmp_path, more, enabled, port):
     """just status reads the Proxmox host's Tailscale through roles/proxmox_tailscale's status entry point, with the
-    variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on."""
+    variables proxmox.yml gives the role (group_vars/proxmox/tailscale.yml), and only when the setup turns it on; then
+    the tailnet's policy through roles/tailscale_policy's, which the host's Tailscale carries to the report. The port
+    tailscaled must listen on is tailscale_port only while the router keeps its rule for direct tailnet connections (a
+    managed router, Tailscale on and opnsense_tailscale_direct): otherwise no rule names one, 0, and neither the host's
+    play nor just status compares it."""
     tree = example_tree(tmp_path, PROXMOX_ONLY_LOCAL_YML + more)
-    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags}"
-    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"]}
+    names = "{'enabled': proxmox_tailscale_enabled, 'tags': proxmox_tailscale_tags, 'port': proxmox_tailscale_port}"
+    assert resolve_on(tree, "homeserver", names) == {"enabled": enabled, "tags": ["tag:homeserver"], "port": port}
     play = next(p for p in yaml.safe_load((ROOT / "status.yml").read_text()) if p["name"] == "Read the machines")
     reads = next(
         t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "proxmox_tailscale"
     )
-    assert reads["when"] == [
-        "'proxmox' in group_names and proxmox_tailscale_enabled is true",
-        "'tailscale' in status_types | status_sources",
-    ]
-    proxmox_vars = yaml.safe_load((ROOT / "group_vars" / "proxmox" / "status.yml").read_text())
-    assert proxmox_vars["status_tailscale_state"] == "{{ proxmox_tailscale_status_state | default({}) }}"
+    policy = next(
+        t for t in play["pre_tasks"] if t.get("ansible.builtin.import_role", {}).get("name") == "tailscale_policy"
+    )
+    for task in (reads, policy):
+        assert task["when"] == [
+            "'proxmox' in group_names and proxmox_tailscale_enabled is true",
+            "'tailscale' in status_types | status_sources",
+        ]
+    # The policy under the node's state, and nothing when Tailscale is off or the policy was not read.
+    node, said = {"installed": True}, {"state": "render", "path": "~/.tailscale/homeserver/2d459f9e8eb3/policy.hujson"}
+    for given, expected in [
+        ({"proxmox_tailscale_status_state": node, "tailscale_policy_status_state": said}, node | {"policy": said}),
+        ({"proxmox_tailscale_status_state": node}, node),
+        ({"tailscale_policy_status_state": said}, {}),
+    ]:
+        assert resolve_on(tree, "homeserver", "status_tailscale_state", "-e", json.dumps(given)) == expected
     admin = resolve_on(tree, "homeserver", "status_admin")
     assert admin[0] == {"name": "Proxmox VE", "url": "https://192.0.2.20:8006", "tailscale_node": True}
 

@@ -156,7 +156,10 @@ From a VM backup, preferably: `scripts/runbooks/vm-restore.md`. From a snapshot 
 `talosctl bootstrap --recover-from=<file>` on a control plane whose etcd waits to be bootstrapped (`Preparing`),
 installed and configured, as after a reinstall; on a running node, wipe etcd's partition alone first, as
 `scripts/runbooks/dead-worker.md` says, which also warns that the snapshot's age is the point every Kubernetes
-object goes back to. Snapshots come only from `just etcd-snapshot` and the start of every `just talos-upgrade`.
+object goes back to. Either way, once the API answers (`kubectl get --raw /readyz`), reboot the worker
+(`talosctl reboot -n <worker address>`): what ran on it all along does not notice that the cluster went back, and its
+pods cannot reach the API until it restarts (`dead-worker.md`). Snapshots come only from `just etcd-snapshot` and the
+start of every `just talos-upgrade`.
 A corrupt database is the exception to preferring a backup, since every backup taken after it broke holds it too:
 `dead-worker.md`, "A corrupt etcd database", repairs it instead.
 
@@ -165,6 +168,42 @@ A corrupt database is the exception to preferring a backup, since every backup t
 `proxmox_vm` keeps every node's CD-ROM on the current Talos ISO and never ejects it: a node whose system disk is
 wiped reaches maintenance mode only from it. The boot order puts the system disk first, so an installed node
 never boots it. Old ISOs stay in `local` until removed by hand; the Proxmox play lists the ones no VM uses.
+
+**When the Image Factory's ISO no longer matches `kubernetes_iso_sha256`.** The Factory publishes no checksum, and it
+builds an image again now and then: v1.14.4's base ISO was rebuilt on 2026-11-01, after it was pinned, and again
+after Image Factory v1.9.0 (2026-12-10). A rebuild stamps its build time into the archive of extensions it appends to
+the initramfs, so the ISO's SHA-256 changes though nothing it boots does. A host that holds the ISO keeps it, since the
+role downloads only a missing file, but every new download fails with a checksum mismatch. Before moving the pin,
+compare the Factory's ISO with the copy in use:
+
+```bash
+iso=talos-<version>-<first 8 of the schematic>-metal-amd64.iso
+iso_path=$(ssh <proxmox host> pvesm path <kubernetes_iso_storage>:iso/$iso)  # not path=, which is zsh's PATH
+scp "<proxmox host>:$iso_path" in-use.iso
+curl -fLo factory.iso "https://factory.talos.dev/image/<schematic>/<version>/metal-amd64.iso"
+cmp -l in-use.iso factory.iso | wc -l
+sha256sum in-use.iso factory.iso
+```
+
+A rebuild changes a few dozen bytes: 30 for the base schematic's v1.14.4 ISO, the same 10 in each copy of the
+initramfs (`/boot/initramfs.xz`, the one inside `/EFI/Linux/Talos-<version>.efi`, and the one in the EFI system
+partition's image), six digits of the build time in a cpio header and the checksum of the zstd frame around it. The
+in-use copy's SHA-256 is then the old pin and the Factory's the new one.
+
+A Factory release can also change the ISO's GRUB for BIOS boot, which comes from its own tools: after v1.9.0 every
+byte of the compressed `/boot/grub/i386-pc/normal.mod` changed, 44,497 of the 44,569 that differed. The nodes boot
+UEFI (`bios: ovmf`), which starts systemd-boot and the Talos image under `/EFI` and never runs GRUB's BIOS modules, so
+that is a rebuild too when the files that differ are the initramfs and the image that carries it, each by a dozen bytes
+(the build time's digits, some 800 KiB from the end, and the checksum after them), and modules under
+`/boot/grub/i386-pc`:
+
+```bash
+mkdir a b && bsdtar -xf in-use.iso -C a && bsdtar -xf factory.iso -C b  # macOS's tar; on Linux, libarchive-tools
+diff -rq a b
+for f in boot/initramfs.xz EFI/Linux/Talos-<version>.efi; do cmp -l a/$f b/$f | wc -l; done
+```
+
+Anything more is another build: find out why before moving the pin.
 
 ## Syncing a branch other than main
 

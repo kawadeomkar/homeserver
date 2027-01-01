@@ -208,7 +208,10 @@ current Talos ISO, so a node whose system disk is wiped reaches maintenance mode
 The ISO is downloaded from the Image Factory to `kubernetes_iso_storage` (`local`, or `local-btrfs` on a BTRFS
 install, which `local.yml` names). Its file name carries the Talos version and the schematic, so a new pin is a new
 file; the old one stays until removed by hand, which the role's report suggests once no VM uses it. Its `sha256` is
-the pin `kubernetes_iso_sha256`: the role requires one of every ISO, and the Image Factory publishes no checksum.
+the pin `kubernetes_iso_sha256`: the role requires one of every ISO, and the Image Factory publishes no checksum. The
+Factory sometimes builds an ISO again, which changes its SHA-256 though not what it boots: a host keeps the copy it
+holds, and the refusal of a new download points to `scripts/runbooks/talos.md` ("The ISO"), which says how to check a
+rebuild before the pin moves.
 
 With `local.yml`'s `kubernetes_gpu_mapping`, the id of a Proxmox PCI resource mapping made by hand
 (`scripts/runbooks/gpu.md`), the worker (`kubernetes_data_node`) gets `hostpci0` with that mapping (PCIe). On a

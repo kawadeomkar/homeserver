@@ -1,0 +1,11 @@
+---
+# just contracts (contracts.yml, roles/contracts) on the router: its API, reached as roles/opnsense reaches it
+# (connection.yml), its certificate pinned by local.yml. Without a router it reads nothing.
+contracts_system: "{{ 'router' if router_present else '' }}"
+contracts_connection:
+  hosts: ["{{ opnsense_api_host }}"]
+  port: "{{ opnsense_api_port | default(443) }}"
+  key: "{{ opnsense_api_key }}"
+  secret: "{{ opnsense_api_secret }}"
+  validate_certs: "{{ opnsense_validate_certs | default(false) }}"
+  cert_sha256: "{{ opnsense_api_cert_sha256 | default('', true) }}"

@@ -13,15 +13,16 @@ audit of the tree before the cluster was built.
 
 ## The network
 
-- [ ] Reserve every node's address in the router's DHCP, for its MAC (`kubernetes_node_macs`): the NAS's exports
-      trust the worker's address, so a device that leases it reads the cluster's shares as root
-- [ ] Reserve Home Assistant's address for its MAC (`haos_mac`), with the hostname `homeassistant`, and point
-      `haos_url` at that name (`scripts/runbooks/haos.md`)
+- [ ] Hand the LAN's DHCP to `roles/opnsense` (`scripts/runbooks/opnsense.md`, section 8): the takeover from ISC's
+      reserves every node's address for its MAC, the NAS's and the Proxmox host's too, and names Home Assistant,
+      since the NAS's exports trust the worker's address and a device that leases it reads the cluster's shares as
+      root. Then point `haos_url` at `homeassistant.lan.internal` if you want the name
 - [ ] A servers VLAN for the NAS, the Proxmox host and the nodes, which the IoT and Wi-Fi devices cannot reach: NFS
       with sec=sys trusts addresses, and the nightly VM backups on the NAS hold the cluster's keys and etcd
       (CLAUDE.md, Landmines). Then narrow `kubernetes_ingress_allowed_range` to the clients' VLAN, and let the clients'
-      VLAN reach the NAS on tcp/445 for Time Machine: Bonjour stops at the VLAN's edge, so a Mac then adds its disk by
-      address (`smb://tm-<name>@<nas>/tm-<name>`), or the router repeats mDNS
+      VLAN reach the NAS on tcp/445 for Time Machine and the PCs' backups: Bonjour stops at the VLAN's edge, so a Mac
+      then adds its disk by address (`smb://tm-<name>@<nas>/tm-<name>`), or the router repeats mDNS; a PC's Veeam job
+      names the share by address or name already
 
 ## CI
 
@@ -59,11 +60,22 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
          Ethernet, then one automatic backup.
       4. Over the first months, the snapshots' share of each Mac's quota (`just status nas`).
 - [ ] A local disk of 1 TB or more for each Mac, as Time Machine's second destination beside the NAS
-- [ ] When the router takes over Tailscale (`docs/WIREGUARD-PLAN.md`), each Time Machine share's
-      `hostsdeny: [proxmox_address]` (`group_vars/nas/timemachine.yml`) no longer names the address tailnet clients
-      come from: replace it with an allow list of the LAN except the router's masquerading address
-      (`hostsallow: ['<LAN> EXCEPT <address>']`, from `local.yml`'s variables), and check what routed WireGuard
-      clients arrive as
+- [ ] Back the Windows PCs up to the NAS with Veeam Agent (`scripts/runbooks/windowsbackup.md`). In order:
+      1. Each PC in `local.yml`'s `windows_backups` and its SMB password in the vault, then `just check truenas`, and
+         `just deploy truenas` twice; the second changes nothing.
+      2. The PC's own steps in the runbook: Veeam Agent installed, its job with encryption on and done before 06:00,
+         the first backup on Ethernet, and the recovery media booted once.
+      3. After the first month, the snapshots' share of each PC's quota (`just status nas`), and the snapshots kept
+         longer or shorter to fit.
+- [ ] When the router takes over Tailscale (`docs/WIREGUARD-PLAN.md`), each Time Machine and Windows backup share's
+      `hostsdeny: [proxmox_address]` (`group_vars/nas/timemachine.yml`, `group_vars/nas/windowsbackup.yml`) no longer
+      names the address tailnet clients come from: replace it with an allow list of the LAN except the router's
+      masquerading address (`hostsallow: ['<LAN> EXCEPT <address>']`, from `local.yml`'s variables), and check what
+      routed WireGuard clients arrive as. A Mac that backs up over the tailnet (`tailnet_address`) arrives as the
+      router's address too: its share accepts it, the tailnet policy's grant from the Mac's address alone keeps other
+      tailnet clients off its SMB (pf never sees `os-tailscale`'s netstack traffic, so the Proxmox host's guard,
+      `proxmox_tailscale_guard_allow_from`, has no counterpart), and the router advertises the LAN one bit wider, as
+      the host does (`roles/proxmox_tailscale/README.md`, "When Tailscale moves to the router")
 
 - [ ] Recreate the home NAS's redundant pool under its class name, `persistent`. It is still called by its
       old hardware name, so until then `local.yml` must set `truenas_pool_persistent` to that name, or every
@@ -90,9 +102,9 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
 - [ ] Automate recovery of a degraded pool. `roles/truenas` imports only ONLINE pools, so after a disk
       failure in the RAIDZ1 pool it stops, and replacing the disk and resilvering has no Ansible path yet
       (see `scripts/runbooks/REBUILD.md`)
-- [ ] Move the router's DHCP dynamic range off the addresses the servers use. The NAS and the Proxmox host
-      are now reserved in DHCP (OPNsense Dnsmasq host entries), but the range still overlaps server
-      addresses, which is how the NAS's first-choice static address turned out to be taken
+- [ ] After the takeover, move the LAN's pool off the addresses the servers use (`router_dhcp_range`, then
+      `just deploy router`): the takeover keeps ISC's range, which overlaps server addresses, which is how the
+      NAS's first-choice static address turned out to be taken
 - [ ] Run the VM-restore drill (`scripts/runbooks/vm-restore.md`) once the cluster's VMs exist and the first
       nightly backup has run, and again after any change to the backup job
 - [ ] Measure synchronous write speed on the persistent storage (`fio` with `fsync=1`). The pool's
@@ -138,8 +150,8 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
 - [ ] Pick a quota for `claude-on-proxmox-ephemeral` (`quota` on its `vm_storage_consumers` entry, in bytes or
       with a binary suffix such as `200G`); the parent's 1 TiB applies meanwhile
 - [ ] Turn on remote access through the host's Tailscale (`scripts/runbooks/tailscale.md`):
-      - the tailnet's policy first, its allow-all rule deleted and its tests passing (with routes, the NAS limited
-        to tcp/443);
+      - the tailnet's policy first: `tailscale_login` in `local.yml`, `just check tailnet`, and the file it writes
+        pasted into the admin console in place of the allow-all policy, its tests passing;
       - with routes, split DNS;
       - two-factor for `root@pam`;
       - a one-off tagged key in the vault, and `tailscale_enabled` (and, for the subnet router,
@@ -154,14 +166,6 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
       `Conflicts=`, which only systemd's documentation vouches for: `systemctl start nftables` must stop tailscaled
       before the flush (`journalctl -u tailscaled -u nftables -n 20` shows tailscaled stopping first); then
       `systemctl stop nftables`, and `just deploy proxmox` brings the guard and tailscaled back
-- [ ] A `just` recipe that prints the tailnet's policy for this setup as JSON, to copy and paste into the admin
-      console's Access controls: section 1 of `scripts/runbooks/tailscale.md` rendered from `local.yml` (the LAN's
-      prefix from `tailscale_advertise_routes`, the NAS's addresses, the Proxmox host's, the tag from
-      `proxmox_tailscale_tags`), with or without a NAS, and its `tests` with the owner's login (asked for, or a
-      `local.yml` setting). The console saves the whole policy at once, so the output says which sections to merge
-      into a policy that already has others, such as another project's tags and grants (`claude-on-proxmox`'s
-      `tag:claude-vm`), rather than replace it. The runbook's section 1 then points at the target instead of its
-      placeholder JSON
 
 ## Bringing the apps up
 

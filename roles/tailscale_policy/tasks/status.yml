@@ -1,0 +1,85 @@
+---
+# Read-only, for just status (status.yml, roles/status): the tailnet's live policy beside what this configuration
+# renders, and the console's lock, in tailscale_policy_status_state (filter_plugins/tailscale_policy.py's
+# tailscale_policy_status), and never an error. Read from this machine, whichever host imports it, with a
+# policy_file:read token, which can neither write the policy nor turn its lock. Without the policy client nothing is
+# read: the state says the policy is rendered only, for the owner to paste. Every task that holds the secret, the
+# token or the policy is no_log, since uri does not mask headers.
+
+# The path as local.yml gives it, ~ and all, which reads shorter than the path it expands to. A directory another
+# setup's file claims holds that setup's policy, never this one's to paste: the state says local.yml does not render,
+# with the role's refusal, as the write's state leaves out that directory's backups.
+- name: status | Say the policy is rendered only
+  ansible.builtin.set_fact:
+    tailscale_policy_status_state: >-
+      {{ {'state': 'invalid', 'why': tailscale_policy_claim_error} if tailscale_policy_claim_error else
+         {'state': 'render',
+          'path': (tailscale_policy_dir | string | trim | regex_replace('/+$', '')) ~ '/policy.hujson'} }}
+  when: not tailscale_policy_writes
+
+- name: status | Read the tailnet's policy and its lock
+  when: tailscale_policy_writes
+  delegate_to: localhost
+  vars:
+    _tailscale_policy_auth: "Bearer {{ _tailscale_policy_status_token.json.access_token | default('') }}"
+    _tailscale_policy_token_error: "{{ _tailscale_policy_status_token | tailscale_policy_api_error('token') }}"
+  block:
+    - name: status | Ask Tailscale for a token that only reads
+      ansible.builtin.uri:
+        url: "{{ tailscale_policy_api }}/oauth/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: "{{ tailscale_policy_client_id | string | trim }}"
+          client_secret: "{{ tailscale_policy_client_secret }}"
+          grant_type: client_credentials
+          scope: policy_file:read
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_status_token
+
+    - name: status | Read the live policy, as Tailscale keeps it
+      ansible.builtin.uri:
+        url: "{{ tailscale_policy_api }}/tailnet/-/acl"
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Accept: application/hujson
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_status_live
+      when: _tailscale_policy_token_error | length == 0
+
+    - name: status | Read the console's lock
+      ansible.builtin.uri:
+        url: "{{ tailscale_policy_api }}/tailnet/-/settings"
+        headers:
+          Authorization: "{{ _tailscale_policy_auth }}"
+          Accept: application/json
+        ca_path: "{{ tailscale_policy_api_ca or omit }}"
+        return_content: true
+      check_mode: false
+      no_log: true
+      failed_when: false
+      register: _tailscale_policy_status_settings
+      when: _tailscale_policy_token_error | length == 0 and tailscale_policy_lock | bool
+
+    # The backups' names say when this setup last wrote the policy: each is the time of the write it came before. A
+    # failed write's ends .pending, which the glob leaves out, and a directory whose setup file names another setup
+    # holds that setup's writes, which say nothing of this one's.
+    - name: status | Work out what the policy says
+      ansible.builtin.set_fact:
+        tailscale_policy_status_state: >-
+          {{ _tailscale_policy_status_token
+             | tailscale_policy_status(_tailscale_policy_status_live, _tailscale_policy_status_settings,
+                                       tailscale_policy_inputs,
+                                       query('ansible.builtin.fileglob', tailscale_policy_backups ~ '/*.hujson')
+                                       if tailscale_policy_claimed == tailscale_policy_proxmox_address | string | trim
+                                       else [],
+                                       tailscale_policy_lock | bool) }}
+      no_log: true

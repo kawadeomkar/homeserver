@@ -115,9 +115,7 @@ jobs:
 
   test:
     name: test (python ${{ matrix.python }})
-    # On Arm, as is the cluster job: free for public repositories, and the idempotence suite, which keeps every vCPU
-    # busy, takes about 40% less time there than on x64, whose runners also vary in speed by up to 1.75x from run to
-    # run. The other jobs stay on x64: they download x86-64 tools, or finish within a minute.
+    # On Arm, as the idempotence and cluster jobs are (the idempotence job says why).
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
@@ -146,13 +144,49 @@ jobs:
           VIRTUAL_ENV="$RUNNER_TEMP/venv" just install
       - name: Unit and policy tests
         run: just test unit policy
-      # Runs the roles against fake_truenas.py and fake_pve_bin; needs openssl, which the image has. The cluster
-      # job runs the rest.
-      - name: Idempotence against the TrueNAS and Proxmox fakes
-        run: just test idempotence --pytest-args='-m "not cluster"'
 
-  # The VM, backup, Talos and Flux roles against their fakes, apart from the test job's matrix: they have no Python
-  # modules of their own, so one Python, the newest, is enough, and the matrix stays within its time limit.
+  # The roles against fake_truenas.py, fake_pve_bin and the other fakes, the tests marked cluster left to the cluster
+  # job; needs openssl, which the image has. Apart from the test job, and split in shares as the cluster job is: in one
+  # job with the unit and policy tests, the suite outgrew its time limit.
+  idempotence:
+    name: idempotence (python ${{ matrix.python }}, ${{ matrix.shard }})
+    # On Arm, as is the cluster job: free for public repositories, and the idempotence suite, which keeps every vCPU
+    # busy, takes about 40% less time there than on x64, whose runners also vary in speed by up to 1.75x from run to
+    # run. The other jobs stay on x64: they download x86-64 tools, or finish within a minute.
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The test job's Pythons, for the modules that run under them here.
+        python: ["3.13", "3.14"]
+        # A share each (tests/integration/conftest.py's --shard), as in the cluster job.
+        shard: ["1/2", "2/2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Poetry
+        run: pipx install "poetry==${POETRY_VERSION}"
+      - name: Install just (checksum verified)
+        run: scripts/ci/install-just.sh
+      - name: Install the locked tooling
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" just install
+      - name: Idempotence against the fakes, this runner's share
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: just test idempotence --pytest-args="-m 'not cluster' --shard $SHARD"
+
+  # The VM, backup, Talos and Flux roles against their fakes, apart from the idempotence job's matrix: they have no
+  # Python modules of their own, so one Python, the newest, is enough.
   cluster:
     name: cluster (${{ matrix.shard }})
     runs-on: ubuntu-26.04-arm
@@ -330,7 +364,7 @@ jobs:
   ci-success:
     name: ci-success
     if: always()
-    needs: [lint, docs, test, cluster, kubernetes, leaks, workflows, dependency-review]
+    needs: [lint, docs, test, idempotence, cluster, kubernetes, leaks, workflows, dependency-review]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}

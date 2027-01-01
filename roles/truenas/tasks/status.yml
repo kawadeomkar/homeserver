@@ -16,5 +16,6 @@
     api_connect_wait: 0
     importable: false
     status: true
+    veeam_shares: "{{ truenas_status_veeam_shares }}"
   register: truenas_status
   failed_when: false

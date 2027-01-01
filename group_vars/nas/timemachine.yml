@@ -1,9 +1,9 @@
 ---
 # Time Machine on the NAS, from local.yml's timemachine_backups (group_vars/all/timemachine.yml): for each Mac a dataset,
-# a weekly snapshot task, an SMB-only login, its directory's owner and a Time Machine share, all tm-<name> or <name>, and
-# the SMB service, which roles/truenas's SMB stage starts after checking that no SMB login it does not list exists.
-# Everything here is empty without a Mac, so the stage does nothing but keep the SMB service stopped.
-# group_vars/nas/truenas.yml takes the datasets, the snapshot tasks and the announcements in.
+# a weekly snapshot task, an SMB-only login, its directory's owner and a Time Machine share, all tm-<name> or <name>.
+# Everything here is empty without a Mac. group_vars/nas/truenas.yml takes the datasets, the snapshot tasks and the
+# announcements in, and group_vars/nas/smb.yml the logins, passwords, owners and shares, with the SMB settings and the
+# service they share with the Windows PCs'.
 
 # The Macs' datasets sit under one of their own on the redundant pool: a backup's history cannot be re-created.
 timemachine_dataset_root: "{{ nas_pools.persistent }}/timemachine"
@@ -47,21 +47,10 @@ truenas_snapshot_tasks_timemachine: >-
   {%- endfor -%}
   {{ out }}
 
-# The SMB service with a Mac. aapl_extensions is required for a Time Machine share. Transport encryption is required,
-# which makes signing mandatory too: the LAN is flat, and signing stops a relayed or tampered session. SMB1 and NTLMv1
-# stay off; multichannel stays off (one network path, and the setting a reported smbfs kernel panic suspected); no
-# master-browser election, which serves Windows clients. Two settings are pinned to TrueNAS's defaults, since either
-# set by hand would undo the rest unseen: auxiliary parameters (smb_options) come after encryption and NTLM in
-# smb.conf, and a group in admin_group gets Samba's override of every file's permissions, every Mac's backup included.
-truenas_smb_settings: >-
-  {{ {'aapl_extensions': true, 'encryption': 'REQUIRED', 'enable_smb1': false, 'ntlmv1_auth': false,
-      'multichannel': false, 'localmaster': false, 'smb_options': '', 'admin_group': none}
-     if timemachine_present else {} }}
-
 # A login per Mac, for SMB alone: no shell, no home. Its uid is pinned, so a reinstalled NAS that imports the pool gives
 # the files back to the same number. A retired Mac's login is closed: out of SMB, locked, its password disabled (TrueNAS
 # keeps the hash, unused).
-truenas_users: >-
+truenas_users_timemachine: >-
   {%- set out = [] -%}
   {%- for mac in timemachine_macs -%}
   {%-   set retired = mac.retired | default(false) -%}
@@ -71,19 +60,17 @@ truenas_users: >-
   {%- endfor -%}
   {{ out }}
 # Set when a login is made, and after that only when reset (scripts/runbooks/timemachine.md, rotating the password).
-truenas_user_passwords: >-
+truenas_user_passwords_timemachine: >-
   {%- set out = [] -%}
   {%- for mac in timemachine_active -%}
   {%-   set _ = out.append({'key': 'tm-' ~ mac.name,
                             'value': vault_timemachine_passwords[mac.name] | default('', true)}) -%}
   {%- endfor -%}
   {{ out | items2dict }}
-# The API key's user is a full administrator, and today an SMB login too: out of SMB before the service starts.
-truenas_api_user_smb: "{{ false if timemachine_present else none }}"
 
 # One owner and 0700 on each Mac's directory, the SMB preset's template ACL stripped: in it, every SMB login could
 # modify any Mac's backup.
-truenas_permissions: >-
+truenas_permissions_timemachine: >-
   {%- set out = [] -%}
   {%- for mac in timemachine_macs -%}
   {%-   set _ = out.append({'path': vm_storage_mount_root ~ '/' ~ timemachine_dataset_root ~ '/' ~ mac.name,
@@ -100,24 +87,23 @@ truenas_permissions: >-
 # Bonjour record, and TrueNAS would make a random one: it is derived from the Mac's name instead (a UUID5), so a share
 # a rebuilt NAS makes again is the volume the Mac knows. The share refuses the Proxmox host's address (hostsdeny),
 # which every tailnet client reaches the LAN as: Samba still answers its login, but connects it to no share, and the
-# tailnet guard keeps tcp/445 from it besides. hostsallow is pinned empty, since an allow list set by hand would
+# tailnet guard keeps tcp/445 from it besides. The share of a Mac that backs up over the tailnet (its tailnet_address,
+# group_vars/all/timemachine.yml) refuses no address: its connections away from home come from that address, and the
+# guard lets the Mac's own tailnet address alone through to tcp/445, so its login and password, as at home, are what
+# keep the rest out, the Proxmox host itself included. hostsallow is pinned empty, since an allow list set by hand would
 # override the deny list. When the router takes over Tailscale, this changes (TODO.md). A retired Mac's share is
 # disabled.
-truenas_smb_shares: >-
+truenas_smb_shares_timemachine: >-
   {%- set out = [] -%}
+  {%- set tailnet = timemachine_tailnet | map(attribute='name') | list -%}
   {%- for mac in timemachine_macs -%}
   {%-   set _ = out.append({'name': 'tm-' ~ mac.name,
                             'path': vm_storage_mount_root ~ '/' ~ timemachine_dataset_root ~ '/' ~ mac.name,
                             'purpose': 'TIMEMACHINE_SHARE', 'comment': 'Time Machine, ' ~ mac.name,
                             'enabled': not (mac.retired | default(false)),
                             'options': {'auto_snapshot': true, 'auto_dataset_creation': false,
-                                        'timemachine_quota': 0, 'hostsallow': [], 'hostsdeny': [proxmox_address],
+                                        'timemachine_quota': 0, 'hostsallow': [],
+                                        'hostsdeny': [] if mac.name in tailnet else [proxmox_address],
                                         'vuid': ('homeserver-timemachine-' ~ mac.name) | to_uuid}}) -%}
   {%- endfor -%}
   {{ out }}
-
-# The SMB service, the SMB stage's alone: started while a Mac backs up, after the stage's check that no SMB login it
-# does not list exists, and stopped otherwise, with no Mac or every Mac retired, which no check stands in the way of.
-# A login made by hand that the check names goes in local.yml's truenas_smb_closed_users, read by the role directly.
-truenas_smb_service: >-
-  {{ {'enabled': true, 'state': 'started'} if timemachine_active else {'enabled': false, 'state': 'stopped'} }}
