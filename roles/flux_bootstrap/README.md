@@ -153,6 +153,13 @@ with the media on the data volume: the keys each setup has, every value a non-em
 Talos volume the node has, and the synced path existing with everything its `kustomization.yaml` lists.
 `test_flux_is_new_enough_to_substitute_strictly` keeps the Flux release at 2.9 or later, since the role sets no
 feature gate.
+- **The Talos lab** (`tests/integration/test_talos_lab.py`, on the testing VM alone; `tests/CLAUDE.md`, "The labs") runs
+  this role after `roles/talos` against a real cluster (T1): the real operator installs, and Flux applies
+  `k8s/clusters/local` from the commit under test, served by a git server on the testing VM, until every Kustomization
+  and HelmRelease is ready and Homepage answers over HTTPS under the cluster's CA (T2), with the groups left out gone.
+  The lab replaces the one SOPS file the platform reads with its own CA under its own age key, and gives the
+  FluxInstance the git server's certificate (`spec.sync.pullSecret`) under another field manager than the role's.
+  Only the fakes cover the refusal of another path, an operator upgrade, and a group taken away from a running cluster.
 
 ## Example
 

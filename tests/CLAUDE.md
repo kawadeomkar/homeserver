@@ -50,12 +50,15 @@ wrote, for the tests that run one on a pseudo-terminal.
 ## The labs
 
 A lab is a file `tests/integration/test_*_lab.py`, marked `lab`, that boots a real product from a pinned, checksummed
-image in QEMU, on a bridge with no uplink, runs this repo's playbook or role against it and checks what the product
-then does. A fake and the role it tests can agree with each other and both be wrong; a lab is the referee that shares
-neither's assumptions. `lab_vm.py` holds what labs share (the VMs, the bridge, the checked downloads), and each lab a
-module of its own beside its tests:
+image in QEMU, on a bridge of its own inside the testing VM (the router's with no uplink; the Talos lab's masqueraded
+out for the images its cluster pulls, with every private range dropped), runs this repo's playbook or role against it
+and checks what the product then does. A fake and the role it tests can agree with each other and both be wrong; a lab
+is the referee that shares neither's assumptions. `lab_vm.py` holds what labs share (the VMs, the bridge, the checked
+downloads), and each lab a module of its own beside its tests:
 
-- the router: `test_router_lab.py` with `router_lab.py`, `router.yml`'s role against OPNsense's nano image.
+- the router: `test_router_lab.py` with `router_lab.py`, `router.yml`'s role against OPNsense's nano image;
+- the cluster: `test_talos_lab.py` with `talos_lab.py`, `roles/talos` and `roles/flux_bootstrap` through just's own
+  recipes against two nodes booted from the pinned Talos ISO, and the platform and Homepage from `k8s/` on them.
 
 `just test lab` runs every lab, one after another, on **the testing VM only**: it refuses a machine without `/dev/kvm`.
 One lab alone is `pytest tests/integration/test_router_lab.py --lab -x -v -s`; an option for a lab goes through just in

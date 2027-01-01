@@ -54,3 +54,12 @@ release's `OPNsense-<release>-checksums-amd64.sha256` on `pkg.opnsense.org`, in 
 it with `opnsense_tested_series` (`roles/opnsense/defaults/main.yml`), when a new series is tested: within a series the
 lab updates the image itself, so a hotfix release needs no bump. Its cache on the testing VM, `~/.cache/router-lab`, is
 keyed by the image's checksum.
+
+## The lab cluster
+
+In `tests/integration/talos_lab.py`, bumped with the Talos pins: `PREVIOUS_TALOS`, the patch release before
+`talos_version` within its minor, with `PREVIOUS_INSTALLER_DIGEST`, the base schematic's installer at that release (its
+line in `talos_installer_digests` until the bump drops it), and `PREVIOUS_KUBERNETES`, the one before
+`talos_kubernetes_version`: the lab builds its cluster at these for `just talos-upgrade` to move. And the tools the
+testing VM lacks: kubectl (`https://dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256`), within one minor of
+the cluster's Kubernetes, and sops (its release's `sops-v<version>.checksums.txt`).

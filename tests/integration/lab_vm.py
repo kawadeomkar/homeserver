@@ -1,8 +1,9 @@
 """What the labs share: QEMU VMs on a bridge inside the testing VM (tests/CLAUDE.md, "The labs").
 
 A lab boots a real product from a pinned, checksummed image and runs this repo's roles against it. Everything here runs
-on the testing VM (~/.claude/tools/test-vm.sh), never on the Mac or in CI: it installs QEMU, makes a Linux bridge with
-no uplink, and boots VMs on it, their consoles in files. router_lab.py is the first lab built on it.
+on the testing VM (~/.claude/tools/test-vm.sh), never on the Mac or in CI: it installs QEMU, makes a Linux bridge, with
+no uplink unless a lab routes one (talos_lab.py does), and boots VMs on it, their consoles in files. router_lab.py is
+the first lab built on it.
 """
 
 from __future__ import annotations
