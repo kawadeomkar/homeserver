@@ -32,7 +32,8 @@ from the workstation, and the host's variables are `group_vars/all/`'s and `grou
 - **`etcd-snapshot`** (`just etcd-snapshot`, `etcd-snapshot.yml`; `tasks_from: etcd-snapshot`): a snapshot of the
   control plane's etcd into `talos_config_dir/etcd/` (`~/.talos/homeserver/etcd/`, or the `etcd/` under `local.yml`'s
   `kubernetes_talos_config_dir`), named `etcd-<UTC time, %Y%m%dT%H%M%SZ>.db`, which `just status` dates the snapshots
-  by, and which `talosctl bootstrap --recover-from=<snapshot>` takes back. `upgrade` takes the same snapshot
+  by, and which `talosctl bootstrap --recover-from=<snapshot>` takes back, the worker rebooted after it
+  (`scripts/runbooks/dead-worker.md`). `upgrade` takes the same snapshot
   (`snapshot.yml`). It asks only the control plane (`talos_prepare_minimal`), never the Image Factory or the other
   nodes, so it works on a degraded cluster, when a snapshot matters most. The run says where the snapshot went, under
   `~` when it is in the home directory, and how big it is.
@@ -122,7 +123,8 @@ What `main` does then, in order:
 - **Bootstraps etcd once** (`bootstrap.yml`), recording it in `talos_config_dir/bootstrapped`. With that record and
   etcd not `Running` (`talosctl service etcd`, waited for, since etcd takes a moment after a boot; a dry run asks
   once, when the control plane answers), it refuses, in a dry run too, and names the ways back: `talosctl bootstrap
-  --recover-from=<snapshot>` with a snapshot from `talos_config_dir/etcd/`, the VM's backup
+  --recover-from=<snapshot>` with a snapshot from `talos_config_dir/etcd/`, followed by the worker's reboot once the
+  API answers (`scripts/runbooks/dead-worker.md`: without it the worker's pods cannot reach the API), the VM's backup
   (`scripts/runbooks/vm-restore.md`), or `-e talos_allow_bootstrap=true` for a new cluster on purpose. A second
   bootstrap on a control plane that lost its etcd (a reinstalled system disk, a VM made anew after a host loss)
   makes a new, empty cluster, over which Flux would recreate every volume empty while the old data sat orphaned.

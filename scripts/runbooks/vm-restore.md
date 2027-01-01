@@ -186,4 +186,6 @@ qm destroy 9302
 Without a NAS, park `scsi2`, the media disk, the same way, always, and `scsi1` only if the data disk is good
 (otherwise the backup's copy, from last night, is what comes back). The control plane, VM 300, has its system disk
 alone: `qm stop 300`, then `qmrestore <newest archive of 300> 300 --force`. Then `just check kubernetes` and
-`just deploy kubernetes`, which start the VM. Not yet tried on a real host; try it on a test host first.
+`just deploy kubernetes`, which start the VM, and once the API answers, reboot the worker (`talosctl reboot -n
+<worker address>`): etcd went back to the backup's time, which the worker, still running, does not notice
+(`dead-worker.md`). Not yet tried on a real host; try it on a test host first.

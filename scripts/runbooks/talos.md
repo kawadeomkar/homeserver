@@ -156,7 +156,10 @@ From a VM backup, preferably: `scripts/runbooks/vm-restore.md`. From a snapshot 
 `talosctl bootstrap --recover-from=<file>` on a control plane whose etcd waits to be bootstrapped (`Preparing`),
 installed and configured, as after a reinstall; on a running node, wipe etcd's partition alone first, as
 `scripts/runbooks/dead-worker.md` says, which also warns that the snapshot's age is the point every Kubernetes
-object goes back to. Snapshots come only from `just etcd-snapshot` and the start of every `just talos-upgrade`.
+object goes back to. Either way, once the API answers (`kubectl get --raw /readyz`), reboot the worker
+(`talosctl reboot -n <worker address>`): what ran on it all along does not notice that the cluster went back, and its
+pods cannot reach the API until it restarts (`dead-worker.md`). Snapshots come only from `just etcd-snapshot` and the
+start of every `just talos-upgrade`.
 A corrupt database is the exception to preferring a backup, since every backup taken after it broke holds it too:
 `dead-worker.md`, "A corrupt etcd database", repairs it instead.
 

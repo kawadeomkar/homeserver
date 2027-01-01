@@ -68,8 +68,9 @@ scheduled, Flux stops, and `kubectl` does not answer: use the Proxmox console an
   that is still running"): it has the system disk alone, so nothing needs parking. Its etcd comes back as of 02:00,
   and so does every Kubernetes object: a claim made since is gone, and Flux re-creates it on a new, empty
   directory while the data written since sits orphaned on the worker's data volume. Compare `kubectl get pvc -A`
-  with what the apps hold afterwards. Not when etcd's database is what broke: every backup taken since holds it too
-  (below).
+  with what the apps hold afterwards. Once the API answers, reboot the worker too (`talosctl reboot -n <worker
+  address>`): etcd went back here as it does from a snapshot (below), though only the snapshot's case was tested. Not
+  when etcd's database is what broke: every backup taken since holds it too (below).
 - **If only etcd is lost**, restore it from a snapshot. The snapshot's age is the point every Kubernetes object
   goes back to: a claim made since is gone, and Flux re-creates it on a new, empty directory while the data
   written since sits orphaned on the worker's data volume. Snapshots come only from `just etcd-snapshot` and from
@@ -82,11 +83,19 @@ scheduled, Flux stops, and `kubectl` does not answer: use the Proxmox console an
   talosctl reset -n <control plane address> --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL
   talosctl service etcd -n <control plane address>           # wait for STATE Preparing
   talosctl bootstrap -n <control plane address> --recover-from="$HOME/.talos/homeserver/etcd/<that file>"
+  kubectl get --raw /readyz                                  # wait for ok
+  talosctl reboot -n <worker address>                        # never leave this out
   ```
 
+  **The worker's reboot is part of the recovery.** What ran on it all along still holds the cluster as it was after the
+  snapshot, and does not notice that the cluster went back: its nodes read `Ready` while its pods cannot reach the
+  Kubernetes API, and Flux, cert-manager and the storage provisioner restart for good. Seen on the lab cluster, where
+  `just deploy kubernetes` gave up after 30 minutes without the reboot, and every deployment was available about a
+  minute after it. Pods left in `Error` by the reboot are the old ones, already replaced.
+
   Never any other `--system-labels-to-wipe` or `--wipe-mode`. `--recover-from` alone, on a node whose etcd is
-  running or failing, is refused. Tried on the home host on 2026-11-30, from a repaired copy of etcd's database
-  rather than a snapshot (below).
+  running or failing, is refused. The lab cluster is recovered this way from a real snapshot each time the Talos lab
+  runs (T8); the home host was on 2026-11-30, from a repaired copy of etcd's database (below).
 
 ### A corrupt etcd database
 
@@ -131,6 +140,8 @@ and has no hash, so the recovery skips the check:
 talosctl reset -n <control plane address> --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL
 talosctl service etcd -n <control plane address>                       # wait for STATE Preparing
 talosctl bootstrap -n <control plane address> --recover-from=db-without-<parent> --recover-skip-hash-check
+kubectl get --raw /readyz                                              # wait for ok
+talosctl reboot -n <worker address>                                    # as after a snapshot, above
 just etcd-snapshot
 ```
 
