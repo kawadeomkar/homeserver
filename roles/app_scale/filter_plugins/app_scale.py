@@ -19,10 +19,8 @@ FLUX_NAMESPACE = "kustomize.toolkit.fluxcd.io/namespace"
 
 
 def _items(listed):
-    """The items of a kubectl list, given as its JSON text or already parsed."""
-    if isinstance(listed, str):
-        listed = json.loads(listed)
-    return listed.get("items") or []
+    """The items of a kubectl list, given as its JSON text."""
+    return json.loads(listed).get("items") or []
 
 
 def _path(text):
