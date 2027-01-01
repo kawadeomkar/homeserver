@@ -9,8 +9,8 @@ description:
     For each of O(stages), reads one page of the privilege it needs through the API key (C(GET)); the router answers
     403 to a user without it. C(connect) needs "System: Firmware", C(backup) "Diagnostics: Configuration History",
     C(dns) "Services: Unbound" and the history, C(dhcp) "Services: Dnsmasq DNS/DHCP: Settings" and the other three,
-    C(nat) "Firewall: NAT: Source NAT" and the history, C(status) (just status's read, opnsense_status)
-    "Lobby: Dashboard".
+    C(nat) "Firewall: NAT: Source NAT", "Diagnostics: Show States" and the history, C(status) (just status's read,
+    opnsense_status) "Lobby: Dashboard".
   - Without O(grant), a missing privilege fails the module, naming each and the run variable that grants them.
   - With O(grant), it logs in to the web UI as O(gui_user), finds the key's user among the API keys
     (C(GET /api/auth/user/search_api_key)), and for each missing privilege reads its holders
@@ -89,18 +89,22 @@ UNBOUND = ("page-services-unbound", "Services: Unbound", "/api/unbound/service/s
 DNSMASQ = ("page-services-dnsforwarder", "Services: Dnsmasq DNS/DHCP: Settings", "/api/dnsmasq/service/status")
 # Its patterns cover the rules, the mode and the filter's reload (ACL.xml's page-filter-snat-api, 26.7).
 SNAT = ("page-filter-snat-api", "Firewall: NAT: Source NAT", "/api/firewall/source_nat/get")
+# The firewall's states, which the NAT stage lists and drops those from its rule's source (ACL.xml's
+# page-diagnostics-showstates covers query_states and del_state, and kill_states and the flushes, which nothing here
+# calls). Its page answers a GET with no states, without asking pf.
+STATES = ("page-diagnostics-showstates", "Diagnostics: Show States", "/api/diagnostics/firewall/query_states")
 # The dashboard's reads, which just status makes (opnsense_status): the router's time, memory and disks. It also lets
 # its user save its own dashboard's layout, which nothing here calls.
 DASHBOARD = ("page-system-login-logout", "Lobby: Dashboard", "/api/diagnostics/system/system_time")
 # What each stage calls: the DNS records and the DHCP read the newest revision too, the DHCP writes Unbound's
-# forwards and removes os-isc-dhcp, and the NAT backs the router up before it writes. just status reads with the
-# others too, and adds the dashboard's.
+# forwards and removes os-isc-dhcp, and the NAT drops the states its rule's source made before it and backs the router
+# up before it writes. just status reads with the others too, and adds the dashboard's.
 STAGES = {
     "connect": [FIRMWARE],
     "backup": [HISTORY],
     "dns": [UNBOUND, HISTORY],
     "dhcp": [DNSMASQ, UNBOUND, FIRMWARE, HISTORY],
-    "nat": [SNAT, HISTORY],
+    "nat": [SNAT, STATES, HISTORY],
     "status": [DASHBOARD],
 }
 

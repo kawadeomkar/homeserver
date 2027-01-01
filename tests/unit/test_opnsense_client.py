@@ -351,6 +351,13 @@ def test_the_stages_need_each_privilege_once_in_order():
         "Diagnostics: Configuration History",
         "Services: Dnsmasq DNS/DHCP: Settings",
     ]
+    # The NAT stage lists and drops its rule's states as well as keeping the rule, and backs the router up first.
+    assert [p[1] for p in privileges.needed(["connect", "nat"])] == [
+        "System: Firmware",
+        "Firewall: NAT: Source NAT",
+        "Diagnostics: Show States",
+        "Diagnostics: Configuration History",
+    ]
 
 
 def test_a_grant_keeps_every_other_holder():

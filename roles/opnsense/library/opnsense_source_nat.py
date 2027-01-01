@@ -31,6 +31,18 @@ description:
     the change is applied, so a run cut off in between leaves it, and the next run applies what is saved, with nothing
     to write too, since the API cannot tell what pf runs from what is saved. That run names the record's backup as the
     undo, taken before the change, never one of its own, which would hold the change.
+  - pf translates a connection when it makes its state, and tailscaled refreshes its UDP states every few seconds, so
+    they never expire and keep the mapping they were made with. So the module lists the states of the rule's source
+    (C(POST /api/diagnostics/firewall/query_states)), UDP from its address and port translated out its interface, and
+    drops each by its id (C(POST /api/diagnostics/firewall/del_state/<id>)), every one right after it applied a change
+    to the rule or the mode, and, with the rule on and nothing to change, every one when they map to more than one
+    outside port, which Endpoint Independent never makes, so some were made before the rule. tailscaled makes them
+    again within seconds, with the rule's mapping. It drops no other state.
+  - A state names its interface when states are bound to interfaces; a floating one, OPNsense's default, only by the
+    route the firewall's own outbound rule gives it (route-to <gateway>@<device>, while the gateway is forced), so the
+    module reads the interface's device from the newest configuration revision
+    (C(GET /api/core/backup/download/this/<id>)), and leaves, reporting them, the states of the source that name none.
+    Turned off, a user that may not read the states is reported, not a failure.
 options:
   enabled:
     description: Keep the rule on. False turns the role's rule off, when there is one, and adds none.
@@ -125,15 +137,57 @@ others:
   type: list
   elements: str
   returned: success
+writes:
+  description: Whether the module saves a change to the rule or the mode (in a dry run, would).
+  type: bool
+  returned: success
+stale:
+  description: >-
+    Why the states of the rule's source were dropped (in a dry run, would be): C(change), since each holds the mapping
+    from before the change applied; C(before), since they map to more than one outside port, so some were made before
+    the rule; empty, none were.
+  type: str
+  returned: success
+source:
+  description: The rule's source whose states the module read, as C(address:port); empty when it read none.
+  type: str
+  returned: success
+dropped:
+  description: How many of its states were dropped (in a dry run, would be).
+  type: int
+  returned: success
+ports:
+  description: How many outside ports the states dropped mapped to.
+  type: int
+  returned: success
+unplaced:
+  description: >-
+    How many UDP states translated from the rule's source name no interface, neither bound to one nor routed out of
+    one, so the module cannot tell they were translated out O(interface), and leaves them.
+  type: int
+  returned: success
+unread:
+  description: Whether the API user may not read the firewall's states, which the module then left as they are (only
+    with O(enabled) false).
+  type: bool
+  returned: success
 """
 
 import csv
 import io
 import ipaddress
 import json
+import re
+import xml.etree.ElementTree as ET
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.opnsense_api import OPNsenseAuthError, OPNsenseError, api_argument_spec, open_client
+from ansible.module_utils.opnsense_api import (
+    OPNsenseAuthError,
+    OPNsenseError,
+    api_argument_spec,
+    newest_revision,
+    open_client,
+)
 from ansible.module_utils.opnsense_record import RecordError, forget, load, write
 
 BASE = "/api/firewall/source_nat/"
@@ -144,6 +198,15 @@ ADD = BASE + "add_rule"
 SET = BASE + "set_rule/"
 TOGGLE = BASE + "toggle_rule/"
 APPLY = BASE + "apply"
+# The firewall's states ("Diagnostics: Show States"): the search, and the drop of one by its id and its creator's.
+STATES = "/api/diagnostics/firewall/query_states"
+DROP = "/api/diagnostics/firewall/del_state/"
+# The states asked for at a time; the search's own default is 9999.
+PAGE = 500
+# A state's id as query_states names it, "<id>/<creatorid>" in hex, which del_state takes as two path segments.
+STATE_ID = re.compile(r"^[0-9a-f]{1,16}/[0-9a-f]{1,8}$")
+# What pfctl -k id says, which del_state returns: "killed 1 states", or 0 for one already gone.
+KILLED = re.compile(r"killed (\d+) states")
 # The fields that decide what the rule matches and how it translates, which the module keeps; the rest (its
 # sequence, logging, categories, the tag it sets, nosync, the source hash key) it leaves as found.
 KEPT = (
@@ -337,6 +400,91 @@ def plan(mine, mode, want, enabled):
     return action, differ, "hybrid" if mode == "automatic" else mode, {**(mine or {}), **want}
 
 
+def device_of(content, interface):
+    """The device an interface is (interfaces/<name>/if) in a configuration file, or '' for an interface it lacks."""
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as exc:
+        raise OPNsenseError(f"the router's newest configuration revision cannot be read: {exc}") from exc
+    return (root.findtext(f"./interfaces/{interface}/if") or "").strip() if re.fullmatch(r"\w+", interface) else ""
+
+
+def of_rule(rows, address, port, device):
+    """(the states pf translated from the rule's source out its interface, those translated from it that name no
+    interface): UDP, outbound, from `address`:`port` inside (nat_addr and nat_port, as query_states lists a translated
+    state). A state bound to an interface names it as its own; a floating one, OPNsense's default (iface "all"), only by
+    the route its rule gives it, which the firewall's own outbound rule does ("force gw": route-to <gateway>@<device>).
+    Nothing else of the source's: never its TCP states, the LAN's side of a connection, or a state out another
+    interface."""
+    mine, unplaced = [], []
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("proto")).lower() != "udp" or row.get("direction") != "out":
+            continue
+        if row.get("nat_addr") != address or str(row.get("nat_port")) != str(port):
+            continue
+        routed = str(row.get("route-to") or "")
+        if device and (row.get("iface") == device or routed.rpartition("@")[2] == device):
+            mine.append(row)
+        elif device and row.get("iface") == "all" and not routed:
+            unplaced.append(row)
+    return mine, unplaced
+
+
+def outside(states):
+    """The outside ports the states map to, each once."""
+    return sorted({str(state.get("src_port")) for state in states})
+
+
+def stale(states, change, kept):
+    """Why the states are dropped, or '': 'change', every one, after a change to the rule or the mode, since each holds
+    the mapping from before it; 'before', with the rule kept as it is, when they map to more than one outside port,
+    which Endpoint Independent never makes, so some were made before the rule."""
+    if not states:
+        return ""
+    if change:
+        return "change"
+    return "before" if kept and len(outside(states)) > 1 else ""
+
+
+def read_states(api, address, port):
+    """Every state of the source the state table's search finds (an address and port among a state's addresses), a
+    page at a time."""
+    rows, current = [], 1
+    while True:
+        body = {"searchPhrase": f"{address}:{port}", "rowCount": PAGE, "current": current}
+        answer = api.post(STATES, body)
+        page = answer.get("rows") if isinstance(answer, dict) else None
+        if not isinstance(page, list):
+            raise OPNsenseError(f"the router's state table answered {json.dumps(answer)[:300]}")
+        rows += page
+        if not page or len(rows) >= int(answer.get("total") or 0):
+            return rows
+        current += 1
+
+
+def drop_states(api, states):
+    """Drop each state by its id; how many the router says it dropped, none for one already gone."""
+    dropped = 0
+    for state in states:
+        name = str(state.get("id") or "")
+        if not STATE_ID.match(name):
+            raise OPNsenseError(f"the router lists a state whose id, {name!r}, is not a state's id")
+        answer = api.post(DROP + name)
+        said = KILLED.search(str((answer or {}).get("result") or ""))
+        if said is None:
+            raise OPNsenseError(f"the router did not drop the state {name}: it answered {answer!r}")
+        dropped += int(said[1])
+    return dropped
+
+
+def source_states(api, rule):
+    """(the states pf translated from the rule's source out its interface, those of the source that name no
+    interface), the interface's device read from the router's newest configuration revision."""
+    address, port = rule.get("source_net", ""), rule.get("source_port", "")
+    device = device_of(newest_revision(api)[1], rule.get("interface", ""))
+    return of_rule(read_states(api, address, port), address, port, device)
+
+
 def main():
     spec = api_argument_spec()
     spec.update(
@@ -363,7 +511,8 @@ def main():
         address = params["address"].strip()
     want = wanted(address, params["port"], params["interface"], params["owner"])
     result = dict(changed=False, rule="unread", corrected=[], mode="", mode_was="", applied=False, unapplied=False)
-    result.update(uuid="", others=[], fallback="")
+    result.update(uuid="", others=[], fallback="", writes=False, stale="", source="", dropped=0, ports=0, unplaced=0)
+    result["unread"] = False
 
     try:
         api = open_client(module)
@@ -400,14 +549,67 @@ def main():
         uuid=(mine or {}).get("@uuid", ""),
     )
     writes = action in ("added", "corrected", "enabled", "disabled") or mode_wanted != mode
-    result["changed"] = writes or result["unapplied"]
+    change = writes or result["unapplied"]
+    # The states of the rule's source, as the rule stands once the run is done: while it is on, and after a change
+    # while it is off (turned off, its source is still its own). Off and unchanged, none is read.
+    rule = after if enabled or change else None
+    states, unplaced = [], []
+    if rule is not None:
+        result["source"] = f"{rule.get('source_net', '')}:{rule.get('source_port', '')}"
+        try:
+            states, unplaced = source_states(api, rule)
+        except OPNsenseAuthError as exc:
+            if enabled or "answered 403" not in str(exc):
+                module.fail_json(msg=f"{exc}. Nothing was written to the router.", **result)
+            # Turned off, the stage needs no privilege of its own: the states keep the mapping they were made with.
+            result["unread"] = True
+        except OPNsenseError as exc:
+            module.fail_json(msg=f"{exc}. Nothing was written to the router.", **result)
+    why = stale(states, change, enabled and not change)
+    result.update(writes=writes, stale=why, unplaced=len(unplaced))
+    if why:
+        result.update(dropped=len(states), ports=len(outside(states)))
+    result["changed"] = change or why == "before"
     # Only when the task asks for it: ansible-playbook --diff prints any difference a module returns, whatever the
     # task's own diff says, and the role's write leaves it to the plan before it.
     if writes and module._diff:
         result["diff"] = dict(before=lines(mode, mine), after=lines(mode_wanted, after))
     if not result["changed"] or module.check_mode:
         module.exit_json(**result)
+    if change:
+        apply_change(module, api, result, earlier, want, writes, (mode, mode_wanted), action)
+        # Every state of the source made before the reload holds the mapping from before the change.
+        if rule is not None and not result["unread"]:
+            try:
+                states, unplaced = source_states(api, rule)
+            except OPNsenseError as exc:
+                module.fail_json(msg=f"The router applied the change, but reading its states failed ({exc}).", **result)
+            result.update(stale="change" if states else "", ports=len(outside(states)), unplaced=len(unplaced))
+    result["dropped"] = 0
+    try:
+        for state in states:
+            result["dropped"] += drop_states(api, [state])
+    except OPNsenseError as exc:
+        done = f"after dropping {result['dropped']} of {len(states)}"
+        module.fail_json(
+            msg=(
+                f"The router applied the change, but dropping the states of {result['source']} failed ({exc}), {done}: "
+                "those left keep the mapping from before the change while tailscaled's traffic refreshes them."
+                + (" The next run drops them while they map to more than one outside port." if enabled else "")
+            )
+            if change
+            else f"Dropping the states of {result['source']} made before the rule failed ({exc}), {done}. Nothing else "
+            "was changed; the next run drops those left.",
+            **result,
+        )
+    module.exit_json(**result)
 
+
+def apply_change(module, api, result, earlier, want, writes, modes, action):
+    """Save the change (writes: to the rule or the mode; none, for a change an earlier run saved), apply it and read it
+    back, failing with its undo named; once it reads back as written, the record is forgotten."""
+    record, enabled = module.params["record"], module.params["enabled"]
+    mode, mode_wanted = modes
     try:
         if record and writes:
             write(record, {"apply": True, "backup": result["fallback"]}, "saving")
@@ -476,7 +678,6 @@ def main():
     if left:
         module.warn(f"removing {record} failed ({left}): the next run applies the router's NAT again, needlessly.")
     result["applied"] = True
-    module.exit_json(**result)
 
 
 if __name__ == "__main__":
