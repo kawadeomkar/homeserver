@@ -277,6 +277,30 @@ RECIPES = (
             ),
         ),
     ),
+    # The fakes' side first, then each machine this setup has, all at once, and Tailscale's API from this machine; every
+    # difference whole in the summary.
+    Recipe(
+        name="contracts",
+        playbooks=("contracts.yml",),
+        stages=(
+            Stage(
+                "fakes",
+                plays=("contracts.yml:Read the fakes",),
+                steps=(Step("read", plays=("contracts.yml:Read the fakes",)),),
+            ),
+            Stage(
+                "machines",
+                plays=("contracts.yml:Compare the machines", "contracts.yml:Compare the tailnet"),
+                steps=(Step("compare", roles=("contracts",)),),
+            ),
+            Stage(
+                "report",
+                plays=("contracts.yml:Report the differences",),
+                reports=("Say how the answers differ",),
+                steps=(Step("differences", files=("contracts/tasks/report.yml",)),),
+            ),
+        ),
+    ),
     Recipe(
         name="etcd-snapshot",
         playbooks=("etcd-snapshot.yml",),

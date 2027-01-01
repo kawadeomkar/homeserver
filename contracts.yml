@@ -1,0 +1,91 @@
+---
+# just contracts: whether the fakes the tests run on still answer as the real machines do. Run it through just, as a
+# dry run; it changes nothing either way.
+#   just contracts
+#   just contracts nas proxmox
+# The first play starts each fake on this machine and keeps the shape of every answer (tests/integration/
+# contract_fakes.py): its key paths and types. Each machine is then asked the same fixed list of reads, each one the
+# roles make too (roles/contracts/module_utils/contract_reads.py), and only how its answers' shapes differ leaves the
+# module that asked: no value, no name of the machine's own. A machine this setup lacks is left out; one that does not
+# answer is said, and the run ends failed, as it does for a difference. scripts/runbooks/contracts.md says when to run
+# it and what to do with what it finds.
+
+- name: Read the fakes
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Refuse a switch given on the command line
+      ansible.builtin.assert:
+        that: switches_error | length == 0
+        fail_msg: "{{ switches_error | join(' ') }}"
+        quiet: true
+      tags: [always]
+    - name: Start each fake and read the shapes of its answers
+      ansible.builtin.command:
+        argv: ["{{ ansible_playbook_python }}", "{{ playbook_dir }}/tests/integration/contract_fakes.py"]
+      register: _contracts_fakes
+      changed_when: false
+      check_mode: false
+    - name: Keep the fakes' shapes
+      ansible.builtin.set_fact:
+        contracts_fakes_read: "{{ _contracts_fakes.stdout | from_json }}"
+
+- name: Compare the machines
+  hosts: "proxmox:kubernetes:nas{{ ':router' if 'router' in groups else '' }}"
+  strategy: free
+  gather_facts: false
+  pre_tasks:
+    - name: Refuse NAS settings that come without a NAS address
+      ansible.builtin.assert:
+        that: nas_section_error | length == 0
+        fail_msg: "{{ nas_section_error }}"
+        quiet: true
+      tags: [always]
+    - name: Refuse an incomplete Kubernetes section
+      ansible.builtin.assert:
+        that: kubernetes_settings_error | length == 0
+        fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
+        quiet: true
+      tags: [always]
+    - name: Refuse router settings that make no sense
+      ansible.builtin.assert:
+        that: router_settings_error | length == 0
+        fail_msg: "{{ router_settings_error }}"
+        quiet: true
+      tags: [always]
+  roles:
+    - role: contracts
+      vars:
+        contracts_fakes: "{{ hostvars['localhost'].contracts_fakes_read | default({}) }}"
+        contracts_only: &only "{{ (types | default('')).split(',') | map('trim') | select | list }}"
+
+# Tailscale's API is read from this machine, with the policy client the vault holds; without one there is nothing to ask
+# it with, and it is left out.
+- name: Compare the tailnet
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: contracts
+      vars:
+        contracts_system: "{{ 'tailnet' if tailscale_policy_present else '' }}"
+        contracts_fakes: "{{ contracts_fakes_read | default({}) }}"
+        contracts_only: *only
+        contracts_connection:
+          url: "{{ tailscale_policy_api | default('https://api.tailscale.com/api/v2') }}"
+          ca: "{{ tailscale_policy_api_ca | default('') }}"
+          key: "{{ tailscale_policy_client_id | string | trim }}"
+          secret: "{{ tailscale_policy_client_secret }}"
+
+- name: Report the differences
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Report the differences
+      ansible.builtin.import_role:
+        name: contracts
+        tasks_from: report
+      vars:
+        contracts_found: >-
+          {{ (groups['all'] + ['localhost']) | map('extract', hostvars) | selectattr('contracts_result', 'defined')
+             | map(attribute='contracts_result') | combine }}
+        contracts_next_command: scripts/runbooks/contracts.md says what to do with each, and just contracts asks again
