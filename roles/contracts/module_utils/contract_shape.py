@@ -103,14 +103,14 @@ def merged(shapes):
     return out
 
 
-def differences(fake, machine, optional=()):
+def differences(fake, machine, optional=(), nullable=()):
     """How a machine's shape differs from its fake's, as [{path, fake, machine}], each side its types in words.
 
     Only the fake's paths are looked for: a role reads what its fake answers, or its tests fail, so a field the fake
     leaves out is one no role reads, and its name is never said. A path is missing when the machine answered the
     mapping around it without it; under a list, a mapping of data keys or a field that was empty or absent, nothing
     can be told and nothing is said, nor of a path in `optional` (all of them, with "*"). A type is a difference when
-    the machine answers one the fake never does."""
+    the machine answers one the fake never does, bar null at a path in `nullable`."""
     out, gone, any_may = [], set(), "*" in optional
     for path, wanted in fake.items():
         within = wanted["within"]
@@ -127,6 +127,8 @@ def differences(fake, machine, optional=()):
         known = set(wanted["types"]) - {"empty", "null"}
         # A fake that only ever answers nothing here says nothing about the type.
         new = set(found["types"]) - set(wanted["types"]) - {"empty"}
+        if path in nullable:
+            new -= {"null"}
         if known and new:
             out.append({"path": path, "fake": _words(wanted["types"]), "machine": _words(found["types"])})
     return out

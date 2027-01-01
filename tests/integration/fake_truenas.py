@@ -143,7 +143,8 @@ def partition(disk):
 
 def topology(vdev, guid, disks):
     """pool.query's topology: one data vdev, a RAIDZ of the pool's disks or a disk of its own. Each disk as libzfs gives
-    it (its name its path's, by partition UUID), with the device and disk pool.transform_topology adds."""
+    it (its name its path's, by partition UUID), with the device and disk pool.transform_topology adds; a RAIDZ or a
+    mirror has no path (null), and so no device or disk, as a real NAS answered on 2026-12-31 (`just contracts`)."""
     stats = {"read_errors": 0, "write_errors": 0, "checksum_errors": 0}
 
     def disk(name, n):
@@ -164,7 +165,15 @@ def topology(vdev, guid, disks):
     if vdev == "DISK":
         data = disk(disks[0], 0)
     else:
-        data = {"name": f"{vdev.lower()}-0", "type": vdev, "guid": guid, "status": "ONLINE", "stats": dict(stats)}
+        data = {
+            "name": f"{vdev.lower()}-0",
+            "type": vdev,
+            "path": None,
+            "guid": guid,
+            "status": "ONLINE",
+            "stats": dict(stats),
+            "unavail_disk": None,
+        }
         data["children"] = [disk(name, i) for i, name in enumerate(disks)]
     return {"data": [data], "log": [], "cache": [], "spare": [], "special": [], "dedup": []}
 
@@ -229,10 +238,21 @@ class CallError(Exception):
         self.errname = errname
 
 
-def prop(raw, source="DEFAULT"):
-    """A ZFS property as pool.dataset.query and pool.query return it."""
+# The properties whose `parsed` is not text, as a TrueNAS 25.10.7 NAS answered pool.dataset.query on 2026-12-31
+# (`just contracts`): on and off as booleans, counts as numbers, and a size as its bytes, or null, its `value` too,
+# when none is set.
+BOOLEAN_PROPS = frozenset({"atime", "exec", "readonly"})
+NUMBER_PROPS = frozenset({"copies", "recordsize"})
+SIZE_PROPS = frozenset({"quota", "refquota", "reservation", "refreservation"})
+
+
+def prop(raw, source="DEFAULT", key=""):
+    """A ZFS property as pool.dataset.query and pool.query return it, `key` saying which, for its `parsed`."""
     raw = str(raw)
-    return {"parsed": raw, "rawvalue": raw, "value": raw.upper(), "source": source}
+    if key in SIZE_PROPS and int(raw) == 0:
+        return {"parsed": None, "rawvalue": raw, "value": None, "source": source}
+    parsed = raw == "on" if key in BOOLEAN_PROPS else int(raw) if key in NUMBER_PROPS | SIZE_PROPS else raw
+    return {"parsed": parsed, "rawvalue": raw, "value": raw.upper(), "source": source}
 
 
 def initial_state(address):
@@ -557,9 +577,6 @@ class FakeTrueNAS:
 
     def m_interface_websocket_interface(self):
         return self.iface("eno1")
-
-    def m_interface_websocket_local_ip(self):
-        return self.s["address"]
 
     def m_interface_has_pending_changes(self):
         return self.s["interface_snapshot"] is not None
@@ -1124,11 +1141,11 @@ class FakeTrueNAS:
         }
         for key, default in self.DEFAULTS.items():
             if key in local:
-                ds[key] = prop(local[key], source)
+                ds[key] = prop(local[key], source, key)
             elif parent and key in self.INHERITED:
-                ds[key] = prop(parent[key]["rawvalue"], "INHERITED")
+                ds[key] = prop(parent[key]["rawvalue"], "INHERITED", key)
             else:
-                ds[key] = prop(default, "DEFAULT")
+                ds[key] = prop(default, "DEFAULT", key)
         return ds
 
     @staticmethod
@@ -1230,7 +1247,7 @@ class FakeTrueNAS:
         props = self.raw_props(data)
         self.check_acl(name, props)
         for key, value in props.items():
-            self.s["datasets"][name][key] = prop(value, "LOCAL")
+            self.s["datasets"][name][key] = prop(value, "LOCAL", key)
         self.mutated()
         return copy.deepcopy(self.s["datasets"][name])
 

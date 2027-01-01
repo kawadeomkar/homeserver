@@ -24,8 +24,8 @@ def types(answer, **more):
     return {path: found["types"] for path, found in shapes.shape(answer, **more).items()}
 
 
-def differ(fake, machine, optional=(), **more):
-    found = shapes.differences(shapes.shape(fake, **more), shapes.shape(machine, **more), optional)
+def differ(fake, machine, optional=(), nullable=(), **more):
+    found = shapes.differences(shapes.shape(fake, **more), shapes.shape(machine, **more), optional, nullable)
     return [(one["path"], one["fake"], one["machine"]) for one in found]
 
 
@@ -79,6 +79,19 @@ def test_a_type_only_one_of_the_machines_elements_has_is_a_difference():
 def test_optional_paths_may_be_missing_and_still_have_their_type():
     assert differ({"a": 1, "b": 1}, {"b": 1}, optional=["a"]) == []
     assert differ({"a": 1, "b": 1}, {"b": "1"}, optional=["*"]) == [("b", "number", "string")]
+
+
+def test_nullable_paths_may_be_null_but_no_other_type_the_fake_never_gives():
+    """interface.checkin_waiting: the seconds left while a change waits, null otherwise."""
+    assert differ(60, None, nullable=["$"]) == []
+    assert differ({"a": 1, "b": 1}, {"a": None, "b": None}, nullable=["a"]) == [("b", "number", "null")]
+    assert differ({"a": 1}, {"a": "1"}, nullable=["a"]) == [("a", "number", "string")]
+
+
+def test_an_optional_path_answered_null_is_still_a_difference():
+    """A role that tests for the key ("pending" in entry) would take a null for a change: optional is missing alone."""
+    assert differ([{"pending": 1}], [{"pending": None}], optional=["[].pending"]) == [("[].pending", "number", "null")]
+    assert differ({"a": 1}, {"a": None}, optional=["*"]) == [("a", "number", "null")]
 
 
 def test_an_enumerations_new_value_is_said_when_it_is_a_word_alone():

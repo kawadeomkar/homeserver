@@ -1668,9 +1668,9 @@ def temperatures(**changed):
 
 
 def disk_details():
-    """disk.details' disks as truenas_info keeps them, each with the serial and model the report never shows."""
+    """disk.details' disks, each with a serial and a model, which truenas_info leaves out, and the report would too."""
     return [
-        {"name": name, "serial": SERIAL, "model": MODEL, "size": TIB, "imported_zpool": pool, "exported_zpool": None}
+        {"name": name, "serial": SERIAL, "model": MODEL, "imported_zpool": pool}
         for pool, names in POOL_DISKS.items()
         for name in names
     ]
@@ -1687,7 +1687,7 @@ def nfs_clients(*addresses):
 def port(name, up=True, media="10000Mb/s Twisted Pair", mtu=1500, kind="PHYSICAL"):
     """An interface as truenas_info reads it from interface.query; a port that is down has no speed."""
     link = "LINK_STATE_UP" if up else "LINK_STATE_DOWN"
-    return {"name": name, "aliases": [], "addresses": [], "link_state": link, "type": kind, "mtu": mtu, "media": media}
+    return {"name": name, "addresses": [], "link_state": link, "type": kind, "mtu": mtu, "media": media}
 
 
 # Two ports, both up: one at 2.5 Gb/s, one at 1 Gb/s.
