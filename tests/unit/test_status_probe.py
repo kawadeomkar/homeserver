@@ -113,8 +113,9 @@ def test_a_redirect_read_from_its_headers_alone():
         [found] = status_probe.probe_all([{"url": f"http://localhost:{port}/web?x=1", "address": "127.0.0.1"}], 5)
     assert (found["status"], found["location"], found["error"], found["certificate"]) == (302, "/web/", "", None)
     assert "127.0.0.1" in found["resolved"] and found["dns"] == ""
-    # The request named the host as the browser would, and asked for the page's path.
+    # The request named the host as the browser would, once, and asked for the page's path.
     assert answer.requests[0].startswith(f"GET /web?x=1 HTTP/1.1\r\nHost: localhost:{port}\r\n")
+    assert answer.requests[0].count("Host:") == 1
 
 
 def test_the_body_is_never_waited_for():

@@ -888,21 +888,6 @@ def test_the_upgrade_simulation_is_kept_while_nothing_it_depends_on_changes(tree
     assert (kept.read_bytes(), kept.stat().st_mtime_ns) == (written, at)
 
 
-def test_a_node_named_in_advance_reads_the_same(tree, tmp_path):
-    """With status_proxmox_node given, the host's name is not asked: with the VMs shown which VMs run is read alone
-    first, and without them (just status storage) there is no first read. Each report is the one the run that asks the
-    name makes."""
-    state = tmp_path / "pve.json"
-    seed(state)
-    for args in ((), ("storage",)):
-        rc, asked, err = just_status(tree, state, *args)
-        assert rc == 0, asked + err
-        rc, named, err = just_status(tree, state, *args, status_proxmox_node="pve")
-        assert rc == 0, named + err
-        assert without_times(named) == without_times(asked)
-    assert "◆ another-project" not in named and "◆ another-project" in just_status(tree, state)[1]
-
-
 def test_just_status_exits_with_the_reports_code(tree, tmp_path):
     """just status exits with the report's own code, which also ends its last line, and adds no line of its own."""
     state = tmp_path / "pve.json"

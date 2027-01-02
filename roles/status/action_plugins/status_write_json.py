@@ -11,15 +11,13 @@ from ansible.plugins.action import ActionBase
 
 
 def make_directories(directory):
-    """Each missing directory down to `directory` made 0700, as ansible.builtin.file's state=directory makes every one
-    it creates: os.makedirs would give the parents the umask's mode."""
-    missing = []
-    while directory and not os.path.isdir(directory):
-        missing.append(directory)
-        directory = os.path.dirname(directory)
-    for path in reversed(missing):
-        os.mkdir(path, 0o700)
-        os.chmod(path, 0o700)
+    """Each missing directory down to `directory` made 0700: os.makedirs gives the parents the umask's mode, whatever
+    mode it is given."""
+    before = os.umask(0o077)
+    try:
+        os.makedirs(directory, exist_ok=True)
+    finally:
+        os.umask(before)
 
 
 class ActionModule(ActionBase):

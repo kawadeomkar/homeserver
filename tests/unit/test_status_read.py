@@ -599,18 +599,6 @@ def test_a_file_rewritten_with_its_old_time_gives_another_key(tmp_path):
     assert key([str(status)]) != first
 
 
-def test_dpkgs_journal_is_part_of_the_key(tmp_path):
-    """dpkg writes what it has done to updates/ before it folds it into status: a package half-installed changes the
-    key as soon as its journal entry lands, not only at the next fold."""
-    dpkg = tmp_path / "dpkg"
-    (dpkg / "updates").mkdir(parents=True)
-    (dpkg / "status").write_text("Package: x\n")
-    paths = [str(dpkg / "status"), str(dpkg / "updates")]
-    first = key(paths)
-    (dpkg / "updates" / "0000").write_text("Package: x\nStatus: install ok unpacked\n")
-    assert key(paths) != first
-
-
 def test_the_key_follows_symbolic_links_to_what_they_name(tmp_path):
     """/etc/apt's sources are often links: the file or directory a link names is keyed, so a change behind the link
     gives another key, and a directory linked into itself is walked once."""

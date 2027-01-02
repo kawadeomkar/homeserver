@@ -68,6 +68,7 @@ results:
                     not_after: "2027-01-18T18:31:30+00:00"}
 """
 
+import http.client
 import ipaddress
 import queue
 import socket
@@ -78,14 +79,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from ansible.module_utils.basic import AnsibleModule
+from cryptography import x509
 
-try:
-    from cryptography import x509
-except ImportError:  # pragma: no cover - ansible-core installs it
-    x509 = None
-
-# The most of an answer read before giving up on finding the end of its headers.
-HEADERS_MAX = 65536
 USER_AGENT = "homeserver-status"
 
 
@@ -116,7 +111,7 @@ def resolve(host, timeout):
 
 def certificate(der):
     """What a served certificate says, read without trusting it."""
-    if not der or x509 is None:
+    if not der:
         return None
     try:
         cert = x509.load_der_x509_certificate(der)
@@ -133,25 +128,6 @@ def certificate(der):
         "names": sorted(names),
         "not_after": cert.not_valid_after_utc.isoformat(),
     }
-
-
-def headers(sock):
-    """The status line and headers, read until the blank line that ends them; never the body."""
-    data = b""
-    while b"\r\n\r\n" not in data and len(data) < HEADERS_MAX:
-        chunk = sock.recv(4096)
-        if not chunk:
-            break
-        data += chunk
-    lines = data.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")
-    parts = lines[0].split(" ", 2)
-    if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
-        raise ValueError("no HTTP status line in the answer")
-    fields = {}
-    for line in lines[1:]:
-        name, _, value = line.partition(":")
-        fields.setdefault(name.strip().lower(), value.strip())
-    return int(parts[1]), fields
 
 
 def ask(url, address, timeout):
@@ -174,12 +150,17 @@ def ask(url, address, timeout):
             sock = context.wrap_socket(raw, server_hostname=host)
             out["certificate"] = certificate(sock.getpeercert(binary_form=True))
         authority = host if split.port is None else f"{host}:{port}"
-        sock.sendall(
-            f"GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\n"
-            "Connection: close\r\n\r\n".encode()
-        )
-        out["status"], fields = headers(sock)
-        out["location"] = fields.get("location", "")
+        connection = http.client.HTTPConnection(host, port)
+        connection.sock = sock
+        asked = {"Host": authority, "User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close"}
+        connection.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
+        for name, value in asked.items():
+            connection.putheader(name, value)
+        connection.endheaders()
+        with connection.getresponse() as answer:
+            out["status"], out["location"] = answer.status, answer.getheader("location", "")
+    except http.client.HTTPException:
+        out["error"] = "no HTTP status line in the answer"
     except (OSError, ValueError) as exc:
         out["error"] = "timed out" if isinstance(exc, TimeoutError) else str(exc)
     finally:

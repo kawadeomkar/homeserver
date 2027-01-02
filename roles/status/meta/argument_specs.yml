@@ -97,10 +97,6 @@ argument_specs:
         type: dict
         default: {}
         description: What this setup has, as {nas, cluster, home_assistant, router}, for the report's first line.
-      status_proxmox_node:
-        type: str
-        default: ""
-        description: The Proxmox node's name; empty takes the host's short hostname.
       status_budget_storages:
         type: list
         elements: str
@@ -120,7 +116,7 @@ argument_specs:
         description:
           - The directory where Proxmox keeps a <vmid>.pid for each VM running on the node, which says whose day's
             history to read.
-          - Empty reads /cluster/resources first instead.
+          - Empty reads the history of status_vms alone.
       status_proxmox_api_url:
         type: str
         default: ""
