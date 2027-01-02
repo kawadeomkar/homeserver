@@ -7,11 +7,11 @@ proxmox_apt_sources_dir: /etc/apt/sources.list.d
 # The Debian release the repositories are for (trixie for Proxmox VE 9). Empty reads VERSION_CODENAME
 # from the node's /etc/os-release, so a reinstall on a newer release gets that release's repositories.
 proxmox_apt_suite: ""
-# The key every Proxmox repository is signed with, for entries that do not name their own.
+# The key every Proxmox repository is signed with.
 proxmox_apt_signed_by: /usr/share/keyrings/proxmox-archive-keyring.gpg
 
 # Repository files to write, each as <name>.sources in proxmox_apt_sources_dir: name, uris and
-# components; optional suites (default: the release above) and signed_by.
+# components.
 proxmox_apt_sources: []
 # Names of repository files that must not be used, such as the enterprise ones on a host with no
 # subscription: each <name>.sources that exists gets `Enabled: false`, and keeps its other lines.

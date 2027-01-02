@@ -82,10 +82,7 @@
               'id': s.id,
               'server': s.server | default(proxmox_storage_nfs_server),
               'export': s.export,
-              'content': s.content | default(proxmox_storage_content) | sort | join(','),
-              'format': s.format | default(proxmox_storage_format),
-              'options': s.nfs_options | default(proxmox_storage_nfs_options),
-              'disable': 0 if s.enabled | default(proxmox_storage_enabled) else 1}) -%}
+              'content': s.content | default(proxmox_storage_content) | sort | join(',')}) -%}
       {%- endfor -%}
       {{ out }}
     # add, correct, ok, or conflict (same id, different type, server or export).
@@ -100,9 +97,9 @@
       {%-     if h.type != 'nfs' or h.server | default('') != s.server or h.export | default('') != s.export -%}
       {%-       set _ = plan.update({s.id: 'conflict'}) -%}
       {%-     elif (h.content.split(',') | sort | join(',')) != s.content
-                or h.format | default('') != s.format
-                or h.options | default('') != s.options
-                or (h.disable | default(0) | int) != s.disable -%}
+                or h.format | default('') != proxmox_storage_format
+                or h.options | default('') != proxmox_storage_nfs_options
+                or h.disable | default(0) | int != 0 -%}
       {%-       set _ = plan.update({s.id: 'correct'}) -%}
       {%-     else -%}
       {%-       set _ = plan.update({s.id: 'ok'}) -%}
@@ -216,8 +213,8 @@
   ansible.builtin.command:
     argv: >-
       {{ ['pvesm', 'add', 'nfs', item.id, '--server', item.server, '--export', item.export,
-          '--content', item.content, '--format', item.format, '--disable', item.disable | string]
-         + (['--options', item.options] if item.options else []) }}
+          '--content', item.content, '--format', proxmox_storage_format, '--disable', '0']
+         + (['--options', proxmox_storage_nfs_options] if proxmox_storage_nfs_options else []) }}
   loop: "{{ proxmox_storage_wanted | default([]) }}"
   loop_control:
     label: "{{ item.id }}"
@@ -228,9 +225,8 @@
 - name: Correct storage settings that drifted
   ansible.builtin.command:
     argv: >-
-      {{ ['pvesm', 'set', item.id, '--content', item.content, '--format', item.format,
-          '--disable', item.disable | string]
-         + (['--options', item.options] if item.options else ['--delete', 'options']) }}
+      {{ ['pvesm', 'set', item.id, '--content', item.content, '--format', proxmox_storage_format, '--disable', '0']
+         + (['--options', proxmox_storage_nfs_options] if proxmox_storage_nfs_options else ['--delete', 'options']) }}
   loop: "{{ proxmox_storage_wanted | default([]) }}"
   loop_control:
     label: "{{ item.id }}"
@@ -246,18 +242,11 @@
   register: proxmox_storage_hostname
   changed_when: false
   check_mode: false
-  when:
-    - proxmox_storage_node | length == 0
-    - not ansible_check_mode or proxmox_storage_startall_delay is not none
-
-- name: Use the node's name
-  ansible.builtin.set_fact:
-    proxmox_storage_node_name: "{{ proxmox_storage_node if proxmox_storage_node | length > 0 else proxmox_storage_hostname.stdout | trim }}"
   when: not ansible_check_mode or proxmox_storage_startall_delay is not none
 
 - name: Read the node configuration
   ansible.builtin.command:
-    argv: [pvesh, get, "/nodes/{{ proxmox_storage_node_name }}/config", --output-format, json]
+    argv: [pvesh, get, "/nodes/{{ proxmox_storage_hostname.stdout | trim }}/config", --output-format, json]
   register: proxmox_storage_node_config
   changed_when: false
   check_mode: false
@@ -266,7 +255,7 @@
 - name: Show the start-on-boot delay, current and wanted
   ansible.builtin.debug:
     msg: >-
-      start-on-boot delay on {{ proxmox_storage_node_name }}: {{ _current }} s{{ ', as configured'
+      start-on-boot delay on {{ proxmox_storage_hostname.stdout | trim }}: {{ _current }} s{{ ', as configured'
       if _current | int == proxmox_storage_startall_delay | int else ' -> ' ~ proxmox_storage_startall_delay ~ ' s' }}
   when: proxmox_storage_startall_delay is not none
   vars:
@@ -317,47 +306,39 @@
   changed_when: true
   when: proxmox_storage_wait_dropin is changed or proxmox_storage_wait_removed is changed
 
-# The NFS storages, and the node's own storages the role was asked to check. Only for real: in check
+# The NFS storages, and the node's own storages the role was asked to check, in one listing. Only for real: in check
 # mode a storage the role would add does not exist yet.
-- name: Read each enabled storage's status on the node
+- name: Read the storages' status on the node
   ansible.builtin.command:
-    argv: [pvesh, get, "/nodes/{{ proxmox_storage_node_name }}/storage/{{ item.id }}/status", --output-format, json]
+    argv: [pvesh, get, "/nodes/{{ proxmox_storage_hostname.stdout | trim }}/storage", --output-format, json]
   register: proxmox_storage_status
   changed_when: false
-  loop: "{{ _to_check }}"
-  loop_control:
-    label: "{{ item.id }}"
   when:
     - not ansible_check_mode
-    - item.disable == 0
-  vars:
-    _to_check: >-
-      {%- set out = [] -%}
-      {%- for id in proxmox_storage_local -%}
-      {%-   set _ = out.append({'id': id, 'disable': 0}) -%}
-      {%- endfor -%}
-      {{ (proxmox_storage_wanted | default([])) + out }}
+    - proxmox_storage_nfs | length > 0 or proxmox_storage_local | length > 0
 
-# Proxmox answers for a storage it cannot use rather than failing: enabled 0 when the storage is
+# Proxmox lists a storage it cannot use rather than failing: enabled 0 when the storage is
 # restricted to other nodes, active 0 when it could not be activated (an NFS server out of reach, a ZFS
 # pool that was not imported, a missing thin pool).
-- name: Check each enabled storage is mounted and active
+- name: Check each storage is mounted and active
   ansible.builtin.assert:
     that: _unusable | length == 0
     fail_msg: >-
-      These storages cannot hold VM disks on {{ proxmox_storage_node_name }} now:
+      These storages cannot hold VM disks on {{ proxmox_storage_hostname.stdout | trim }} now:
       {{ _unusable | join('; ') }}. `pvesm status` on the node shows the same.
     quiet: true
-  when: not ansible_check_mode
+  when: proxmox_storage_status is not skipped
   vars:
+    _status: "{{ proxmox_storage_status.stdout | from_json }}"
     _unusable: >-
+      {%- set have = dict(_status | map(attribute='storage') | zip(_status)) -%}
       {%- set out = [] -%}
-      {%- for r in proxmox_storage_status.results | default([]) if r is not skipped -%}
-      {%-   set s = r.stdout | from_json -%}
+      {%- for id in proxmox_storage_nfs | map(attribute='id') | list + proxmox_storage_local -%}
+      {%-   set s = have[id] | default({}) -%}
       {%-   if s.enabled | default(1) | int != 1 -%}
-      {%-     set _ = out.append(r.item.id ~ ': not enabled on this node, so probably restricted to other nodes') -%}
+      {%-     set _ = out.append(id ~ ': not enabled on this node, so probably restricted to other nodes') -%}
       {%-   elif s.active | default(0) | int != 1 -%}
-      {%-     set _ = out.append(r.item.id ~ ': enabled but not active (an NFS server out of reach, a pool not imported?)') -%}
+      {%-     set _ = out.append(id ~ ': enabled but not active (an NFS server out of reach, a pool not imported?)') -%}
       {%-   endif -%}
       {%- endfor -%}
       {{ out }}

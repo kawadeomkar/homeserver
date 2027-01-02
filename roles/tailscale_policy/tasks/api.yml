@@ -21,7 +21,6 @@
       client_secret: "{{ tailscale_policy_client_secret }}"
       grant_type: client_credentials
       scope: "{{ 'policy_file:read' if ansible_check_mode else 'policy_file' }}"
-    ca_path: "{{ tailscale_policy_api_ca or omit }}"
     return_content: true
   check_mode: false
   no_log: true
@@ -42,17 +41,12 @@
     _tailscale_policy_acl: "{{ tailscale_policy_api }}/tailnet/-/acl"
     _tailscale_policy_settings_url: "{{ tailscale_policy_api }}/tailnet/-/settings"
     _tailscale_policy_restore: "{{ tailscale_policy_restore | string | trim }}"
-    # The backup to restore, "" when there is none: latest, the newest backup of a write that happened; or the one
-    # named, a failed write's .pending among them, looked up by file name, since find spells the paths otherwise than
-    # tailscale_policy_dir may (// or /./).
+    # The name of the backup to restore, "" when there is none: latest, the newest backup of a write that happened; or
+    # the one named, a failed write's .pending among them.
     _tailscale_policy_restore_file: >-
-      {%- set paths = _tailscale_policy_found.files | default([]) | map(attribute='path') | sort | list -%}
-      {%- set writes = paths | reject('search', '[.]pending$') | list -%}
-      {%- set named = [] -%}
-      {%- for path in paths if path | basename == _tailscale_policy_restore -%}
-      {%-   set _ = named.append(path) -%}
-      {%- endfor -%}
-      {{ (writes | last if writes else '') if _tailscale_policy_restore == 'latest' else (named | first | default('')) }}
+      {%- set names = _tailscale_policy_found.files | default([]) | map(attribute='path') | map('basename') | sort -%}
+      {{ names | reject('search', '[.]pending$') | list | last | default('') if _tailscale_policy_restore == 'latest'
+         else _tailscale_policy_restore if _tailscale_policy_restore in names else '' }}
     # Where the backup goes once Tailscale has accepted the write: its name without .pending.
     _tailscale_policy_kept: "{{ _tailscale_policy_backed_up.dest | default('') | regex_replace('[.]pending$', '') }}"
     # The console's lock as tailscale_policy_lock wants it, its notice linking to tailscale_policy_lock_link.
@@ -66,26 +60,20 @@
       {%- set read = _tailscale_policy_settings | default({}) -%}
       {%- set locked = _tailscale_policy_locked | default({}) -%}
       {%- set live = read.json if read.json is defined and read.json is mapping else {} -%}
-      {%- set unmet = [] -%}
-      {%- for key, value in _tailscale_policy_lock_wanted.items() if live[key] | default(none) != value -%}
-      {%-   set _ = unmet.append(key) -%}
-      {%- endfor -%}
-      {%- if not tailscale_policy_lock | bool -%}none
-      {%- elif read | tailscale_policy_api_error('settings') -%}unread
-      {%- elif locked.status is defined -%}{{ 'on' if locked.status == 200 else 'refused' }}
-      {%- elif not unmet -%}on
-      {%- else -%}off
-      {%- endif -%}
+      {{ 'none' if not tailscale_policy_lock | bool
+         else 'unread' if read | tailscale_policy_api_error('settings')
+         else ('on' if locked.status == 200 else 'refused') if locked.status is defined
+         else 'on' if live | combine(_tailscale_policy_lock_wanted) == live else 'off' }}
     # The command that makes the write a dry run found: this run's, with its switch; a restore names the very backup
     # the dry run found, which latest may no longer be. None without tailscale_policy_write_command.
     _tailscale_policy_command: >-
       {{ '' if not tailscale_policy_write_command else tailscale_policy_write_command
-         ~ (' -e tailscale_policy_restore=' ~ _tailscale_policy_restore_file | basename if _tailscale_policy_restore
+         ~ (' -e tailscale_policy_restore=' ~ _tailscale_policy_restore_file if _tailscale_policy_restore
             else ' -e tailscale_policy_overwrite=true' if tailscale_policy_overwrite | bool else '') }}
     # What the run did, a line for the policy and one for the lock, the first the gist.
     _tailscale_policy_report: >-
       {%- set plan = _tailscale_policy_plan -%}
-      {%- set restored = _tailscale_policy_restore_file | basename if _tailscale_policy_restore else '' -%}
+      {%- set restored = _tailscale_policy_restore_file if _tailscale_policy_restore else '' -%}
       {%- set backup = _tailscale_policy_kept -%}
       {%- set source = ('the backup ' ~ restored) if restored else "this setup's" -%}
       {%- if plan.action == 'none' -%}
@@ -122,7 +110,6 @@
         headers:
           Authorization: "{{ _tailscale_policy_auth }}"
           Accept: application/hujson
-        ca_path: "{{ tailscale_policy_api_ca or omit }}"
         return_content: true
       check_mode: false
       no_log: true
@@ -135,7 +122,6 @@
         headers:
           Authorization: "{{ _tailscale_policy_auth }}"
           Accept: application/json
-        ca_path: "{{ tailscale_policy_api_ca or omit }}"
         return_content: true
       check_mode: false
       no_log: true
@@ -178,7 +164,7 @@
 
     - name: api | Read the backup
       ansible.builtin.slurp:
-        src: "{{ _tailscale_policy_restore_file }}"
+        src: "{{ tailscale_policy_backups }}/{{ _tailscale_policy_restore_file }}"
       no_log: true
       register: _tailscale_policy_backup
       when: _tailscale_policy_restore | length > 0
@@ -206,7 +192,7 @@
         msg: "{{ [_tailscale_policy_head] + _tailscale_policy_plan.changes }}"
       vars:
         _tailscale_policy_head: >-
-          The tailnet's policy differs from {{ 'the backup ' ~ (_tailscale_policy_restore_file | basename)
+          The tailnet's policy differs from {{ 'the backup ' ~ _tailscale_policy_restore_file
           if _tailscale_policy_restore else "this setup's" }}; writing it changes this (- out, + in):
       when: _tailscale_policy_plan.action != 'none' and _tailscale_policy_plan.changes | length > 0
 
@@ -225,7 +211,6 @@
           Content-Type: application/hujson
         body_format: raw
         body: "{{ _tailscale_policy_plan.text }}"
-        ca_path: "{{ tailscale_policy_api_ca or omit }}"
         return_content: true
       check_mode: false
       no_log: true
@@ -272,7 +257,6 @@
               If-Match: "{{ _tailscale_policy_live_text.etag }}"
             body_format: raw
             body: "{{ _tailscale_policy_plan.text }}"
-            ca_path: "{{ tailscale_policy_api_ca or omit }}"
             return_content: true
           no_log: true
           failed_when: false
@@ -293,7 +277,6 @@
             headers:
               Authorization: "{{ _tailscale_policy_auth }}"
               Accept: application/json
-            ca_path: "{{ tailscale_policy_api_ca or omit }}"
             return_content: true
           no_log: true
           failed_when: false
@@ -338,7 +321,6 @@
         headers:
           Authorization: "{{ _tailscale_policy_auth }}"
           Accept: application/json
-        ca_path: "{{ tailscale_policy_api_ca or omit }}"
         return_content: true
       check_mode: false
       no_log: true
@@ -354,7 +336,6 @@
           Authorization: "{{ _tailscale_policy_auth }}"
         body_format: json
         body: "{{ _tailscale_policy_lock_wanted }}"
-        ca_path: "{{ tailscale_policy_api_ca or omit }}"
         return_content: true
       no_log: true
       failed_when: false

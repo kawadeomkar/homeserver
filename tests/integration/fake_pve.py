@@ -1,7 +1,7 @@
 """Stand-ins for the Proxmox VE commands roles/proxmox_storage, roles/proxmox_apt, roles/proxmox_backup and
 roles/proxmox_vm run, for the idempotence tests.
 
-`pvesh get /storage`, `pvesh get /nodes/<node>/config`, `pvesh get /nodes/<node>/storage/<id>/status`,
+`pvesh get /storage`, `pvesh get /nodes/<node>/config`, `pvesh get /nodes/<node>/storage`,
 `pvesm add nfs`, `pvesm set`, `pvenode config set`, `systemctl daemon-reload` (counted in the state's
 `daemon_reloads`), `hostname -s`, `apt-get update` and `apt-get dist-upgrade`, backed by a JSON file named by
 $FAKE_PVE_STATE.
@@ -25,7 +25,7 @@ reads are described under backup_run().
 
 VMs: `qm create|set|config|status|start|shutdown`, `qm disk resize` and `qm disk move`, and pvesh's /nodes/<node>/qemu,
 /nodes/<node>/lxc (the state's `containers`), .../qemu/<id>/config and .../pending, /nodes/<node>/status,
-/nodes/<node>/storage, .../storage/<id>/content (filtered by --content and --vmid; as on Proxmox, files that belong
+.../storage/<id>/content (filtered by --content and --vmid; as on Proxmox, files that belong
 to no VMID, such as imports and snippets, match any --vmid, and a container's volumes are listed as rootdir when the
 test seeds them so), .../download-url and /nodes/<node>/tasks/<upid>/status. Written from Proxmox VE 9's API schema
 and documentation, not yet captured from a host: `qm create` refuses a VMID that exists, a disk on a storage that
@@ -278,12 +278,8 @@ def check_node(node):
         fail(f"500 hostname lookup '{node}' failed")
 
 
-def get_storage_status(state, node, sid, opts):
-    check_node(node)
-    no_options(opts)
-    entry = next((s for s in state["storage"] if s["storage"] == sid), None)
-    if entry is None:
-        fail(f"500 storage '{sid}' does not exist")
+def storage_status(state, entry):
+    sid = entry["storage"]
     restricted = "nodes" in entry and NODE not in entry["nodes"].split(",")
     enabled = not entry.get("disable") and not restricted
     active = enabled and sid not in state.get("inactive", [])
@@ -1022,7 +1018,7 @@ def get_cluster_resources(state, opts):
             entry["tags"] = config["tags"]
         out.append(entry)
     for entry in state["storage"]:
-        status = get_storage_status(state, NODE, entry["storage"], {})
+        status = storage_status(state, entry)
         out.append(
             {
                 "id": f"storage/{NODE}/{entry['storage']}",
@@ -1067,11 +1063,7 @@ def get_vm_rrddata(state, node, vmid, opts):
 def get_node_storage(state, node, opts):
     check_node(node)
     no_options(opts)
-    out = []
-    for entry in state["storage"]:
-        status = get_storage_status(state, node, entry["storage"], {})
-        out.append({"storage": entry["storage"], **status})
-    return out
+    return [{"storage": entry["storage"], **storage_status(state, entry)} for entry in state["storage"]]
 
 
 def get_content(state, node, sid, opts):
@@ -1154,7 +1146,6 @@ ROUTES = [
     (re.compile(r"/nodes/([^/]+)/tasks"), {"get": get_tasks}),
     (re.compile(r"/nodes/([^/]+)/tasks/([^/]+)/log"), {"get": get_task_log}),
     (re.compile(r"/cluster/jobs/schedule-analyze"), {"get": schedule_analyze}),
-    (re.compile(r"/nodes/([^/]+)/storage/([^/]+)/status"), {"get": get_storage_status}),
     (re.compile(r"/cluster/backup"), {"get": get_backup_jobs, "create": create_backup_job}),
     (re.compile(r"/cluster/backup/([^/]+)"), {"get": get_backup_job, "set": set_backup_job}),
 ]

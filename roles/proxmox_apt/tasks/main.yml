@@ -62,9 +62,9 @@
     content: |
       Types: deb
       URIs: {{ item.uris | join(' ') }}
-      Suites: {{ item.suites | default([proxmox_apt_release]) | join(' ') }}
+      Suites: {{ proxmox_apt_release }}
       Components: {{ item.components | join(' ') }}
-      Signed-By: {{ item.signed_by | default(proxmox_apt_signed_by) }}
+      Signed-By: {{ proxmox_apt_signed_by }}
     mode: "0644"
   loop: "{{ proxmox_apt_sources }}"
   loop_control:

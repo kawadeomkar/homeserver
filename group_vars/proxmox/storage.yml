@@ -28,3 +28,8 @@ proxmox_storage_startall_wait: >-
   {%- endfor -%}
   {{ out }}
 proxmox_storage_startall_wait_timeout: 600
+
+# proxmox_vm's plays never add a storage: with a NAS's missing, as on a fresh host, a dry run reports it as pending, and
+# both that and a real run say to run just deploy proxmox first.
+proxmox_vm_pending_storages: "{{ proxmox_storage_nfs | map(attribute='id') | list }}"
+proxmox_vm_pending_storages_hint: "just deploy proxmox adds it: run that first"

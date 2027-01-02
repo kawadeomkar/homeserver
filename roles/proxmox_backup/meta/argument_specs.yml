@@ -15,8 +15,8 @@ argument_specs:
         elements: dict
         default: []
         description: >-
-          Jobs, each with id, schedule, storage and vmid (a list of VMIDs); optional mode (snapshot), compress
-          (zstd), prune_backups, notes_template and enabled (true).
+          Jobs, each with id, schedule, storage, vmid (a list of VMIDs), prune_backups and notes_template; optional
+          mode (snapshot), compress (zstd) and enabled (true).
       proxmox_backup_pending_storages:
         type: list
         elements: str

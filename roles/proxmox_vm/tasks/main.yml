@@ -24,11 +24,10 @@
       register: proxmox_vm_hostname
       changed_when: false
       check_mode: false
-      when: proxmox_vm_node | length == 0
 
     - name: Use the node's name
       ansible.builtin.set_fact:
-        proxmox_vm_node_name: "{{ proxmox_vm_node if proxmox_vm_node | length > 0 else proxmox_vm_hostname.stdout | trim }}"
+        proxmox_vm_node_name: "{{ proxmox_vm_hostname.stdout | trim }}"
 
     - name: Read the storage configuration
       ansible.builtin.command:
@@ -171,14 +170,16 @@
       check_mode: false
       loop: "{{ proxmox_vm_existing }}"
 
-    # Only for the report of ISOs no VM uses: other VMs' CD-ROMs count too.
+    # Only for the report of ISOs no VM uses, where other VMs' CD-ROMs count too, so read only when an old one is stored.
     - name: Read the other VMs' configuration
       ansible.builtin.command:
         argv: [pvesh, get, "/nodes/{{ proxmox_vm_node_name }}/qemu/{{ item }}/config", --output-format, json]
       register: proxmox_vm_other_configs
       changed_when: false
       check_mode: false
-      loop: "{{ proxmox_vm_qemu.stdout | from_json | map(attribute='vmid') | map('string') | reject('in', proxmox_vm_existing) | list }}"
+      loop: >-
+        {{ proxmox_vm_qemu.stdout | from_json | map(attribute='vmid') | map('string') | reject('in', proxmox_vm_existing) | list
+           if proxmox_vm_file_volumes | proxmox_vm_unused_isos(proxmox_vm_files, []) else [] }}
 
     - name: Read each existing VM's pending changes
       ansible.builtin.command:
@@ -238,14 +239,6 @@
       check_mode: false
       loop: "{{ proxmox_vm_budgeted }}"
 
-    - name: Read each budgeted storage's size
-      ansible.builtin.command:
-        argv: [pvesh, get, "/nodes/{{ proxmox_vm_node_name }}/storage/{{ item }}/status", --output-format, json]
-      register: proxmox_vm_budget_status
-      changed_when: false
-      check_mode: false
-      loop: "{{ proxmox_vm_budgeted }}"
-
     - name: Read the node's memory
       ansible.builtin.command:
         argv: [pvesh, get, "/nodes/{{ proxmox_vm_node_name }}/status", --output-format, json]
@@ -272,7 +265,6 @@
           lxc: "{{ proxmox_vm_lxc.stdout | from_json }}"
           node_storage: "{{ proxmox_vm_node_storage.stdout | from_json }}"
           configs: "{{ dict(proxmox_vm_existing | zip(proxmox_vm_configs.results | map(attribute='stdout') | map('from_json'))) }}"
-          pending: "{{ dict(proxmox_vm_existing | zip(proxmox_vm_pending.results | map(attribute='stdout') | map('from_json'))) }}"
           volumes: >-
             {%- set out = {} -%}
             {%- for r in proxmox_vm_leftovers.results -%}
@@ -280,9 +272,7 @@
             {%- endfor -%}
             {{ out }}
           contents: "{{ dict(proxmox_vm_budgeted | zip(proxmox_vm_budget_content.results | map(attribute='stdout') | map('from_json'))) }}"
-          totals: >-
-            {{ dict(proxmox_vm_budgeted | zip(proxmox_vm_budget_status.results | map(attribute='stdout') | map('from_json')
-               | map(attribute='total'))) }}
+          totals: "{{ proxmox_vm_node_storage.stdout | from_json | items2dict(key_name='storage', value_name='total') }}"
           host_headroom: "{{ (proxmox_vm_host_headroom_gib | int) * 1073741824 }}"
           memory_total: "{{ ((proxmox_vm_node_status.stdout | from_json).memory | default({})).total | default(0) }}"
 
@@ -382,57 +372,40 @@
     # ------------------------------------------------------------------------------------- the report ---
     # Every VM's MAC, for checking against the router's DHCP reservations, and every setting that waits for a
     # restart: a watchdog added to a running VM, say, does nothing until then. The role never restarts a VM.
+    # Read again only when this run changed a VM; a dry run changes none.
     - name: Read the VMs' configuration and pending changes again
       ansible.builtin.command:
         argv: [pvesh, get, "/nodes/{{ proxmox_vm_node_name }}/qemu/{{ item.0 }}/{{ item.1 }}", --output-format, json]
       register: proxmox_vm_after
       changed_when: false
       loop: "{{ proxmox_vm_vms | map(attribute='vmid') | map('string') | product(['config', 'pending']) | list }}"
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - (proxmox_vm_plan.create + proxmox_vm_plan.set + proxmox_vm_plan.move + proxmox_vm_plan.resize
+           + proxmox_vm_plan.start) | length > 0
 
     # What waits for a restart is also recorded as left to do (NEXT STEPS), in just status's words.
     - name: Say what waits for a restart, with each VM's MAC, and record it
       vars:
         _after: "{{ proxmox_vm_after.results | default([]) | rejectattr('skipped', 'defined') | list }}"
-        _names: "{{ dict(proxmox_vm_vms | map(attribute='vmid') | map('string') | zip(proxmox_vm_vms | map(attribute='name'))) }}"
-        _ids: "{{ dict(proxmox_vm_vms | map(attribute='name') | zip(proxmox_vm_vms | map(attribute='vmid') | map('string'))) }}"
-        _macs: >-
-          {%- set out = {} -%}
-          {%- for r in _after if r.item.1 == 'config' -%}
-          {%-   set net = (r.stdout | from_json).net0 | default('') -%}
-          {%-   set _ = out.update({(r.stdout | from_json).name | default(r.item.0): net | regex_search('[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}')}) -%}
-          {%- endfor -%}
-          {{ out if _after else proxmox_vm_plan.macs }}
-        # Each VM a restart waits for, with the settings it would apply: read from the node after a real run, from
-        # the plan in a dry run.
-        _restart: >-
-          {%- set out = [] -%}
-          {%- if _after -%}
-          {%-   for r in _after if r.item.1 == 'pending' -%}
-          {%-     set keys = r.stdout | from_json | selectattr('pending', 'defined') | map(attribute='key') | list
-                             + (r.stdout | from_json | selectattr('delete', 'defined') | map(attribute='key') | list) -%}
-          {%-     if keys -%}
-          {%-       set _ = out.append({'vmid': r.item.0, 'name': _names[r.item.0] | default(r.item.0), 'keys': keys | sort}) -%}
-          {%-     endif -%}
-          {%-   endfor -%}
-          {%- else -%}
-          {%-   for name, keys in proxmox_vm_plan.restart.items() -%}
-          {%-     set _ = out.append({'vmid': _ids[name] | default(''), 'name': name, 'keys': keys | sort}) -%}
-          {%-   endfor -%}
-          {%- endif -%}
-          {{ out }}
+        _ids: "{{ proxmox_vm_vms | map(attribute='vmid') | map('string') | list if _after else proxmox_vm_existing }}"
+        _configs: "{{ _after | selectattr('item.1', 'eq', 'config') | list if _after else proxmox_vm_configs.results }}"
+        _pending: "{{ _after | selectattr('item.1', 'eq', 'pending') | list if _after else proxmox_vm_pending.results }}"
+        _report: >-
+          {{ proxmox_vm_vms | proxmox_vm_report(dict(_ids | zip(_configs | map(attribute='stdout') | map('from_json'))),
+                                                dict(_ids | zip(_pending | map(attribute='stdout') | map('from_json')))) }}
       block:
         - name: Show each VM's MAC, and what waits for a restart
           ansible.builtin.debug:
             msg: >-
               {%- set out = [] -%}
-              {%- for vm in _restart -%}
-              {%-   set _ = out.append((vm.vmid ~ ' ' ~ vm.name) | trim ~ ' waits for a restart to apply '
+              {%- for vm in _report.restart -%}
+              {%-   set _ = out.append(vm.vmid ~ ' ' ~ vm.name ~ ' waits for a restart to apply '
                                        ~ vm['keys'] | join(', ') ~ ': qm reboot ' ~ vm.vmid) -%}
               {%- endfor -%}
               {%- set _ = out.append('nothing waits for a restart') if not out else none -%}
               {%- set macs = [] -%}
-              {%- for name, mac in _macs.items() -%}{%- set _ = macs.append(name ~ ' ' ~ mac) -%}{%- endfor -%}
+              {%- for name, mac in _report.macs.items() -%}{%- set _ = macs.append(name ~ ' ' ~ mac) -%}{%- endfor -%}
               {%- set _ = out.append('MACs, for the DHCP reservations: ' ~ macs | join(', ')) if macs else none -%}
               {{ out }}
 
@@ -442,9 +415,9 @@
               homeserver_next:
                 restart: >-
                   {%- set out = {} -%}
-                  {%- for vm in _restart -%}
+                  {%- for vm in _report.restart -%}
                   {%-   set _ = out.update({vm.name: {
-                          'text': (vm.vmid ~ ' ' ~ vm.name) | trim ~ ' waits for a restart to apply ' ~ vm['keys'] | join(', '),
+                          'text': vm.vmid ~ ' ' ~ vm.name ~ ' waits for a restart to apply ' ~ vm['keys'] | join(', '),
                           'command': 'qm reboot ' ~ vm.vmid}}) -%}
                   {%- endfor -%}
                   {{ out }}

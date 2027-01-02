@@ -22,14 +22,12 @@ format option.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `proxmox_storage_nfs` | `[]` | Storages: `id`, `export`; optional `server`, `content`, `format`, `nfs_options`, `enabled` |
+| `proxmox_storage_nfs` | `[]` | Storages: `id`, `export`; optional `server`, `content` |
 | `proxmox_storage_nfs_server` | `""` | NFS server for entries without their own |
 | `proxmox_storage_local` | `[]` | Ids of storage of any type the node must already have; checked, never created or changed |
 | `proxmox_storage_nfs_options` | `""` | Mount options, e.g. `vers=4.2`; empty leaves Proxmox's defaults |
-| `proxmox_storage_format` | `qcow2` | Default image format |
-| `proxmox_storage_content` | `[images]` | Content types |
-| `proxmox_storage_enabled` | `true` | Enabled state |
-| `proxmox_storage_node` | `""` | Node name; empty means the host's short hostname |
+| `proxmox_storage_format` | `qcow2` | Image format of a new disk |
+| `proxmox_storage_content` | `[images]` | Content types of entries without their own |
 | `proxmox_storage_startall_delay` | `null` | Seconds to wait at boot before starting VMs (0-300); null leaves it alone |
 | `proxmox_storage_startall_wait` | `[]` | Storage ids the start at boot then waits for, until each is active |
 | `proxmox_storage_startall_wait_timeout` | `600` | The longest that wait lasts, in seconds |

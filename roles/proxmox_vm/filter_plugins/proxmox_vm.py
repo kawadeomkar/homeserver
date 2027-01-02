@@ -458,7 +458,7 @@ def plan(vms, facts):
     move_command: how to run it with move_disks, named when a disk is refused for being on another storage;
     storage_config: `pvesh get /storage`; qemu: `pvesh get /nodes/<node>/qemu`; lxc: `pvesh get /nodes/<node>/lxc`;
     node_storage: `pvesh get /nodes/<node>/storage`, which says whether each storage is active;
-    configs and pending: per existing VM's vmid, its configuration and its pending changes;
+    configs: per existing VM's vmid, its configuration;
     volumes: per missing VM's vmid, what the node's active storages list for its VMID (Proxmox adds files that
     belong to no VMID, such as imports and snippets, which are left out here);
     contents and totals: per budgeted storage, its volumes (every content type) and its size in bytes;
@@ -471,7 +471,7 @@ def plan(vms, facts):
     config = facts.get("storage_config") or []
     qemu = {str(entry["vmid"]): entry for entry in facts.get("qemu") or []}
     errors, warnings = [], []
-    result = {"create": [], "set": [], "move": [], "resize": [], "start": [], "restart": {}, "macs": {}, "summary": {}}
+    result = {"create": [], "set": [], "move": [], "resize": [], "start": [], "summary": {}}
 
     # Every storage a VM's disks go on must exist, be enabled and hold images.
     for storage in sorted(
@@ -549,19 +549,11 @@ def plan(vms, facts):
             changes.append("start")
         result["summary"][vm["name"]] = changes or "ok"
         mac, want = configured_mac(current), (vm.get("net") or {}).get("mac")
-        result["macs"][vm["name"]] = mac
         if want and mac and mac.lower() != str(want).lower():
             warnings.append(
                 f"VM {vmid} ({vm['name']}) has the MAC {mac}, configured as {want}. The role never changes it: fix "
                 f"the DHCP reservation or kubernetes_node_macs, whichever is wrong, or the VM's net0 by hand"
             )
-        waiting = sorted(
-            entry["key"]
-            for entry in (facts.get("pending") or {}).get(vmid, [])
-            if "pending" in entry or entry.get("delete")
-        )
-        if waiting:
-            result["restart"][vm["name"]] = waiting
 
     # The disk budget: on thin LVM, ZFS, a directory or BTRFS, the disks' provisioned sizes, other guests' included,
     # never add up to more than the storage's size. Counted from what is provisioned, never from what is free, which
@@ -648,11 +640,29 @@ def unused_isos(volumes, isos, attached):
     return sorted(out)
 
 
+def report(vms, configs, pending):
+    """What the role says of its VMs at the end, from `pvesh get .../config` and `.../pending` by vmid: each VM's MAC by
+    its name, and each VM a restart waits for, with the settings it would apply. A VM a dry run would create is in
+    neither."""
+    macs, restart = {}, []
+    for vm in vms:
+        vmid = str(vm["vmid"])
+        if vmid not in configs:
+            continue
+        mac = re.search(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}", configs[vmid].get("net0") or "")
+        macs[vm["name"]] = mac and mac[0]
+        keys = sorted(entry["key"] for entry in pending[vmid] if "pending" in entry or entry.get("delete"))
+        if keys:
+            restart.append({"vmid": vmid, "name": vm["name"], "keys": keys})
+    return {"macs": macs, "restart": restart}
+
+
 class FilterModule:
     def filters(self):
         return {
             "proxmox_vm_input_errors": input_errors,
             "proxmox_vm_plan": plan,
+            "proxmox_vm_report": report,
             "proxmox_vm_unused_isos": unused_isos,
             "proxmox_vm_growth": growth,
             "proxmox_vm_storage_problem": storage_problems,

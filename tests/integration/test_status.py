@@ -1254,7 +1254,7 @@ def test_the_tailnet_s_policy(tree, tmp_path):
     work.mkdir()
     api = FakeTailscaleApi(tmp_path, certs.ca_and_server(work, "tailscale-api"))
     try:
-        env = environment(tree, state, **tailscale_environment(tailscale))
+        env = environment(tree, state, **tailscale_environment(tailscale), **api.env())
         env["PATH"] = env["PATH"].replace(
             str(HERE / "fake_pve_bin"), f"{HERE / 'fake_pve_bin'}:{HERE / 'fake_tailscale_bin'}"
         )

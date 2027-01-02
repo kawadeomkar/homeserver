@@ -32,7 +32,7 @@ Description: Keep Proxmox VE's scheduled vzdump backup jobs as configured
     - **Type**: list
     - **Default**: []
   
-    - **Description**: Jobs, each with id, schedule, storage and vmid (a list of VMIDs); optional mode (snapshot), compress (zstd), prune_backups, notes_template and enabled (true).
+    - **Description**: Jobs, each with id, schedule, storage, vmid (a list of VMIDs), prune_backups and notes_template; optional mode (snapshot), compress (zstd) and enabled (true).
   
   
   

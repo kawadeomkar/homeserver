@@ -48,19 +48,19 @@ for them with a fake on `PATH`; the `apt` module needs python3-apt on the node.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `proxmox_apt_sources` | `[]` | Repository files to write: `name`, `uris`, `components`; optional `suites`, `signed_by` |
+| `proxmox_apt_sources` | `[]` | Repository files to write: `name`, `uris`, `components` |
 | `proxmox_apt_disabled` | `[]` | Names of repository files to mark `Enabled: false` when they exist |
 | `proxmox_apt_upgrade` | `false` | Refresh the package lists and dist-upgrade; simulate only in check mode |
 | `proxmox_apt_reboot_packages` | `[]` | Packages besides the kernel whose upgrade needs a reboot, such as `dbus` or `intel-microcode`; an upgrade of one is recorded in the flag file |
 | `proxmox_apt_reboot_required_file` | `/run/reboot-required` | Debian's flag file for a pending reboot; must be on a filesystem a boot empties |
 | `proxmox_apt_reboot_command` | `""` | What to do about a pending reboot, recorded under `homeserver_next` as left to do beside the reason, which the stdout callback prints as NEXT STEPS; empty, the reason alone |
 | `proxmox_apt_suite` | `""` | The Debian release for the repositories; empty reads it from the node's `/etc/os-release` |
-| `proxmox_apt_signed_by` | `/usr/share/keyrings/proxmox-archive-keyring.gpg` | Signing key for entries without their own |
+| `proxmox_apt_signed_by` | `/usr/share/keyrings/proxmox-archive-keyring.gpg` | Signing key of the repositories |
 | `proxmox_apt_sources_dir` | `/etc/apt/sources.list.d` | Where apt keeps its deb822 files; the tests point it at a scratch directory |
 
 Each entry of `proxmox_apt_sources` becomes `<name>.sources`, with `Types: deb`, its `uris` and
-`components` joined by spaces, `Suites` from `suites` or the node's release, and `Signed-By` from
-`signed_by` or the role-wide key. A name in both lists, an empty name or one with a slash is refused.
+`components` joined by spaces, and the node's release and the signing key as `Suites` and `Signed-By`. A name in both
+lists, an empty name or one with a slash is refused.
 
 ## Example
 

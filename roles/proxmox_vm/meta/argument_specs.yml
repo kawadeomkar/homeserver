@@ -84,10 +84,6 @@ argument_specs:
         description: >-
           How to run the role again with proxmox_vm_move_disks, named when a disk on another storage is refused.
           Empty means the play again with -e proxmox_vm_move_disks=true.
-      proxmox_vm_node:
-        type: str
-        default: ""
-        description: The node's name in Proxmox. Empty means the host's short hostname.
       proxmox_vm_power: &proxmox_vm_power
         type: str
         choices: ["", stopped, running]

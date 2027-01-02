@@ -46,9 +46,6 @@ haos_vms: >-
        'watchdog': {'model': 'i6300esb', 'action': 'reset'}, 'onboot': true, 'startup': 'order=3,up=60,down=120',
        'tags': ['haos'], 'usb': haos_usb | default([], true), 'start': true}]
      if haos_present else [] }}
-# The persistent NAS storage is added by proxmox_storage in the Proxmox play, so a dry run on a fresh host reports
-# it as pending.
-haos_pending_storages: "{{ proxmox_storage_nfs | map(attribute='id') | list }}"
 
 # The owner account roles/haos_onboard creates while a new Home Assistant's onboarding is open.
 haos_owner_password: "{{ vault_haos_owner_password | default('') }}"

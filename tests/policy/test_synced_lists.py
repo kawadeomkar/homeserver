@@ -96,7 +96,7 @@ def test_each_stand_in_loads_the_group_vars_its_roles_read():
     A file that also sets a variable the play's own vars give cannot be loaded at all: vars_files outranks a play's
     vars, where group_vars rank below them, so it would replace them. homeassistant.yml's stand-in is one: it leaves
     group_vars/proxmox/vms.yml out, which gives the cluster's VMs under the names the play gives Home Assistant's, and
-    so runs proxmox_vm's host budget and pending-storage hint on the role's defaults."""
+    so runs proxmox_vm's host budget on the role's defaults."""
     missing = []
     for path in sorted((ROOT / "tests" / "integration").glob("*.yml")):
         for play in load(path):

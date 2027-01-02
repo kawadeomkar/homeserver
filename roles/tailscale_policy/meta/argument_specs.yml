@@ -80,10 +80,6 @@ argument_specs:
         type: str
         default: https://api.tailscale.com/api/v2
         description: Tailscale's API, over HTTPS.
-      tailscale_policy_api_ca: &tailscale_policy_api_ca
-        type: str
-        default: ""
-        description: A CA file for the API's certificate; empty, the system's.
       tailscale_policy_lock: &tailscale_policy_lock
         type: bool
         default: false
@@ -118,5 +114,4 @@ argument_specs:
       tailscale_policy_client_id: *tailscale_policy_client_id
       tailscale_policy_client_secret: *tailscale_policy_client_secret
       tailscale_policy_api: *tailscale_policy_api
-      tailscale_policy_api_ca: *tailscale_policy_api_ca
       tailscale_policy_lock: *tailscale_policy_lock

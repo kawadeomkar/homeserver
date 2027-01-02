@@ -72,7 +72,6 @@
         contracts_only: *only
         contracts_connection:
           url: "{{ tailscale_policy_api | default('https://api.tailscale.com/api/v2') }}"
-          ca: "{{ tailscale_policy_api_ca | default('') }}"
           key: "{{ tailscale_policy_client_id | string | trim }}"
           secret: "{{ tailscale_policy_client_secret }}"
 

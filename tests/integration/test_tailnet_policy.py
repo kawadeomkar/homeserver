@@ -243,12 +243,15 @@ class FakeApi:
         self.log.write_text("")
         return [json.loads(line) for line in lines]
 
+    def env(self):
+        """What makes a run trust the fake's certificate: OpenSSL's own default CA file."""
+        return {"SSL_CERT_FILE": str(self.ca)}
+
     def vars(self):
         return {
             "vault_tailscale_policy_client_id": CLIENT_ID,
             "vault_tailscale_policy_client_secret": self.secret,
             "tailscale_policy_api": f"https://127.0.0.1:{self.port}/api/v2",
-            "tailscale_policy_api_ca": str(self.ca),
             "flux_sync_url": "https://github.com/example/homeserver.git",
         }
 
@@ -267,7 +270,7 @@ def api(tmp_path, api_certificates):
 def written(api, tmp_path, check=False, **given):
     """A run against the fake API, with the policy client, in a directory of the test's own."""
     extra = {**SETTINGS, **api.vars(), "tailscale_policy_dir": str(tmp_path / "policy"), **given}
-    result = run(PLAYBOOK, extra, check=check, env=home(tmp_path))
+    result = run(PLAYBOOK, extra, check=check, env=home(tmp_path) | api.env())
     assert api.secret not in result[2], "the client secret is never printed"
     return result
 

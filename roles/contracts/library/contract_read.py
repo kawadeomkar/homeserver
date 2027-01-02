@@ -54,10 +54,6 @@ options:
     description: Tailscale's API, C(https) and without a slash at its end.
     type: str
     default: ""
-  ca:
-    description: A CA file to check O(url)'s certificate with; empty, the system's.
-    type: str
-    default: ""
   nodes:
     description: The cluster's nodes' addresses.
     type: list
@@ -124,7 +120,6 @@ def main():
             validate_certs=dict(type="bool", default=False),
             cert_sha256=dict(type="str", default=""),
             url=dict(type="str", default=""),
-            ca=dict(type="str", default=""),
             nodes=dict(type="list", elements="str", default=[]),
             talosconfig=dict(type="str", default=""),
             timeout=dict(type="int", default=30),

@@ -85,7 +85,6 @@ A download's own task status is checked: `pvesh` can exit 0 for a download that 
 | `proxmox_vm_rebuild_command` | `""` | How to run the role again with that switch, which the refusal names: the play's just recipe, say |
 | `proxmox_vm_move_disks` | `false` | Move a disk that is on another storage than configured, instead of refusing it |
 | `proxmox_vm_move_command` | `""` | How to run the role again with that switch, which the refusal names |
-| `proxmox_vm_node` | `""` | Node name; empty means the host's short hostname |
 | `proxmox_vm_power` | `""` | The power entry point: `stopped` or `running`; empty does nothing |
 | `proxmox_vm_power_vmids` | `[]` | The power entry point's VMs |
 | `proxmox_vm_power_timeout` | `180` | Seconds a VM's own shutdown may take before the run fails |
@@ -221,10 +220,12 @@ running worker it waits for a restart, which is by hand, as is the `just talos-u
 The rest of `vms.yml`:
 
 - `proxmox_vm_host_headroom_gib: 16`, for a ZFS or BTRFS install or a directory storage.
-- `proxmox_vm_pending_storages`: the NFS storages `roles/proxmox_storage` adds in `proxmox.yml` (the ids of
-  `proxmox_storage_nfs`), never this play, with the hint "just deploy proxmox adds it: run that first".
 - `proxmox_vm_rebuild_command` and `proxmox_vm_move_command`: `just deploy kubernetes -e
   proxmox_vm_ignore_existing_volumes=true` and `just deploy kubernetes -e proxmox_vm_move_disks=true`.
+
+`group_vars/proxmox/storage.yml` gives `proxmox_vm_pending_storages`, for Home Assistant's play too: the NFS storages
+`roles/proxmox_storage` adds in `proxmox.yml` (the ids of `proxmox_storage_nfs`), with the hint "just deploy proxmox
+adds it: run that first".
 
 The NAS's storages are not budgeted (NFS); the NAS's quotas cap them: `homeserver-persistent` by the quota on
 `persistent/proxmox/vm` (`vm_storage_persistent_quota_gib`), `homeserver-ephemeral` by the 1 TiB quota on
@@ -238,10 +239,9 @@ until run with `proxmox_vm_move_disks`. The nightly backup covers both VMs in ei
 
 `homeassistant.yml` runs this role, then `roles/haos_onboard`, on the Proxmox host, with play vars made from
 `group_vars/proxmox/haos.yml`: `proxmox_vm_vms` is `haos_vms`, `proxmox_vm_isos` empty, `proxmox_vm_imports` the
-pinned OVA (`haos_imports`: `haos_version` with `haos_ova_sha256`), `proxmox_vm_pending_storages`
-`haos_pending_storages`, and the rebuild and move commands name `just deploy homeassistant`. They are the names
-`vms.yml` gives the cluster's VMs, so they are set for that play alone. The VM's layout is in
-`roles/haos_onboard`'s README.
+pinned OVA (`haos_imports`: `haos_version` with `haos_ova_sha256`), and the rebuild and move commands name
+`just deploy homeassistant`. They are the names `vms.yml` gives the cluster's VMs, so they are set for that play alone.
+The VM's layout is in `roles/haos_onboard`'s README.
 
 ## Tests
 

@@ -9,7 +9,7 @@ contracts_only: []
 # The shapes of the fakes' answers, {system: {read: ...}}, as tests/integration/contract_fakes.py prints them.
 contracts_fakes: {}
 # How contract_read reaches the system: its own options, those the system needs (hosts, port, key, secret,
-# validate_certs, cert_sha256, url, ca, nodes, talosconfig).
+# validate_certs, cert_sha256, url, nodes, talosconfig).
 contracts_connection: {}
 # How long, in seconds, each read may take.
 contracts_timeout: 30

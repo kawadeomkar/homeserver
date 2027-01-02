@@ -53,7 +53,7 @@ Description: Set a Proxmox VE node's package repositories and upgrade its packag
     - **Type**: str
     - **Default**: /usr/share/keyrings/proxmox-archive-keyring.gpg
   
-    - **Description**: Signing key for entries that do not name their own.
+    - **Description**: Signing key of the repositories in proxmox_apt_sources.
   
   
   
@@ -63,7 +63,7 @@ Description: Set a Proxmox VE node's package repositories and upgrade its packag
     - **Type**: list
     - **Default**: []
   
-    - **Description**: Repository files to write, each with name, uris and components; optional suites and signed_by.
+    - **Description**: Repository files to write, each with name, uris and components.
   
   
   

@@ -24,12 +24,12 @@ argument_specs:
       proxmox_apt_signed_by:
         type: str
         default: /usr/share/keyrings/proxmox-archive-keyring.gpg
-        description: Signing key for entries that do not name their own.
+        description: Signing key of the repositories in proxmox_apt_sources.
       proxmox_apt_sources:
         type: list
         elements: dict
         default: []
-        description: Repository files to write, each with name, uris and components; optional suites and signed_by.
+        description: Repository files to write, each with name, uris and components.
       proxmox_apt_disabled:
         type: list
         elements: str

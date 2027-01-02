@@ -90,20 +90,16 @@
       {%-   endif -%}
       {%- endfor -%}
       {{ out }}
-    # Each job's managed settings as pvesh takes and shows them; optional ones left empty are not managed.
+    # Each job's managed settings as pvesh takes and shows them.
     _wanted: >-
       {%- set out = {} -%}
       {%- for job in proxmox_backup_jobs -%}
       {%-   set fields = {'schedule': job.schedule | string, 'storage': job.storage,
                           'vmid': job.vmid | map('int') | sort | map('string') | join(','),
                           'mode': job.mode | default('snapshot'), 'compress': job.compress | default('zstd'),
-                          'enabled': '1' if job.enabled | default(true) | bool else '0'} -%}
-      {%-   if job.prune_backups | default('') -%}
-      {%-     set _ = fields.update({'prune-backups': job.prune_backups.split(',') | map('trim') | sort | join(',')}) -%}
-      {%-   endif -%}
-      {%-   if job.notes_template | default('') -%}
-      {%-     set _ = fields.update({'notes-template': job.notes_template}) -%}
-      {%-   endif -%}
+                          'enabled': '1' if job.enabled | default(true) | bool else '0',
+                          'prune-backups': job.prune_backups.split(',') | map('trim') | sort | join(','),
+                          'notes-template': job.notes_template} -%}
       {%-   set _ = out.update({job.id: fields}) -%}
       {%- endfor -%}
       {{ out }}
