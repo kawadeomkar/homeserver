@@ -214,7 +214,6 @@ neither the policy, its logins nor the token.
 | `tailscale_policy_overwrite` | `false` | For one run, with `-e`: replace a live policy the role would refuse |
 | `tailscale_policy_restore` | `""` | For one run, with `-e`: write a backup back, `latest` or its file name; needs the client |
 | `tailscale_policy_api` | `https://api.tailscale.com/api/v2` | Tailscale's API, over HTTPS |
-| `tailscale_policy_api_ca` | `""` | A CA file for the API's certificate (the tests' fake); empty, the system's |
 | `tailscale_policy_lock` | `false` | Turn on the console's lock once the policy is written |
 | `tailscale_policy_lock_link` | `""` | The page the lock's notice links to |
 | `tailscale_policy_write_command` | `""` | The command NEXT STEPS names for a write a dry run found, with the dry run's switch; none when empty |

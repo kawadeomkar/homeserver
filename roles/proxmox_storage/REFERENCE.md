@@ -44,7 +44,7 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
     - **Type**: list
     - **Default**: []
   
-    - **Description**: Storages, each with id and export; optional server, content, format, nfs_options, enabled.
+    - **Description**: Storages, each with id and export; optional server and content.
   
   
   
@@ -66,7 +66,7 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
     - **Type**: str
     - **Default**: 
   
-    - **Description**: NFS mount options for entries that do not set their own. Empty leaves Proxmox's defaults.
+    - **Description**: NFS mount options. Empty leaves Proxmox's defaults.
   
   
   
@@ -94,26 +94,6 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
     - **Default**: ['images']
     - **Description**: 
   
-  
-  
-  
-
-  - **proxmox_storage_enabled**
-    - **Required**: false
-    - **Type**: bool
-    - **Default**: True
-    - **Description**: 
-  
-  
-  
-  
-
-  - **proxmox_storage_node**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 
-  
-    - **Description**: The node's name in Proxmox. Empty means the host's short hostname.
   
   
   
@@ -180,12 +160,10 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
 | [proxmox_storage_format](defaults/main.yml#L20)   | str | `qcow2` |    
 | [proxmox_storage_content](defaults/main.yml#L21)   | list | `[]` |    
 | [proxmox_storage_content.**0**](defaults/main.yml#L21)   | str | `images` |    
-| [proxmox_storage_enabled](defaults/main.yml#L22)   | bool | `True` |    
-| [proxmox_storage_node](defaults/main.yml#L25)   | str |  |    
-| [proxmox_storage_startall_delay](defaults/main.yml#L29)   | NoneType | `None` |    
-| [proxmox_storage_startall_wait](defaults/main.yml#L33)   | list | `[]` |    
-| [proxmox_storage_startall_wait_timeout](defaults/main.yml#L34)   | int | `600` |    
-| [proxmox_storage_systemd_dir](defaults/main.yml#L36)   | str | `/etc/systemd/system` |    
+| [proxmox_storage_startall_delay](defaults/main.yml#L25)   | NoneType | `None` |    
+| [proxmox_storage_startall_wait](defaults/main.yml#L29)   | list | `[]` |    
+| [proxmox_storage_startall_wait_timeout](defaults/main.yml#L30)   | int | `600` |    
+| [proxmox_storage_systemd_dir](defaults/main.yml#L32)   | str | `/etc/systemd/system` |    
 
 
 
@@ -209,7 +187,6 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
 | Add the NFS storages | ansible.builtin.command | True |
 | Correct storage settings that drifted | ansible.builtin.command | True |
 | Find the node's name | ansible.builtin.command | True |
-| Use the node's name | ansible.builtin.set_fact | True |
 | Read the node configuration | ansible.builtin.command | True |
 | Show the start-on-boot delay, current and wanted | ansible.builtin.debug | True |
 | Set the node's start-on-boot delay | ansible.builtin.command | True |
@@ -218,8 +195,8 @@ Description: Add NFS shares to Proxmox VE as qcow2 VM-disk storage, and check th
 | Write the drop-in that waits for the storages | ansible.builtin.template | False |
 | Remove the drop-in when nothing is waited for | ansible.builtin.file | True |
 | Reload systemd's units | ansible.builtin.command | True |
-| Read each enabled storage's status on the node | ansible.builtin.command | True |
-| Check each enabled storage is mounted and active | ansible.builtin.assert | True |
+| Read the storages' status on the node | ansible.builtin.command | True |
+| Check each storage is mounted and active | ansible.builtin.assert | True |
 
 
 ## Task Flow Graphs
@@ -250,20 +227,19 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Refuse_an_export_that_another_storage_id_already_mounts6-->|Task| Show_what_will_be_added_or_corrected__and_what_was_checked7[show what will be added or corrected  and what was<br>checked<br>When: **proxmox storage nfs   length   0 or proxmox<br>storage local   length   0**]:::task
   Show_what_will_be_added_or_corrected__and_what_was_checked7-->|Task| Add_the_NFS_storages8[add the nfs storages<br>When: **proxmox storage plan item id      add**]:::task
   Add_the_NFS_storages8-->|Task| Correct_storage_settings_that_drifted9[correct storage settings that drifted<br>When: **proxmox storage plan item id      correct**]:::task
-  Correct_storage_settings_that_drifted9-->|Task| Find_the_node_s_name10[find the node s name<br>When: **proxmox storage node   length    0 and not ansible<br>check mode or proxmox storage startall delay is<br>not none**]:::task
-  Find_the_node_s_name10-->|Task| Use_the_node_s_name11[use the node s name<br>When: **not ansible check mode or proxmox storage startall<br>delay is not none**]:::task
-  Use_the_node_s_name11-->|Task| Read_the_node_configuration12[read the node configuration<br>When: **proxmox storage startall delay is not none**]:::task
-  Read_the_node_configuration12-->|Task| Show_the_start_on_boot_delay__current_and_wanted13[show the start on boot delay  current and wanted<br>When: **proxmox storage startall delay is not none**]:::task
-  Show_the_start_on_boot_delay__current_and_wanted13-->|Task| Set_the_node_s_start_on_boot_delay14[set the node s start on boot delay<br>When: **proxmox storage startall delay is not none and <br>proxmox storage node config stdout   from json <br>get  startall onboot delay   0    int    proxmox<br>storage startall delay   int**]:::task
-  Set_the_node_s_start_on_boot_delay14-->|Block Start| Make_the_guests__start_at_boot_wait_for_their_storages15_block_start_0[[make the guests  start at boot wait for their<br>storages<br>When: **proxmox storage startall wait   length   0**]]:::block
-  Make_the_guests__start_at_boot_wait_for_their_storages15_block_start_0-->|Task| Make_the_directory_for_pve_guests_service_s_drop_ins0[make the directory for pve guests service s drop<br>ins]:::task
+  Correct_storage_settings_that_drifted9-->|Task| Find_the_node_s_name10[find the node s name<br>When: **not ansible check mode or proxmox storage startall<br>delay is not none**]:::task
+  Find_the_node_s_name10-->|Task| Read_the_node_configuration11[read the node configuration<br>When: **proxmox storage startall delay is not none**]:::task
+  Read_the_node_configuration11-->|Task| Show_the_start_on_boot_delay__current_and_wanted12[show the start on boot delay  current and wanted<br>When: **proxmox storage startall delay is not none**]:::task
+  Show_the_start_on_boot_delay__current_and_wanted12-->|Task| Set_the_node_s_start_on_boot_delay13[set the node s start on boot delay<br>When: **proxmox storage startall delay is not none and <br>proxmox storage node config stdout   from json <br>get  startall onboot delay   0    int    proxmox<br>storage startall delay   int**]:::task
+  Set_the_node_s_start_on_boot_delay13-->|Block Start| Make_the_guests__start_at_boot_wait_for_their_storages14_block_start_0[[make the guests  start at boot wait for their<br>storages<br>When: **proxmox storage startall wait   length   0**]]:::block
+  Make_the_guests__start_at_boot_wait_for_their_storages14_block_start_0-->|Task| Make_the_directory_for_pve_guests_service_s_drop_ins0[make the directory for pve guests service s drop<br>ins]:::task
   Make_the_directory_for_pve_guests_service_s_drop_ins0-->|Task| Write_the_drop_in_that_waits_for_the_storages1[write the drop in that waits for the storages]:::task
-  Write_the_drop_in_that_waits_for_the_storages1-.->|End of Block| Make_the_guests__start_at_boot_wait_for_their_storages15_block_start_0
-  Write_the_drop_in_that_waits_for_the_storages1-->|Task| Remove_the_drop_in_when_nothing_is_waited_for16[remove the drop in when nothing is waited for<br>When: **proxmox storage startall wait   length    0**]:::task
-  Remove_the_drop_in_when_nothing_is_waited_for16-->|Task| Reload_systemd_s_units17[reload systemd s units<br>When: **proxmox storage wait dropin is changed or proxmox<br>storage wait removed is changed**]:::task
-  Reload_systemd_s_units17-->|Task| Read_each_enabled_storage_s_status_on_the_node18[read each enabled storage s status on the node<br>When: **not ansible check mode and item disable    0**]:::task
-  Read_each_enabled_storage_s_status_on_the_node18-->|Task| Check_each_enabled_storage_is_mounted_and_active19[check each enabled storage is mounted and active<br>When: **not ansible check mode**]:::task
-  Check_each_enabled_storage_is_mounted_and_active19-->End
+  Write_the_drop_in_that_waits_for_the_storages1-.->|End of Block| Make_the_guests__start_at_boot_wait_for_their_storages14_block_start_0
+  Write_the_drop_in_that_waits_for_the_storages1-->|Task| Remove_the_drop_in_when_nothing_is_waited_for15[remove the drop in when nothing is waited for<br>When: **proxmox storage startall wait   length    0**]:::task
+  Remove_the_drop_in_when_nothing_is_waited_for15-->|Task| Reload_systemd_s_units16[reload systemd s units<br>When: **proxmox storage wait dropin is changed or proxmox<br>storage wait removed is changed**]:::task
+  Reload_systemd_s_units16-->|Task| Read_the_storages__status_on_the_node17[read the storages  status on the node<br>When: **not ansible check mode and proxmox storage nfs  <br>length   0 or proxmox storage local   length   0**]:::task
+  Read_the_storages__status_on_the_node17-->|Task| Check_each_storage_is_mounted_and_active18[check each storage is mounted and active<br>When: **proxmox storage status is not skipped**]:::task
+  Check_each_storage_is_mounted_and_active18-->End
 ```
 
 

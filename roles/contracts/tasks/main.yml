@@ -23,7 +23,6 @@
         validate_certs: "{{ contracts_connection.validate_certs | default(omit) }}"
         cert_sha256: "{{ contracts_connection.cert_sha256 | default(omit) }}"
         url: "{{ contracts_connection.url | default(omit) }}"
-        ca: "{{ contracts_connection.ca | default(omit) }}"
         nodes: "{{ contracts_connection.nodes | default(omit) }}"
         talosconfig: "{{ contracts_connection.talosconfig | default(omit) }}"
         timeout: "{{ contracts_timeout }}"

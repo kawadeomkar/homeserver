@@ -36,9 +36,8 @@ tailscale_policy_overwrite: false
 # For one run, given with -e: write a backup back, latest (the newest of a write that happened) or the name of one of
 # this setup's backups, in tailscale_policy_dir.
 tailscale_policy_restore: ""
-# Tailscale's API, and a CA file for its certificate, empty for the system's: the tests' fake stands in through them.
+# Tailscale's API: the tests' fake stands in through it.
 tailscale_policy_api: https://api.tailscale.com/api/v2
-tailscale_policy_api_ca: ""
 # Whether to turn on the admin console's lock on the policy ("Prevent edits"), and the page its notice links to.
 tailscale_policy_lock: false
 tailscale_policy_lock_link: ""

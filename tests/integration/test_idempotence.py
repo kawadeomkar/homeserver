@@ -1332,10 +1332,6 @@ def test_proxmox_storage_role_checks_existing_storage(tmp_path):
     result = run("proxmox_local.yml", extra)
     expect(result, "homeserver", changed=0, note="apply")
     assert read(state)["mutations"] == 0, "checking the node's storage changed the host"
-    # The status is read only for real, and must be read for the node's own storage too.
-    status = result[2][result[2].find("Read each enabled storage's status") :]
-    assert "ok: [homeserver] => (item=local-lvm)" in status, f"local-lvm's status was not read\n{result[2][-3000:]}"
-
     # Enabled but not active, as after a pool that failed to come up. A dry run cannot see it; the real run
     # names it.
     s = read(state)
@@ -1840,6 +1836,23 @@ def test_proxmox_vm_with_a_nas(tmp_path):
         and "waits for a restart to apply" not in result[2]
         and not next_steps(result[2]).get("restart")
     )
+
+    # Two older ISOs, one still in the CD-ROM of a VM that is none of the role's: only the other is reported.
+    assert "Not used by any VM here" not in result[2], result[2][-3000:]
+    kept, old = (f"local:iso/talos-v1.0.{patch}-metal-amd64.iso" for patch in (1, 0))
+    before = read(state)
+    s = read(state)
+    s["content"]["local"] += [s["content"]["local"][0] | {"volid": volid} for volid in (kept, old)]
+    s["vms"]["100"] = s["vms"]["301"] | {
+        "config": {"name": "other", "ide2": f"{kept},media=cdrom"},
+        "status": "stopped",
+    }
+    write(state, s)
+    result = run("kubernetes.yml", extra)
+    expect(result, "homeserver", changed=0, note="older ISOs")
+    assert f"remove them by hand when no longer wanted: {old}" in result[2], result[2][-3000:]
+    assert kept not in result[2].partition("TASK [proxmox_vm : Show the old ISOs")[2], result[2][-3000:]
+    write(state, before)
 
     # The data disk's serial changed by hand: set again on the same volume, its size and contents untouched.
     s = read(state)

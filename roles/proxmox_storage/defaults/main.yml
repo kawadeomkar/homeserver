@@ -4,7 +4,7 @@
 
 # NFS server for every storage that does not name its own (server).
 proxmox_storage_nfs_server: ""
-# Each entry: id and export; optional server, content, format, nfs_options, enabled.
+# Each entry: id and export; optional server and content.
 proxmox_storage_nfs: []
 
 # Storage ids that must already exist on the node, enabled and with images in their content: usually the
@@ -12,17 +12,13 @@ proxmox_storage_nfs: []
 # Each is checked, including that it is active on the node, and never created or changed.
 proxmox_storage_local: []
 
-# Applied to entries that do not set their own.
+# Applied to every entry, the content to one that does not set its own.
 # Mount options as `man nfs` takes them, e.g. vers=4.2. Empty leaves Proxmox's defaults.
 proxmox_storage_nfs_options: ""
 # qcow2 gives snapshots and linked clones on NFS. A disk imported with import-from keeps the source
 # image's format whatever this says, so whatever imports images must ask for qcow2 itself.
 proxmox_storage_format: qcow2
 proxmox_storage_content: [images]
-proxmox_storage_enabled: true
-
-# The Proxmox node's name. Empty means the host's short hostname, which is what Proxmox uses.
-proxmox_storage_node: ""
 
 # Seconds the node waits at boot before starting VMs marked start-on-boot (0-300). null leaves the
 # node's setting alone.

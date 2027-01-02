@@ -170,16 +170,6 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
   
   
 
-  - **tailscale_policy_api_ca**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 
-  
-    - **Description**: A CA file for the API's certificate; empty, the system's.
-  
-  
-  
-
   - **tailscale_policy_lock**
     - **Required**: false
     - **Type**: bool
@@ -344,16 +334,6 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
   
   
 
-  - **tailscale_policy_api_ca**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 
-  
-    - **Description**: A CA file for the API's certificate; empty, the system's.
-  
-  
-  
-
   - **tailscale_policy_lock**
     - **Required**: false
     - **Type**: bool
@@ -393,10 +373,9 @@ Description: Render the tailnet's whole policy, the Proxmox host's entries and t
 | [tailscale_policy_overwrite](defaults/main.yml#L35)   | bool | `False` |    
 | [tailscale_policy_restore](defaults/main.yml#L38)   | str |  |    
 | [tailscale_policy_api](defaults/main.yml#L40)   | str | `https://api.tailscale.com/api/v2` |    
-| [tailscale_policy_api_ca](defaults/main.yml#L41)   | str |  |    
-| [tailscale_policy_lock](defaults/main.yml#L43)   | bool | `False` |    
-| [tailscale_policy_lock_link](defaults/main.yml#L44)   | str |  |    
-| [tailscale_policy_write_command](defaults/main.yml#L46)   | str |  |    
+| [tailscale_policy_lock](defaults/main.yml#L42)   | bool | `False` |    
+| [tailscale_policy_lock_link](defaults/main.yml#L43)   | str |  |    
+| [tailscale_policy_write_command](defaults/main.yml#L45)   | str |  |    
 
 
 ### Vars

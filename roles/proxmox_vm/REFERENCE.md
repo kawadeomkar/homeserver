@@ -145,16 +145,6 @@ Description: Create Proxmox VE VMs and keep the settings it manages as configure
   
   
 
-  - **proxmox_vm_node**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 
-  
-    - **Description**: The node's name in Proxmox. Empty means the host's short hostname.
-  
-  
-  
-
   - **proxmox_vm_power**
     - **Required**: false
     - **Type**: str
@@ -271,10 +261,9 @@ Description: Create Proxmox VE VMs and keep the settings it manages as configure
 | [proxmox_vm_rebuild_command](defaults/main.yml#L35)   | str |  |    
 | [proxmox_vm_move_disks](defaults/main.yml#L38)   | bool | `False` |    
 | [proxmox_vm_move_command](defaults/main.yml#L41)   | str |  |    
-| [proxmox_vm_node](defaults/main.yml#L43)   | str |  |    
-| [proxmox_vm_power](defaults/main.yml#L46)   | str |  |    
-| [proxmox_vm_power_vmids](defaults/main.yml#L47)   | list | `[]` |    
-| [proxmox_vm_power_timeout](defaults/main.yml#L48)   | int | `180` |    
+| [proxmox_vm_power](defaults/main.yml#L44)   | str |  |    
+| [proxmox_vm_power_vmids](defaults/main.yml#L45)   | list | `[]` |    
+| [proxmox_vm_power_timeout](defaults/main.yml#L46)   | int | `180` |    
 
 
 
@@ -289,7 +278,7 @@ Description: Create Proxmox VE VMs and keep the settings it manages as configure
 | ---- | ------ | -------------- | -----|
 | Check the role's inputs | ansible.builtin.assert | False | always |
 | Create and correct the VMs | block | True |  |
-| Find the node's name | ansible.builtin.command | True |  |
+| Find the node's name | ansible.builtin.command | False |  |
 | Use the node's name | ansible.builtin.set_fact | False |  |
 | Read the storage configuration | ansible.builtin.command | False |  |
 | List the ISOs and images | ansible.builtin.set_fact | False |  |
@@ -310,7 +299,6 @@ Description: Create Proxmox VE VMs and keep the settings it manages as configure
 | Read the volumes each missing VM's VMID still has | ansible.builtin.command | False |  |
 | Work out the storages whose space is budgeted | ansible.builtin.set_fact | False |  |
 | Read the volumes on each budgeted storage | ansible.builtin.command | False |  |
-| Read each budgeted storage's size | ansible.builtin.command | False |  |
 | Read the node's memory | ansible.builtin.command | False |  |
 | Work out what to create, correct, move, grow and start | ansible.builtin.set_fact | False |  |
 | Refuse what the role will not do | ansible.builtin.assert | False |  |
@@ -363,7 +351,7 @@ classDef rescue stroke:#665352,stroke-width:2px;
 
   Start-->|Task| Check_the_role_s_inputs0[check the role s inputs]:::task
   Check_the_role_s_inputs0-->|Block Start| Create_and_correct_the_VMs1_block_start_0[[create and correct the vms<br>When: **proxmox vm vms   length   0 or proxmox vm isos  <br>length   0 or proxmox vm imports   length   0**]]:::block
-  Create_and_correct_the_VMs1_block_start_0-->|Task| Find_the_node_s_name0[find the node s name<br>When: **proxmox vm node   length    0**]:::task
+  Create_and_correct_the_VMs1_block_start_0-->|Task| Find_the_node_s_name0[find the node s name]:::task
   Find_the_node_s_name0-->|Task| Use_the_node_s_name1[use the node s name]:::task
   Use_the_node_s_name1-->|Task| Read_the_storage_configuration2[read the storage configuration]:::task
   Read_the_storage_configuration2-->|Task| List_the_ISOs_and_images3[list the isos and images]:::task
@@ -384,27 +372,26 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Read_the_node_s_storages17-->|Task| Read_the_volumes_each_missing_VM_s_VMID_still_has18[read the volumes each missing vm s vmid still has]:::task
   Read_the_volumes_each_missing_VM_s_VMID_still_has18-->|Task| Work_out_the_storages_whose_space_is_budgeted19[work out the storages whose space is budgeted]:::task
   Work_out_the_storages_whose_space_is_budgeted19-->|Task| Read_the_volumes_on_each_budgeted_storage20[read the volumes on each budgeted storage]:::task
-  Read_the_volumes_on_each_budgeted_storage20-->|Task| Read_each_budgeted_storage_s_size21[read each budgeted storage s size]:::task
-  Read_each_budgeted_storage_s_size21-->|Task| Read_the_node_s_memory22[read the node s memory]:::task
-  Read_the_node_s_memory22-->|Task| Work_out_what_to_create__correct__move__grow_and_start23[work out what to create  correct  move  grow and<br>start]:::task
-  Work_out_what_to_create__correct__move__grow_and_start23-->|Task| Refuse_what_the_role_will_not_do24[refuse what the role will not do]:::task
-  Refuse_what_the_role_will_not_do24-->|Task| Show_what_each_VM_needs25[show what each vm needs]:::task
-  Show_what_each_VM_needs25-->|Task| Warn_about_the_node_s_memory_and_the_VMs__MACs26[warn about the node s memory and the vms  macs<br>When: **proxmox vm plan warnings   length   0**]:::task
-  Warn_about_the_node_s_memory_and_the_VMs__MACs26-->|Task| Create_the_VMs27[create the vms]:::task
-  Create_the_VMs27-->|Task| Read_the_created_VMs__configuration28[read the created vms  configuration]:::task
-  Read_the_created_VMs__configuration28-->|Task| Grow_the_created_VMs__imported_disks_to_their_size29[grow the created vms  imported disks to their size]:::task
-  Grow_the_created_VMs__imported_disks_to_their_size29-->|Task| Correct_the_VMs__settings30[correct the vms  settings]:::task
-  Correct_the_VMs__settings30-->|Task| Move_the_disks_to_their_storage31[move the disks to their storage]:::task
-  Move_the_disks_to_their_storage31-->|Task| Grow_the_disks32[grow the disks]:::task
-  Grow_the_disks32-->|Task| Start_the_VMs33[start the vms]:::task
-  Start_the_VMs33-->|Task| Read_the_VMs__configuration_and_pending_changes_again34[read the vms  configuration and pending changes<br>again<br>When: **not ansible check mode**]:::task
-  Read_the_VMs__configuration_and_pending_changes_again34-->|Block Start| Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it35_block_start_1[[say what waits for a restart  with each vm s mac <br>and record it]]:::block
-  Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it35_block_start_1-->|Task| Show_each_VM_s_MAC__and_what_waits_for_a_restart0[show each vm s mac  and what waits for a restart]:::task
+  Read_the_volumes_on_each_budgeted_storage20-->|Task| Read_the_node_s_memory21[read the node s memory]:::task
+  Read_the_node_s_memory21-->|Task| Work_out_what_to_create__correct__move__grow_and_start22[work out what to create  correct  move  grow and<br>start]:::task
+  Work_out_what_to_create__correct__move__grow_and_start22-->|Task| Refuse_what_the_role_will_not_do23[refuse what the role will not do]:::task
+  Refuse_what_the_role_will_not_do23-->|Task| Show_what_each_VM_needs24[show what each vm needs]:::task
+  Show_what_each_VM_needs24-->|Task| Warn_about_the_node_s_memory_and_the_VMs__MACs25[warn about the node s memory and the vms  macs<br>When: **proxmox vm plan warnings   length   0**]:::task
+  Warn_about_the_node_s_memory_and_the_VMs__MACs25-->|Task| Create_the_VMs26[create the vms]:::task
+  Create_the_VMs26-->|Task| Read_the_created_VMs__configuration27[read the created vms  configuration]:::task
+  Read_the_created_VMs__configuration27-->|Task| Grow_the_created_VMs__imported_disks_to_their_size28[grow the created vms  imported disks to their size]:::task
+  Grow_the_created_VMs__imported_disks_to_their_size28-->|Task| Correct_the_VMs__settings29[correct the vms  settings]:::task
+  Correct_the_VMs__settings29-->|Task| Move_the_disks_to_their_storage30[move the disks to their storage]:::task
+  Move_the_disks_to_their_storage30-->|Task| Grow_the_disks31[grow the disks]:::task
+  Grow_the_disks31-->|Task| Start_the_VMs32[start the vms]:::task
+  Start_the_VMs32-->|Task| Read_the_VMs__configuration_and_pending_changes_again33[read the vms  configuration and pending changes<br>again<br>When: **not ansible check mode and  proxmox vm plan create<br>  proxmox vm plan set   proxmox vm plan move  <br>proxmox vm plan resize   proxmox vm plan start   <br>length   0**]:::task
+  Read_the_VMs__configuration_and_pending_changes_again33-->|Block Start| Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it34_block_start_1[[say what waits for a restart  with each vm s mac <br>and record it]]:::block
+  Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it34_block_start_1-->|Task| Show_each_VM_s_MAC__and_what_waits_for_a_restart0[show each vm s mac  and what waits for a restart]:::task
   Show_each_VM_s_MAC__and_what_waits_for_a_restart0-->|Task| Record_what_waits_for_a_restart1[record what waits for a restart]:::task
-  Record_what_waits_for_a_restart1-.->|End of Block| Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it35_block_start_1
-  Record_what_waits_for_a_restart1-->|Task| Show_the_old_ISOs_and_images_no_VM_uses36[show the old isos and images no vm uses<br>When: **unused   length   0**]:::task
-  Show_the_old_ISOs_and_images_no_VM_uses36-.->|End of Block| Create_and_correct_the_VMs1_block_start_0
-  Show_the_old_ISOs_and_images_no_VM_uses36-->End
+  Record_what_waits_for_a_restart1-.->|End of Block| Say_what_waits_for_a_restart__with_each_VM_s_MAC__and_record_it34_block_start_1
+  Record_what_waits_for_a_restart1-->|Task| Show_the_old_ISOs_and_images_no_VM_uses35[show the old isos and images no vm uses<br>When: **unused   length   0**]:::task
+  Show_the_old_ISOs_and_images_no_VM_uses35-.->|End of Block| Create_and_correct_the_VMs1_block_start_0
+  Show_the_old_ISOs_and_images_no_VM_uses35-->End
 ```
 
 

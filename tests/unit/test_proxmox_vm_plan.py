@@ -70,7 +70,6 @@ def facts(**more):
         "storage_config": STORAGE,
         "qemu": [{"vmid": 300, "name": "node-1", "status": "running", "maxmem": 4096 * 2**20}],
         "configs": {"300": config()},
-        "pending": {"300": []},
         "contents": {"local-lvm": [{"volid": "local-lvm:vm-300-disk-1", "content": "images", "size": 32 * GIB}]},
         "totals": {"local-lvm": 100 * GIB},
         "memory_total": 64 * GIB,
@@ -322,7 +321,7 @@ class TestMoves:
 
 class TestPlan:
     def test_a_missing_vm_is_created_and_started(self):
-        result = pv.plan([vm()], facts(qemu=[], configs={}, pending={}, contents={}))
+        result = pv.plan([vm()], facts(qemu=[], configs={}, contents={}))
         assert [c["vmid"] for c in result["create"]] == ["300"] and result["start"] == [
             {"vmid": "300", "name": "node-1"}
         ]
@@ -338,7 +337,6 @@ class TestPlan:
     def test_an_existing_vm_that_matches_is_left_alone(self):
         result = pv.plan([vm()], facts())
         assert result["summary"] == {"node-1": "ok"} and result["errors"] == [] and result["warnings"] == []
-        assert result["macs"] == {"node-1": MAC}
 
     def test_a_stopped_vm_is_started(self):
         result = pv.plan([vm()], facts(qemu=[{"vmid": 300, "name": "node-1", "status": "stopped"}]))
@@ -466,8 +464,12 @@ class TestPlan:
 
     def test_pending_changes_are_reported(self):
         pending = [{"key": "cores", "value": 4, "pending": 2}, {"key": "hostpci0", "delete": 1}, {"key": "name"}]
-        result = pv.plan([vm()], facts(pending={"300": pending}))
-        assert result["restart"] == {"node-1": ["cores", "hostpci0"]}
+        # node-2 is one a dry run would create: nothing was read of it.
+        vms = [vm(vmid=301, name="node-2"), vm()]
+        assert pv.report(vms, {"300": config()}, {"300": pending}) == {
+            "macs": {"node-1": MAC},
+            "restart": [{"vmid": "300", "name": "node-1", "keys": ["cores", "hostpci0"]}],
+        }
 
     def test_another_mac_is_a_warning_not_a_change(self):
         result = pv.plan([vm()], facts(configs={"300": config(net0=f"virtio={OTHER_MAC},bridge=vmbr0")}))
@@ -637,7 +639,7 @@ class TestExtraction:
         assert pv.extraction_problem(imported(), disk, EXTRACTION_STORAGE, False, []) is None
 
     def test_the_plan_refuses_before_creating(self):
-        found = pv.plan([imported()], facts(qemu=[], configs={}, pending={}, storage_config=EXTRACTION_STORAGE))
+        found = pv.plan([imported()], facts(qemu=[], configs={}, storage_config=EXTRACTION_STORAGE))
         assert found["create"] == [] and any("cannot take the disk Proxmox extracts" in e for e in found["errors"])
 
     def test_a_pending_working_storage_passes_a_dry_run(self):

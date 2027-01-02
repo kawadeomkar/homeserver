@@ -63,6 +63,7 @@ def contracts(tree, machines, *args, **more):
         "ANSIBLE_NOCOLOR": "1",
         "HOME": str(tree.parent / "home"),
         "PATH": ":".join([*fakes, str(BIN), os.environ["PATH"]]),
+        "SSL_CERT_FILE": tailnet["ca"],
         "FAKE_PVE_STATE": str(work / "pve.json"),
         "FAKE_PVE_PYTHON": sys.executable,
         "FAKE_TALOS_STATE": str(work / "talos.json"),
@@ -85,7 +86,6 @@ def contracts(tree, machines, *args, **more):
         "vault_tailscale_policy_client_id": tailnet["key"],
         "vault_tailscale_policy_client_secret": tailnet["secret"],
         "tailscale_policy_api": tailnet["url"],
-        "tailscale_policy_api_ca": tailnet["ca"],
         "talos_config_dir": str(work / "talos"),
         **more,
     }

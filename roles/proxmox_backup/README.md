@@ -16,12 +16,12 @@ the cluster filesystem (pmxcfs) and every VM down. The refusal names the fix, `p
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `proxmox_backup_jobs` | `[]` | Jobs: `id`, `schedule`, `storage`, `vmid` (a list); optional `mode` (`snapshot`), `compress` (`zstd`), `prune_backups`, `notes_template`, `enabled` (`true`) |
+| `proxmox_backup_jobs` | `[]` | Jobs: `id`, `schedule`, `storage`, `vmid` (a list), `prune_backups`, `notes_template`; optional `mode` (`snapshot`), `compress` (`zstd`), `enabled` (`true`) |
 | `proxmox_backup_pending_storages` | `[]` | Storage ids an earlier role adds on a real run: a dry run on a fresh host reports a job's storage from this list as pending instead of refusing it |
 
 The settings compared are the schedule, storage, VMIDs (in any order), mode, compression, prune settings,
-notes template and enabled flag. An optional one left out is not managed. `pvesh` may give the prune settings as
-text or as an object, and the enabled flag as a number or not at all, so the role reads each form.
+notes template and enabled flag. `pvesh` may give the prune settings as text or as an object, and the enabled flag as
+a number or not at all, so the role reads each form.
 
 Commands do not run in check mode, so a dry run shows the plan: `create`, `ok` or the settings to correct, per job,
 and a storage an earlier role adds only on a real run. That task counts as a change in a dry run when there is

@@ -23,7 +23,7 @@ argument_specs:
         type: list
         elements: dict
         default: []
-        description: Storages, each with id and export; optional server, content, format, nfs_options, enabled.
+        description: Storages, each with id and export; optional server and content.
       proxmox_storage_local:
         type: list
         elements: str
@@ -32,7 +32,7 @@ argument_specs:
       proxmox_storage_nfs_options:
         type: str
         default: ""
-        description: NFS mount options for entries that do not set their own. Empty leaves Proxmox's defaults.
+        description: NFS mount options. Empty leaves Proxmox's defaults.
       proxmox_storage_format:
         type: str
         choices: [qcow2, raw]
@@ -41,13 +41,6 @@ argument_specs:
         type: list
         elements: str
         default: [images]
-      proxmox_storage_enabled:
-        type: bool
-        default: true
-      proxmox_storage_node:
-        type: str
-        default: ""
-        description: The node's name in Proxmox. Empty means the host's short hostname.
       proxmox_storage_startall_delay:
         type: int
         description: Start-on-boot delay in seconds (0-300). Unset or null leaves the node's setting alone.
