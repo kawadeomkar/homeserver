@@ -10,8 +10,8 @@ description:
     address it was installed with.
   - Makes no changes. C(pool.import_find) is a job, but it only scans disks.
   - With O(status), also reports the NAS's health in the same login, as RV(status) describes, with the backups of the
-    shares O(veeam_shares) names. No disk's serial or model is reported, not even in TrueNAS's alerts, whose texts
-    quote them.
+    shares O(veeam_shares) names. No disk's serial or model is reported; in TrueNAS's alerts, whose texts quote them,
+    each is replaced but those of a disk the NAS no longer lists.
   - Without O(status), also reports the pools that can be imported, which pool holds the system dataset, which local
     users are SMB logins and which user the API key logs in as, by name alone, for the role's check that no SMB login
     it does not list exists when it starts SMB.

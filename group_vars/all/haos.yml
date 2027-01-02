@@ -35,7 +35,8 @@ haos_owner: >-
 haos_import_storage: local
 
 # Problems with local.yml's Home Assistant section, one message each, naming the variable; the messages say what is
-# refused. Every playbook that reads haos_present asserts that the list is empty before its roles.
+# refused. Every playbook that reads haos_present asserts that the list is empty before its roles, but suspend.yml and
+# resume.yml, whose apps come first: they assert it just before they touch Home Assistant's VM.
 haos_settings_error: >-
   {%- set out = [] -%}
   {%- set given = {'haos_vmid': haos_vmid | default(''), 'haos_size': haos_size | default(''),

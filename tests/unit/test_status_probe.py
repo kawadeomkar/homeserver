@@ -217,5 +217,19 @@ def test_no_answer_refused_or_not_http():
     assert found[3]["error"] == "not an http or https URL"
 
 
+def test_an_answer_that_cannot_be_read_says_why():
+    """Only an answer without a status line is said to have none."""
+    (first, one) = serve(answer(["HTTP/1.1 200 OK", *(f"X-{n}: 1" for n in range(101))]))
+    (second, two) = serve(answer(["HTTP/1.1 200 OK", "X: " + "x" * 65536]))
+    (empty, three) = serve(lambda connection: (connection.recv(4096), connection.close()))
+    with first, second, empty:
+        urls = [f"http://127.0.0.1:{one}/", f"http://127.0.0.1:{two}/", f"http://127.0.0.1:{one}/a b"]
+        found = status_probe.probe_all([{"url": url} for url in [*urls, f"http://127.0.0.1:{three}/"]], 5)
+    assert [f["status"] for f in found] == [None] * 4
+    assert "100 headers" in found[0]["error"] and "65536 bytes" in found[1]["error"]
+    assert "control characters" in found[2]["error"]
+    assert found[3]["error"] == "no HTTP status line in the answer"
+
+
 def test_nothing_to_ask():
     assert status_probe.probe_all([], 5) == []

@@ -31,6 +31,10 @@
               or vmids | reject('integer') | reject('match', '^[0-9]+$') | list -%}
       {%-     set _ = out.append('Backup job ' ~ id ~ ' in proxmox_backup_jobs needs vmid, a list of VMIDs.') -%}
       {%-   endif -%}
+      {%-   if not job.prune_backups | default('') or not job.notes_template | default('') -%}
+      {%-     set _ = out.append('Backup job ' ~ id ~ ' in proxmox_backup_jobs needs prune_backups, which backups '
+                                 ~ 'Proxmox keeps, and a notes_template.') -%}
+      {%-   endif -%}
       {%- endfor -%}
       {{ out }}
 

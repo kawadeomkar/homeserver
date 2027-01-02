@@ -159,9 +159,9 @@ def ask(url, address, timeout):
         connection.endheaders()
         with connection.getresponse() as answer:
             out["status"], out["location"] = answer.status, answer.getheader("location", "")
-    except http.client.HTTPException:
+    except http.client.BadStatusLine:
         out["error"] = "no HTTP status line in the answer"
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         out["error"] = "timed out" if isinstance(exc, TimeoutError) else str(exc)
     finally:
         for each in {id(s): s for s in (sock, raw) if s is not None}.values():

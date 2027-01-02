@@ -1994,6 +1994,13 @@ def without(settings, *names):
             ],
             id="apps-that-are-no-group",
         ),
+        # talos_config_dir is the cluster's own group's: the host's play, which lacks it, reads the setting as unset.
+        pytest.param(
+            as_local_yml(example() | {"sops_age_key_file": "{{ talos_config_dir }}/age.agekey"}),
+            CLUSTER_VARS,
+            [],
+            id="a-template-of-another-groups-variable",
+        ),
     ],
 )
 def test_kubernetes_settings_are_checked(tmp_path, local_yml, extra, expected):

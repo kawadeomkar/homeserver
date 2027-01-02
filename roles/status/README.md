@@ -21,14 +21,14 @@ Two entry points:
     VMs run on the node, from the `<vmid>.pid` files qemu-server keeps in `status_proxmox_run_dir`, since the second
     step reads every running VM's history. Both are instant. Then everything else at once, through Proxmox's API with
     the project's token (below) but for a storage's VM disks and its backups: `/cluster/resources` (the node, every VM
-    and every storage in one call), the node's status and day history, the day history of every running VM, each of `status_vms`' pending
-    settings, and for a VM whose guest agent reports them (Home Assistant's) its filesystems and OS, and its address
-    when it serves an app without a URL of its own, past the Docker bridges and other inner interfaces Home Assistant OS
-    has. Talos's guest agent lists no filesystem and no OS version (seen on the NUC). Every other VM on the host,
-    another project's or one made by hand, is a row after this setup's, its name in cyan, and never named as a problem.
-    A host that does not answer (every read has `ignore_unreachable`) is recorded with Ansible's message and reported,
-    never a failure. Its Tailscale is read before, through roles/proxmox_tailscale's `status` entry point, when the
-    setup turns it on, and passed in `status_tailscale_state`.
+    and every storage in one call), the node's status and day history, the day history of every running VM, each of
+    `status_vms`' pending settings, and for a VM whose guest agent reports them (Home Assistant's) its filesystems and
+    OS, and its address when it serves an app without a URL of its own, past the Docker bridges and other inner
+    interfaces Home Assistant OS has. Talos's guest agent lists no filesystem and no OS version (seen on the NUC).
+    Every other VM on the host, another project's or one made by hand, is a row after this setup's, its name in cyan,
+    and never named as a problem. A host that does not answer (every read has `ignore_unreachable`) is recorded with
+    Ansible's message and reported, never a failure. Its Tailscale is read before, through roles/proxmox_tailscale's
+    `status` entry point, when the setup turns it on, and passed in `status_tailscale_state`.
   - For the cluster (`cluster`), from this machine: the nodes (Ready, pressure, Talos and Kubernetes against
     `status_cluster_pins`, and from kubelet's statistics their memory and disks: `/var` and each Talos user volume of
     `status_cluster_volumes`), the apps, Flux (its version, the commit it applied against the one the branch points at
@@ -679,9 +679,10 @@ Without the filter, the sections are shown at the end, and the callback says so 
   many as the machine has CPUs, 8 at most, unless told, and a command's own time; the API read list likewise, against
   an HTTPS server in the test's process: the data as `pvesh` prints it, an agent's reply unwrapped, a failure's
   reason, a refused token, and no request at all to a server with another certificate, nor without a certificate
-  file, a token or an https address; and the kept simulation: its key following each file it depends on (dpkg's
-  journal, a file rewritten with its old time, symbolic links, a name that is not UTF-8), the host and the command,
-  the kept answer used while the key holds and only for the simulation, and a key that cannot be made only running it.
+  file, a token or an https address; and the kept simulation: its key following each file it depends on (one
+  added, grown or touched, a file rewritten with its old time, symbolic links, a name that is not UTF-8), the host and
+  the command, the kept answer used while the key holds and only for the simulation, and a key that cannot be made only
+  running it.
 - `tests/unit/test_status_write_json.py`: the action plugin that writes the report and the kept answer: its modes, the
   text the copy module wrote, a dry run that writes nothing, and a failed write that leaves the old report whole.
 - `tests/unit/test_status_probe.py`: the probe, against servers in the test's process, and in a process of its own with

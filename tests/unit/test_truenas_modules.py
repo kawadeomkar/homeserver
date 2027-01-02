@@ -1064,6 +1064,16 @@ def test_a_read_that_fails_on_its_own_leaves_its_part_out(refused, temperatures,
         assert status[key] == whole[key], key
 
 
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [([45, 80.85], (45.0, 80.85)), ([None, None], (None, None)), (["45", True], (None, None)), (36.5, (36.5, None))],
+)
+def test_only_a_number_is_a_temperature(answer, kept):
+    """A word or a true in place of a reading is no temperature, never 1 degree or a report that cannot be drawn."""
+    found = info._temperatures({"sda": answer})["sda"]
+    assert (found["temp"], found["critical"]) == kept
+
+
 def test_a_read_that_times_out_leaves_its_part_out():
     """disk.temperatures not answering within its 10 s: the temperatures left out, why said, the rest whole."""
     status = info.gather(TimingOutAPI("disk.temperatures"), status=True)["status"]
