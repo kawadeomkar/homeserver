@@ -149,16 +149,26 @@ kubernetes_egress_denied: >-
 # list is empty before its roles.
 kubernetes_settings_error: >-
   {%- set out = [] -%}
-  {%- set given = [] -%}
-  {%- for name in ['kubernetes_node_macs', 'kubernetes_node_sizes', 'kubernetes_lb_range',
-                   'kubernetes_lb_traefik_ip', 'kubernetes_lb_frigate_ip', 'kubernetes_domain',
-                   'kubernetes_media_on_data_volume', 'kubernetes_gpu_mapping',
-                   'kubernetes_api_sans', 'kubernetes_talos_config_dir', 'sops_age_key_file',
-                   'flux_sync_url', 'flux_sync_ref', 'flux_sync_ref_unprotected',
-                   'kubernetes_ingress_allowed_range', 'haos_url', 'kubernetes_apps']
-        if lookup('vars', name, default='') -%}
-  {%-   set _ = given.append(name) -%}
-  {%- endfor -%}
+  {#- By name, not through a lookup, whose default is for a missing name alone: a setting that is a template naming a
+      variable of another group reads as unset in a play that lacks it. -#}
+  {%- set given = {'kubernetes_node_macs': kubernetes_node_macs | default(''),
+                   'kubernetes_node_sizes': kubernetes_node_sizes | default(''),
+                   'kubernetes_lb_range': kubernetes_lb_range | default(''),
+                   'kubernetes_lb_traefik_ip': kubernetes_lb_traefik_ip | default(''),
+                   'kubernetes_lb_frigate_ip': kubernetes_lb_frigate_ip | default(''),
+                   'kubernetes_domain': kubernetes_domain | default(''),
+                   'kubernetes_media_on_data_volume': kubernetes_media_on_data_volume | default(''),
+                   'kubernetes_gpu_mapping': kubernetes_gpu_mapping | default(''),
+                   'kubernetes_api_sans': kubernetes_api_sans | default(''),
+                   'kubernetes_talos_config_dir': kubernetes_talos_config_dir | default(''),
+                   'sops_age_key_file': sops_age_key_file | default(''),
+                   'flux_sync_url': flux_sync_url | default(''),
+                   'flux_sync_ref': flux_sync_ref | default(''),
+                   'flux_sync_ref_unprotected': flux_sync_ref_unprotected | default(''),
+                   'kubernetes_ingress_allowed_range': kubernetes_ingress_allowed_range | default(''),
+                   'haos_url': haos_url | default(''),
+                   'kubernetes_apps': kubernetes_apps | default('')}
+                  | dict2items | selectattr('value') | map(attribute='key') | list -%}
   {#- An IPv4 address, each part up to 255, leading zeros taken. -#}
   {%- set octet = '(25[0-5]|2[0-4]\\d|[01]?\\d{1,2})' -%}
   {%- set ipv4 = '^' ~ octet ~ '(\\.' ~ octet ~ '){3}$' -%}

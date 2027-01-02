@@ -322,7 +322,7 @@ orders the backups by their revision's time. The plan for later stages is in the
 | `opnsense_validate_certs` | `false` | Verify the certificate against the controller's trusted authorities instead of pinning it |
 | `opnsense_api_cert_sha256` | `""` | The certificate's SHA-256, colons optional; required while `opnsense_validate_certs` is off |
 | `opnsense_api_timeout` | `60` | Seconds to wait for the connection and each answer |
-| `opnsense_min_version` | `"26.7.2"` | The oldest release the role runs against |
+| `opnsense_min_version` | `"26.7.2"` | The oldest release the role runs against; no older one than 26.7.2, whose source NAT is the first with Endpoint Independent |
 | `opnsense_tested_series` | `["26.7"]` | The release series the role was tested on; on another, the DNS records', the DHCP's and the NAT's stages refuse, and the backups still run |
 | `opnsense_backup_dir` | `""` | Where the backups go, outside any repository; empty, none are made |
 | `opnsense_backup_password` | `""` | The backups' password; keep it in the vault |

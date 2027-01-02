@@ -2,6 +2,7 @@
 paths:
   - "roles/proxmox_vm/**"
   - "group_vars/proxmox/vms.yml"
+  - "group_vars/proxmox/storage.yml"
   - "group_vars/proxmox/haos.yml"
   - "tests/unit/test_proxmox_vm_plan.py"
   - "tests/integration/haos_power.yml"

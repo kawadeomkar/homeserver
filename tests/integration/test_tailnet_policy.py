@@ -497,6 +497,14 @@ def test_a_dry_run_records_the_command_it_stood_for(api, tmp_path):
     assert api.state() == before, "neither dry run wrote anything"
 
 
+def test_the_client_s_secret_never_goes_to_a_server_whose_certificate_does_not_verify(api, tmp_path):
+    """The fake's own CA, not given here: the run stops before its first request."""
+    extra = {**SETTINGS, **api.vars(), "tailscale_policy_dir": str(tmp_path / "policy")}
+    rc, _, out = run(PLAYBOOK, extra, env=home(tmp_path))
+    assert rc != 0 and "CERTIFICATE_VERIFY_FAILED" in out, out[-3000:]
+    assert calls(api) == [] and api.secret not in out
+
+
 def test_a_wrong_client_and_a_rate_limit_stop_the_run_with_what_tailscale_said(api, tmp_path):
     """A secret Tailscale refuses, and a read it rate-limits, each stop the run with what Tailscale said. The wrong
     secret, as the right one (written()), never reaches the output, nor the NEXT STEPS record the output holds."""

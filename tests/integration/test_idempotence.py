@@ -1066,6 +1066,12 @@ def test_proxmox_storage_role_is_idempotent(tmp_path):
     entry = next(e for e in read(state)["storage"] if e["storage"] == "homeserver-persistent")
     assert sorted(entry["content"].split(",")) == ["images", "rootdir"]
 
+    # An NFS storage the node cannot reach, seen by the run's last check.
+    write(state, read(state) | {"inactive": ["homeserver-backup"]})
+    rc, _, out = run("proxmox.yml", two)
+    assert rc != 0 and "homeserver-backup: enabled but not active" in out, out[-3000:]
+    write(state, read(state) | {"inactive": []})
+
     # A storage id that points somewhere else is refused, not replaced.
     s = read(state)
     next(e for e in s["storage"] if e["storage"] == "homeserver-ephemeral")["export"] = "/mnt/elsewhere"
@@ -1568,6 +1574,10 @@ def test_proxmox_backup_without_a_nas(tmp_path):
     for check in (True, False):
         expect(run("proxmox_backup.yml", extra, check=check), "homeserver", changed=0, note="no backup storage")
     assert not state.exists() or read(state)["mutations"] == 0
+    bare = {"id": "vm-nightly", "schedule": "02:00", "storage": "usb-backup", "vmid": [300]}
+    for job in (bare, bare | {"prune_backups": "keep-daily=7"}, bare | {"notes_template": "nightly"}):
+        rc, _, out = run("proxmox_backup.yml", {**extra, "proxmox_backup_jobs": [job]}, check=True)
+        assert rc != 0 and "Backup job vm-nightly in proxmox_backup_jobs needs prune_backups" in out, out[-3000:]
 
     usb = {"storage": "usb-backup", "type": "dir", "path": "/mnt/usb", "content": "backup"}
     seed_storage(state, usb)

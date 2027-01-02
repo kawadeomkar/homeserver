@@ -106,7 +106,7 @@ Description: Configure the OPNsense router through its API - its configuration b
     - **Type**: str
     - **Default**: 26.7.2
   
-    - **Description**: The oldest release the role runs against; an older router fails the run.
+    - **Description**: The oldest release the role runs against; an older router fails the run. 26.7.2 is the first whose source NAT has Endpoint Independent, which opnsense_tailscale_direct needs, so never set an older one.
   
   
   
