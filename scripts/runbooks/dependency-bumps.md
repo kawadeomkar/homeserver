@@ -49,6 +49,18 @@ Home Assistant OS's OVA: `haos_version` with `haos_ova_sha256`, GitHub's digest 
 `group_vars/proxmox/haos.yml`. It only ever makes a new VM, since Home Assistant updates itself
 (`scripts/runbooks/haos.md`).
 
+## Tailscale
+
+Its apt signing key's checksum, `proxmox_tailscale_keyring_sha256` in `group_vars/proxmox/tailscale.yml`, which changes
+only when Tailscale replaces the key. Only a host without the key downloads it, so a running one never notices. Compare
+the file Tailscale serves with the one its package put on a host that has run for a while, and take a new value only
+when Tailscale has announced the change:
+
+```bash
+curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg | shasum -a 256
+ssh pve sha256sum /usr/share/keyrings/tailscale-archive-keyring.gpg
+```
+
 ## The lab router
 
 OPNsense's nano image for the lab router's tests: `RELEASE` with `IMAGE_SHA256`, the line for the image in the

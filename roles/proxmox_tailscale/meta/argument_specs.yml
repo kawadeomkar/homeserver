@@ -82,6 +82,12 @@ argument_specs:
         type: str
         default: /usr/share/keyrings/tailscale-archive-keyring.gpg
         description: Where the repository's signing key goes.
+      proxmox_tailscale_keyring_sha256:
+        type: str
+        default: ""
+        description: >-
+          The SHA-256 (hex) the signing key must have when the role downloads it, which it does once. Empty checks
+          nothing.
       proxmox_tailscale_sources_dir:
         type: str
         default: /etc/apt/sources.list.d

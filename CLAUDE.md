@@ -170,9 +170,9 @@ What is easy to break wherever the change is; `docs/` (gitignored) holds the aud
 - **When a leak check fires**, do not merge; a pushed commit is published, even on a pull-request branch.
   `scripts/runbooks/leaks.md` says what to rotate and how to remove it.
 - **Git hooks**: a commit from a tool without pyenv on `PATH` fails in `role-references`, which says how to fix it.
-- **Pins no bot can see** (CI's tools, the schema refs, the Flux Operator, the Talos pins, Home Assistant's OVA, and,
-  until the Renovate app is installed, the images and charts under `k8s/`) are bumped by hand each quarter, each with
-  its checksum or digest: `scripts/runbooks/dependency-bumps.md`.
+- **Pins no bot can see** (CI's tools, the schema refs, the Flux Operator, the Talos pins, Home Assistant's OVA,
+  Tailscale's signing key, and, until the Renovate app is installed, the images and charts under `k8s/`) are bumped by
+  hand each quarter, each with its checksum or digest: `scripts/runbooks/dependency-bumps.md`.
 - **Runbooks and helpers live in `scripts/`**, and other docs link to a runbook rather than repeat it. CI's shellcheck
   covers only `scripts/ci/*.sh`, so a shell helper elsewhere means widening that glob. `scripts/runbooks/REBUILD.md` is
   the recovery after a hardware failure: when a role gains or loses a prerequisite, or the run order changes, update it

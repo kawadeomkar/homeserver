@@ -42,6 +42,8 @@ proxmox_tailscale_suite: ""
 proxmox_tailscale_repository: https://pkgs.tailscale.com/stable/debian
 # Where the signing key goes. Tailscale's tailscale-archive-keyring package owns the same path once installed.
 proxmox_tailscale_keyring: /usr/share/keyrings/tailscale-archive-keyring.gpg
+# The SHA-256 (hex) the signing key must have when the role downloads it, which it does once. Empty checks nothing.
+proxmox_tailscale_keyring_sha256: ""
 # Where apt keeps its deb822 repository files. The idempotence tests point the paths below at scratch directories.
 proxmox_tailscale_sources_dir: /etc/apt/sources.list.d
 # The node's forwarding setting, read at boot by systemd-sysctl.
