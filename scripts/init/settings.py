@@ -12,7 +12,7 @@ Pure data and parsing, no input or output: init.py asks the questions.
 import ipaddress
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -86,7 +86,6 @@ class Setting:
     after: str | None = None  # asked only once this setting is set
     required_without_nas: bool = False
     popular: bool = False  # asked by a plain just init too; the other optional settings only by --full
-    fields: tuple[str, ...] = field(default_factory=tuple)  # the parts of a composite
 
 
 def _ipv4(text: str) -> str:
@@ -376,10 +375,6 @@ def _text(text: str) -> str:
     return text
 
 
-def _path(text: str) -> str:
-    return _text(text)
-
-
 def _usb(text: str) -> list[dict[str, str]]:
     out = []
     for item in _split(text):
@@ -392,12 +387,6 @@ def _usb(text: str) -> list[dict[str, str]]:
     if not out:
         raise ValueError("give at least one device")
     return out
-
-
-def _secret(text: str) -> str:
-    if not text.strip():
-        raise ValueError("give a value")
-    return text.strip()
 
 
 def _owner_password(text: str) -> str:
@@ -435,9 +424,9 @@ PARSERS = {
     "username": _username,
     "usernames": _list_of(_nas_login),
     "text": _text,
-    "path": _path,
+    "path": _text,
     "usb": _usb,
-    "secret": _secret,
+    "secret": _text,
     "owner_password": _owner_password,
     "positive_int": _count,
     "machine_names": _machine_names,
@@ -448,9 +437,9 @@ PARSERS = {
     "app_list": _app_list,
 }
 
-# Composite kinds, asked part by part: node_map (each node's value, of fields' kind), node_sizes, haos_size,
-# pool_disks, macs and pcs (the machines' names, then each one's quota and uid), mac_passwords and pc_passwords (each
-# machine's, in the vault), and bool.
+# Composite kinds, asked part by part: node_map (each node's address or MAC), node_sizes, haos_size, pool_disks, macs
+# and pcs (the machines' names, then each one's quota and uid), machine_passwords (each one's, in the vault, of the
+# machines the setting it comes after lists), and bool.
 COMPOSITE = {
     "node_map_ipv4",
     "node_map_mac",
@@ -459,8 +448,7 @@ COMPOSITE = {
     "pool_disks",
     "macs",
     "pcs",
-    "mac_passwords",
-    "pc_passwords",
+    "machine_passwords",
     "bool",
 }
 
@@ -481,8 +469,6 @@ MACHINES = {
     "macs": Machines("timemachine_backups", "the Macs' names", 2048, 3101),
     "pcs": Machines("windows_backups", "the PCs' names", 1024, 3201),
 }
-# Each password kind's machines.
-PASSWORDS = {"mac_passwords": "macs", "pc_passwords": "pcs"}
 
 NODE_SIZE_FIELDS = {
     CONTROL_PLANE: ("cores", "memory_mib", "system_disk_gib"),
@@ -661,7 +647,7 @@ SETTINGS: tuple[Setting, ...] = (
     S(
         "vault_timemachine_passwords",
         "timemachine",
-        "mac_passwords",
+        "machine_passwords",
         "Each Mac's SMB password, 20 characters or more",
         need="required",
         secret=True,
@@ -686,7 +672,7 @@ SETTINGS: tuple[Setting, ...] = (
     S(
         "vault_windowsbackup_passwords",
         "windowsbackup",
-        "pc_passwords",
+        "machine_passwords",
         "Each PC's SMB password, 20 characters or more",
         need="required",
         secret=True,
@@ -876,7 +862,6 @@ SETTINGS: tuple[Setting, ...] = (
         "node_map_ipv4",
         "Each node's address, reserved in the router's DHCP outside its dynamic range",
         need="required",
-        fields=NODES,
     ),
     S(
         "kubernetes_node_macs",
@@ -884,7 +869,6 @@ SETTINGS: tuple[Setting, ...] = (
         "node_map_mac",
         "Each node's MAC, chosen by you and reserved in DHCP for its address",
         need="required",
-        fields=NODES,
         help="Locally administered, in lower case. Enter on an empty one takes the random MAC offered.",
     ),
     S(
