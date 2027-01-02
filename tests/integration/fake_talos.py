@@ -518,9 +518,13 @@ def cmd_etcd(state, globals_, args):
 
 
 def cmd_upgrade(state, globals_, args):
-    flags, _ = parse(globals_ + args, {"--image", "-i", "--progress"}, set())
+    flags, _ = parse(globals_ + args, {"--image", "-i", "--progress", "--drain-timeout"}, set())
     address, node = target(state, flags)
     reach(state, address, node, flags, False)
+    # Flux's helm-controller and Prometheus may take ten minutes to stop, and talosctl waits five unless told (the lab).
+    minutes = re.fullmatch(r"(\d+)m", one(flags, "--drain-timeout") or "5m")
+    if not minutes or int(minutes[1]) <= 10:
+        fail(f'{address}: error draining node: pod "helm-controller" did not terminate: context deadline exceeded')
     image = one(flags, "--image", "-i")
     name, _, digest = image.partition("@")
     repository, _, last = name.rpartition("/")

@@ -130,6 +130,12 @@ them), then
    time. A node that fails to upgrade stops the run before it goes down, the rest of the cluster untouched: run
    `just status`, fix the cause, and run it again. `talosctl -n <address> rollback` boots a node that came back
    broken into the release it ran before.
+
+   A run that stops at the drain (`context deadline exceeded`, after eleven minutes) leaves the node cordoned, its
+   apps off it, with the new release installed but not running. Do not restart the node: run `just talos-upgrade`
+   again, which drains, reboots and uncordons it. If it did restart, it already runs the new release and the next run
+   passes it by, so `kubectl uncordon <node>` first. That second run installs the release once more, which can remove
+   the old one from the node's disk, and `rollback` then has nothing older to boot.
 5. `just deploy kubernetes`: Talos's upgrade leaves each node's configuration naming the installer it was installed
    from, so this run says the configuration differs on every node and applies the new installer, without a reboot
    (only the next install reads it). After it, a dry run shows no change. Then remove the old version's

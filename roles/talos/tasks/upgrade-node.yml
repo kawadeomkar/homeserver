@@ -6,6 +6,9 @@
 # <name>:<tag>@<digest> as <name>@<digest>, then asks for it by the reference it was given, and a tagged one is
 # "not found in containerd store" (seen on the home cluster, Talos 1.14.2 nodes and talosctl 1.14.4). The digest
 # is the pin either way; neither path writes the image into the node's configuration.
+# The drain before the reboot waits longer than any pod here may take to stop: Flux's helm-controller and Prometheus have
+# ten minutes (terminationGracePeriodSeconds 600). talosctl's own five ran out in the lab on 2027-01-02, and it then stops
+# without the reboot, the node left cordoned with its apps off it (scripts/runbooks/talos.md, "Upgrades", step 4).
 - name: upgrade-node | Upgrade Talos on the node
   ansible.builtin.command:
     argv:
@@ -17,6 +20,8 @@
       - upgrade
       - --image
       - "{{ item.image | talos_image_by_digest }}"
+      - --drain-timeout
+      - 11m
       - --progress
       - plain
   changed_when: true
