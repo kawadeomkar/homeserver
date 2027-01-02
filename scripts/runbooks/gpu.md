@@ -55,11 +55,18 @@ of the host it is done again (`REBUILD.md`). Commands on the Proxmox host run as
    vfio-pci`.
 4. **The PCI resource mapping**, which `kubernetes_gpu_mapping` names: in the web UI, Datacenter → Resource
    Mappings → PCI Devices → Add, id `igpu`, the iGPU at `0000:00:02.0` (the UI fills in its ids and IOMMU group);
-   or
+   or, on the host, which reads the same from the device:
 
    ```bash
-   pvesh create /cluster/mapping/pci --id igpu --map node=<node>,path=0000:00:02.0,id=8086:<device>
+   dev=/sys/bus/pci/devices/0000:00:02.0
+   map="node=$(hostname),path=0000:00:02.0,id=$(cut -c3- $dev/vendor):$(cut -c3- $dev/device)"
+   map="$map,iommugroup=$(basename "$(readlink $dev/iommu_group)")"
+   map="$map,subsystem-id=$(cut -c3- $dev/subsystem_vendor):$(cut -c3- $dev/subsystem_device)"
+   echo "$map" && pvesh create /cluster/mapping/pci --id igpu --map "$map"
    ```
+
+   Proxmox takes a mapping without the group or the subsystem's id, and then refuses to start a VM that uses it
+   (`missing expected property`): it compares all three with the device each time.
 
 ## 2. The cluster
 
