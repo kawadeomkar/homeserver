@@ -101,10 +101,6 @@ CHANGED_SECRET = "<secret, changed>"
 SMB_LOGINS = [["local", "=", True], ["builtin", "=", False], ["smb", "=", True]]
 
 
-class Refused(Exception):
-    """A user the module will not change, found after connecting."""
-
-
 def entry_problems(users, passwords, users_reset, smb_closed_users, api_user_smb):
     """What is wrong with the options, found before connecting, so a dry run refuses them too."""
     problems = []
@@ -155,7 +151,7 @@ def ensure(api, module, user, password, reset):
             payload["uid"] = user["uid"]
         if not user.get("password_disabled"):
             if not password:
-                raise Refused(f"{name}: no password in passwords, and the user needs one to be created")
+                raise TrueNASError(f"{name}: no password in passwords, and the user needs one to be created")
             payload["password"] = password
         if not module.check_mode:
             # user.create answers with the user and the password it was given: neither is kept.
@@ -164,10 +160,10 @@ def ensure(api, module, user, password, reset):
         return "create", {}, after
 
     if found.get("builtin") or found.get("immutable"):
-        raise Refused(f"{name} is one of TrueNAS's own users; the role does not manage it")
+        raise TrueNASError(f"{name} is one of TrueNAS's own users; the role does not manage it")
     if "uid" in user and found.get("uid") != user["uid"]:
         uid = found.get("uid")
-        raise Refused(f"{name} exists with uid {uid}, not {user['uid']}; TrueNAS cannot change a user's uid")
+        raise TrueNASError(f"{name} exists with uid {uid}, not {user['uid']}; TrueNAS cannot change a user's uid")
     before = pick(found, list(wanted))
     changes = {key: value for key, value in wanted.items() if found.get(key) != value}
     # TrueNAS refuses smb turned on without the password, and a password re-enabled is useless without one.
@@ -175,7 +171,7 @@ def ensure(api, module, user, password, reset):
     if not changes and not needs_password:
         return None, before, before
     if needs_password and not password:
-        raise Refused(f"{name}: no password in passwords, and turning smb on or the password back on needs one")
+        raise TrueNASError(f"{name}: no password in passwords, and turning smb on or the password back on needs one")
     payload = {**changes, **({"password": password} if needs_password else {})}
     if not module.check_mode:
         api.call("user.update", found["id"], payload)
@@ -192,7 +188,7 @@ def close_smb(api, module, name, found, what):
     if not found.get("smb"):
         return None, before, before
     if found.get("builtin") or found.get("immutable"):
-        raise Refused(f"{name}, {what}, is one of TrueNAS's own users; its smb cannot be changed")
+        raise TrueNASError(f"{name}, {what}, is one of TrueNAS's own users; its smb cannot be changed")
     if not module.check_mode:
         api.call("user.update", found["id"], {"smb": False})
     return "update smb", before, {"smb": False}
@@ -203,9 +199,9 @@ def take_api_user_out_of_smb(api, module, names):
     name = (api.call("auth.me") or {}).get("pw_name")
     found = find(api, name) if name else None
     if found is None:
-        raise Refused("auth.me names no local user, so the API key's user cannot be taken out of SMB")
+        raise TrueNASError("auth.me names no local user, so the API key's user cannot be taken out of SMB")
     if name in names:
-        raise Refused(f"{name}, the API key's user, is also in users; give its smb there or with api_user_smb")
+        raise TrueNASError(f"{name}, the API key's user, is also in users; give its smb there or with api_user_smb")
     return (name, *close_smb(api, module, name, found, "the API key's user"))
 
 
@@ -261,7 +257,7 @@ def main():
                 if action:
                     actions[name] = action
             logins = smb_logins(api, module, after)
-        except (TrueNASError, Refused) as exc:
+        except TrueNASError as exc:
             module.fail_json(msg=str(exc), changed=bool(actions), actions=actions)
     module.exit_json(changed=bool(actions), actions=actions, smb_users=logins, diff={"before": before, "after": after})
 

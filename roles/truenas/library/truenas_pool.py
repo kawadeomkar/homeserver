@@ -101,9 +101,7 @@ def find_blank_disks(api, serials):
 
 
 def ensure(api, module, spec, allow_create):
-    """Import or create one pool, then set auto-trim and its scrub task.
-
-    Returns (actions, state before, summary after)."""
+    """Import or create one pool, then set auto-trim and its scrub task. Returns (actions, state before)."""
     name, guid = spec["name"], spec.get("guid")
     actions = []
     found = api.call("pool.query", [["name", "=", name]])
@@ -153,7 +151,7 @@ def ensure(api, module, spec, allow_create):
         if module.check_mode:
             # Nothing else can be compared against a pool that does not exist yet.
             actions += [a for a in ("autotrim", "scrub") if spec.get(a)]
-            return actions, before, {"name": name}
+            return actions, before
         pool = api.call("pool.query", [["name", "=", name]])[0]
 
     if spec.get("autotrim"):
@@ -164,7 +162,6 @@ def ensure(api, module, spec, allow_create):
             if not module.check_mode:
                 api.job("pool.update", pool["id"], {"autotrim": spec["autotrim"].upper()})
 
-    scrub = None
     if spec.get("scrub") is not None:
         tasks = [t for t in api.call("pool.scrub.query") if t.get("pool") == pool["id"] or t.get("pool_name") == name]
         if len(tasks) > 1:
@@ -172,29 +169,20 @@ def ensure(api, module, spec, allow_create):
         if not tasks:
             actions.append("scrub")
             if not module.check_mode:
-                scrub = api.call("pool.scrub.create", {"pool": pool["id"], **spec["scrub"]})
+                api.call("pool.scrub.create", {"pool": pool["id"], **spec["scrub"]})
         else:
-            scrub = tasks[0]
-            before["scrub"] = pick(scrub, list(spec["scrub"]))
-            changes = differences(scrub, spec["scrub"])
+            before["scrub"] = pick(tasks[0], list(spec["scrub"]))
+            changes = differences(tasks[0], spec["scrub"])
             if changes:
                 actions.append("scrub")
                 if not module.check_mode:
-                    scrub = api.call("pool.scrub.update", scrub["id"], changes)
+                    api.call("pool.scrub.update", tasks[0]["id"], changes)
 
     if actions and not module.check_mode:
         pool = api.call("pool.query", [["name", "=", name]])[0]
     if not pool.get("healthy", True):
         module.warn(f"pool {name} reports status {pool.get('status')}")
-    return (
-        actions,
-        before,
-        {
-            **pick(pool, ["id", "name", "guid", "status", "healthy", "path"]),
-            "autotrim": (pool.get("autotrim") or {}).get("rawvalue"),
-            "scrub": pick(scrub or {}, ["id", "threshold", "schedule", "enabled"]),
-        },
-    )
+    return actions, before
 
 
 def main():
@@ -222,24 +210,19 @@ def main():
         }
         pools.append({**shared, **{k: v for k, v in entry.items() if v is not None}})
 
-    actions, before, after, summary = {}, {}, {}, {}
+    actions, before, after = {}, {}, {}
     api = connect(module)
     with api:
         try:
             for entry in pools:
                 name = entry["name"]
-                done, before[name], summary[name] = ensure(api, module, entry, p["allow_create"])
-                after[name] = {"state": "imported"}
-                after[name].update({k: entry[k] for k in ("autotrim", "scrub") if k in before[name] and entry.get(k)})
+                done, before[name] = ensure(api, module, entry, p["allow_create"])
+                after[name] = {"state": "imported", **{k: entry[k] for k in ("autotrim", "scrub") if entry.get(k)}}
                 if done:
                     actions[name] = done
-                    if "autotrim" not in before[name] and entry.get("autotrim"):
-                        after[name]["autotrim"] = entry["autotrim"]
-                    if "scrub" not in before[name] and entry.get("scrub"):
-                        after[name]["scrub"] = entry["scrub"]
         except TrueNASError as exc:
             module.fail_json(msg=str(exc), actions=actions)
-    module.exit_json(changed=bool(actions), actions=actions, pools=summary, diff={"before": before, "after": after})
+    module.exit_json(changed=bool(actions), actions=actions, diff={"before": before, "after": after})
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
 ---
 # The SMB stage (roles/truenas's truenas_smb) for every machine that backs up to the NAS over SMB: the Macs, with Time
 # Machine (group_vars/nas/timemachine.yml), and the Windows PCs, with Veeam Agent (group_vars/nas/windowsbackup.yml).
-# Each of those files makes its own machines' logins, passwords, directory owners and shares; this one hands the stage
-# them together, with what they share: the SMB settings, the API key's user out of SMB, and the service, which the stage
-# starts after checking that no SMB login it does not list exists. Everything here is empty without a Mac or a PC, so
-# the stage does nothing but keep the SMB service stopped.
+# Each of those files makes its own machines' shares; this one makes every machine's login, password and directory owner,
+# and holds what they share: the SMB settings, the API key's user out of SMB, and the service, which the stage starts
+# after checking that no SMB login it does not list exists. Everything here is empty without a Mac or a PC, so the stage
+# does nothing but keep the SMB service stopped.
 
 # The SMB service with a Mac or a PC. aapl_extensions is required for a Time Machine share. Transport encryption is
 # required, which makes signing mandatory too: the LAN is flat, and signing stops a relayed or tampered session; Windows
@@ -18,16 +18,61 @@ truenas_smb_settings: >-
       'multichannel': false, 'localmaster': false, 'smb_options': '', 'admin_group': none}
      if timemachine_present or windowsbackup_present else {} }}
 
-# A login per machine, for SMB alone, the Macs' first.
-truenas_users: "{{ truenas_users_timemachine + truenas_users_windowsbackup }}"
+# The two kinds of machine, the Macs first: what a login's name begins with and its full name's title, the datasets'
+# root, every machine, those that still back up, and their passwords, by name.
+smb_backup_kinds:
+  - login: tm-
+    title: Time Machine
+    root: "{{ timemachine_dataset_root }}"
+    machines: "{{ timemachine_macs }}"
+    active: "{{ timemachine_active }}"
+    passwords: "{{ vault_timemachine_passwords | default({}, true) }}"
+  - login: wb-
+    title: Windows backups
+    root: "{{ windowsbackup_dataset_root }}"
+    machines: "{{ windowsbackup_pcs }}"
+    active: "{{ windowsbackup_active }}"
+    passwords: "{{ vault_windowsbackup_passwords | default({}, true) }}"
+
+# A login per machine, for SMB alone: no shell, no home. Its uid is pinned, so a reinstalled NAS that imports the pool
+# gives the files back to the same number. A retired machine's login is closed: out of SMB, locked, its password
+# disabled (TrueNAS keeps the hash, unused).
+truenas_users: >-
+  {%- set out = [] -%}
+  {%- for kind in smb_backup_kinds -%}
+  {%-   for machine in kind.machines -%}
+  {%-     set retired = machine.retired | default(false) -%}
+  {%-     set _ = out.append({'username': kind.login ~ machine.name, 'uid': machine.uid | int,
+                              'full_name': kind.title ~ ', ' ~ machine.name, 'smb': not retired,
+                              'shell': '/usr/sbin/nologin', 'locked': retired, 'password_disabled': retired}) -%}
+  {%-   endfor -%}
+  {%- endfor -%}
+  {{ out }}
 # Each active machine's login password, set when a login is made, and after that only when reset (each runbook's
 # rotating the password: scripts/runbooks/timemachine.md, scripts/runbooks/windowsbackup.md).
-truenas_user_passwords: "{{ truenas_user_passwords_timemachine | combine(truenas_user_passwords_windowsbackup) }}"
+truenas_user_passwords: >-
+  {%- set out = {} -%}
+  {%- for kind in smb_backup_kinds -%}
+  {%-   for machine in kind.active -%}
+  {%-     set _ = out.update({kind.login ~ machine.name: kind.passwords[machine.name] | default('', true)}) -%}
+  {%-   endfor -%}
+  {%- endfor -%}
+  {{ out }}
 # The API key's user is a full administrator, and today an SMB login too: out of SMB before the service starts.
 truenas_api_user_smb: "{{ false if timemachine_present or windowsbackup_present else none }}"
 
-# One owner and 0700 on each machine's directory.
-truenas_permissions: "{{ truenas_permissions_timemachine + truenas_permissions_windowsbackup }}"
+# One owner and 0700 on each machine's directory, the SMB preset's template ACL stripped: in it, every SMB login could
+# modify any machine's backup.
+truenas_permissions: >-
+  {%- set out = [] -%}
+  {%- for kind in smb_backup_kinds -%}
+  {%-   for machine in kind.machines -%}
+  {%-     set login = kind.login ~ machine.name -%}
+  {%-     set _ = out.append({'path': vm_storage_mount_root ~ '/' ~ kind.root ~ '/' ~ machine.name, 'user': login,
+                              'group': login, 'mode': '700'}) -%}
+  {%-   endfor -%}
+  {%- endfor -%}
+  {{ out }}
 
 # Each machine's share, the Macs' first.
 truenas_smb_shares: "{{ truenas_smb_shares_timemachine + truenas_smb_shares_windowsbackup }}"

@@ -209,11 +209,10 @@ class TrueNASClient:
             if timeout is not None and self.ws is not None:
                 self.ws.settimeout(self.timeout)
 
-    def job(self, method, *params, timeout=None, poll=2):
+    def job(self, method, *params):
         """Call a job method and wait for it. Returns the job's result, raises on failure."""
-        timeout = self.job_timeout if timeout is None else timeout
         job_id = self.call(method, *params)
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + self.job_timeout
         while True:
             jobs = self.call("core.get_jobs", [["id", "=", job_id]])
             if not jobs:
@@ -227,18 +226,14 @@ class TrueNASClient:
                 error = (job.get("error") or state).strip()
                 raise TrueNASCallError(f"{method}: {error}" + (f" ({extra})" if extra else ""))
             if time.monotonic() >= deadline:
-                raise TrueNASError(f"{method}: job {job_id} still {state} after {timeout}s")
-            time.sleep(poll)
-
-
-def require_websocket(module):
-    if websocket is None:
-        module.fail_json(msg=missing_required_lib("websocket-client"), exception=WEBSOCKET_IMPORT_ERROR)
+                raise TrueNASError(f"{method}: job {job_id} still {state} after {self.job_timeout}s")
+            time.sleep(2)
 
 
 def open_client(module, host=None, connect_wait=None, connect_timeout=10, login_wait=None):
     """Open a client from the module's connection options. Raises TrueNASError."""
-    require_websocket(module)
+    if websocket is None:
+        module.fail_json(msg=missing_required_lib("websocket-client"), exception=WEBSOCKET_IMPORT_ERROR)
     params = module.params
     return TrueNASClient(
         host or params["api_host"],
@@ -254,10 +249,10 @@ def open_client(module, host=None, connect_wait=None, connect_timeout=10, login_
     )
 
 
-def connect(module, host=None, connect_wait=None):
+def connect(module):
     """Open a client from the module's connection options, failing the module on error."""
     try:
-        return open_client(module, host=host, connect_wait=connect_wait)
+        return open_client(module)
     except TrueNASError as exc:
         module.fail_json(msg=str(exc))
 

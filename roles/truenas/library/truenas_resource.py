@@ -3,11 +3,11 @@
 DOCUMENTATION = r"""
 ---
 module: truenas_resource
-short_description: Create, update or delete items of a TrueNAS collection
+short_description: Create or update items of a TrueNAS collection
 description:
   - For each entry of O(entries), finds the one item whose O(key) fields are equal with
-    C(<namespace>.query), then creates it, updates the other fields that differ, or deletes it.
-    Fails if more than one item matches.
+    C(<namespace>.query), then creates it or updates the other fields that differ. Fails if more than one
+    item matches.
   - Used for C(sharing.nfs) (key C(path)), C(system.ntpserver) (key C(address)), C(alertservice) (key
     C(name), with O(update_whole)) and C(sharing.smb) (key C(name), with O(update_together)).
   - Lists of plain values (an NFS share's C(hosts), say) are compared ignoring order.
@@ -31,10 +31,6 @@ options:
     description: Fields laid under every entry; an entry's own value wins.
     type: dict
     default: {}
-  state:
-    type: str
-    choices: [present, absent]
-    default: present
   update_whole:
     description:
       - Send the whole entry, its key fields and every managed field, to C(<namespace>.update), rather than the
@@ -100,20 +96,13 @@ def grouped(item, data, changes, together):
     return {**changes, **group}
 
 
-def ensure(api, module, namespace, match, data, state, update_whole=False, update_together=()):
+def ensure(api, module, namespace, match, data, update_whole=False, update_together=()):
     """Bring one item to the wanted state. Returns (action or None, before, after)."""
     found = api.call(f"{namespace}.query", [[k, "=", v] for k, v in match.items()])
     if len(found) > 1:
         module.fail_json(msg=f"{len(found)} items in {namespace} match {match}; expected at most one")
     item = found[0] if found else None
     fields = [*match, *data]
-
-    if state == "absent":
-        if item is None:
-            return None, {}, {}
-        if not module.check_mode:
-            api.call(f"{namespace}.delete", item["id"])
-        return "delete", pick(item, fields), {}
 
     if item is None:
         if not module.check_mode:
@@ -138,7 +127,6 @@ def main():
         key=dict(type="list", elements="str", required=True, no_log=False),
         entries=dict(type="list", elements="dict", required=True),
         defaults=dict(type="dict", default={}),
-        state=dict(type="str", choices=["present", "absent"], default="present"),
         update_whole=dict(type="bool", default=False),
         update_together=dict(type="list", elements="str", default=[]),
     )
@@ -163,7 +151,7 @@ def main():
                 data = {k: v for k, v in entry.items() if k not in match}
                 label = " ".join(str(v) for v in match.values())
                 action, before[label], after[label] = ensure(
-                    api, module, p["namespace"], match, data, p["state"], p["update_whole"], p["update_together"]
+                    api, module, p["namespace"], match, data, p["update_whole"], p["update_together"]
                 )
                 if action:
                     actions[label] = action

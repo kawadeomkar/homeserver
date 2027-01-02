@@ -9,34 +9,12 @@ description:
     so a play can reach a NAS that is either on its configured static address or still on the
     address it was installed with.
   - Makes no changes. C(pool.import_find) is a job, but it only scans disks.
-  - With O(status), also reports what just status shows, in the same login - each pool's health, capacity, layout
-    and last scrub, TrueNAS's alerts that are not dismissed, each periodic snapshot task's last run, the uptime, and
-    each Time Machine share's backup - its dataset's use against its quota, what its snapshots hold, and, for an
-    enabled share, when the newest backup completed, the time in the newest C(aapltm-<epoch>) snapshot Samba takes
-    after each one.
-  - The backups' times come from one C(pool.snapshot.query) for every enabled Time Machine share whose dataset
-    exists, and none without one - filtered on C(dataset) with C(in) and selecting C(name) alone, which TrueNAS
-    answers by listing those datasets' snapshots by name, reading no property; any other filter or select reads every
-    snapshot on the NAS with every property first.
-  - With O(status), also reports each pool's disks by device name, with their state and ZFS's error counts, every
-    disk's temperature and critical temperature (C(disk.temperatures), which TrueNAS reads from the kernel's sensors
-    and keeps for five minutes), the addresses that have the NFS shares mounted, with how many live clients each is
-    (C(nfs.get_nfs3_clients), and C(nfs.get_nfs4_clients) asked for each client's address and status alone), and the
-    NAS's clock beside this machine's. These reads come last, each within 10 seconds, and one that fails or answers
-    null leaves its part null, with why in C(unread), never the whole read failed.
-  - With O(status), also reports each share O(veeam_shares) names, which Veeam Agent backs up to - its dataset's use
-    against its quota, what its snapshots hold, and, for an enabled share whose dataset exists, when the newest backup
-    file in it was written, a full backup (C(.vbk)) or an increment (C(.vib)) in the share's directory or in a folder
-    directly under it, where Veeam Agent keeps each job's files, never deeper. Its directory and each folder are listed
-    (C(filesystem.listdir), names and types alone) and each such file's modification time read
-    (C(filesystem.stat)), last, each call within 10 seconds. The first that fails or answers null ends that share's
-    read, C(read) false and why in C(unread); the rest of the NAS is read all the same.
-  - With O(status), no disk's serial or model is reported, not even in TrueNAS's alerts, whose texts quote them - Disk
-    Temperature Is Too Hot and the SMART alerts a disk's serial, Pool Status Is Not Healthy a gone disk's model and
-    serial. Each serial and model the read knows (C(disk.details)', a gone disk's in a pool's topology, and the NAS's
-    own serial) is replaced in an alert's text by the disk's device name, or left out where it has none.
-  - Without O(status), also reports which local users are SMB logins and which user the API key logs in as, by name
-    alone, for the role's check that no SMB login it does not list exists when it starts SMB.
+  - With O(status), also reports the NAS's health in the same login, as RV(status) describes, with the backups of the
+    shares O(veeam_shares) names. No disk's serial or model is reported, not even in TrueNAS's alerts, whose texts
+    quote them.
+  - Without O(status), also reports the pools that can be imported, which pool holds the system dataset, which local
+    users are SMB logins and which user the API key logs in as, by name alone, for the role's check that no SMB login
+    it does not list exists when it starts SMB.
   - Runs on the controller and needs the websocket-client Python package there.
 options:
   api_hosts:
@@ -44,18 +22,6 @@ options:
     type: list
     elements: str
     required: true
-  api_connect_wait:
-    description: Seconds to keep retrying the list of addresses before giving up.
-    type: int
-    default: 60
-  api_job_timeout:
-    description: Seconds to wait for the pool scan job.
-    type: int
-    default: 1800
-  importable:
-    description: Also scan for pools that can be imported. Takes a few seconds.
-    type: bool
-    default: true
   status:
     description: Also report the NAS's health, as RV(status) describes.
     type: bool
@@ -359,6 +325,21 @@ def _optional(api, unread, part, method, *params):
     return answer
 
 
+def _share_use(share, datasets):
+    """An SMB share with the dataset its path names, and that dataset's use, quota and snapshots' share of it, null when
+    the NAS has none there."""
+    dataset = _share_dataset(share)
+    found = datasets.get(dataset)
+    return {
+        **pick(share, ["name", "enabled"]),
+        "dataset": dataset,
+        "dataset_found": found is not None,
+        "used": _bytes((found or {}).get("used")),
+        "quota": _bytes((found or {}).get("quota")),
+        "snapshots_used": _bytes((found or {}).get("usedbysnapshots")),
+    }
+
+
 def time_machine(api, shares, datasets):
     """Each Time Machine share's backup: its dataset's use, quota and snapshots' share of it, and, for an enabled share,
     when the newest backup completed, which the newest of the aapltm-<epoch> snapshots Samba takes after each one says.
@@ -381,22 +362,7 @@ def time_machine(api, shares, datasets):
             backup = BACKUP_SNAPSHOT.fullmatch(name)
             if dataset in read and backup and int(backup.group(1)) <= latest:
                 newest[dataset] = max(newest.get(dataset, 0), int(backup.group(1)))
-    out = []
-    for share in shares:
-        dataset = _share_dataset(share)
-        found = datasets.get(dataset)
-        out.append(
-            {
-                **pick(share, ["name", "enabled"]),
-                "dataset": dataset,
-                "dataset_found": found is not None,
-                "used": _bytes((found or {}).get("used")),
-                "quota": _bytes((found or {}).get("quota")),
-                "snapshots_used": _bytes((found or {}).get("usedbysnapshots")),
-                "last_backup": _date(newest[dataset]) if dataset in newest else None,
-            }
-        )
-    return out
+    return [_share_use(s, datasets) | {"last_backup": _date(newest.get(_share_dataset(s)))} for s in shares]
 
 
 def _newest_veeam_file(api, unread, path):
@@ -446,23 +412,11 @@ def veeam_backups(api, unread, names, shares, datasets):
     for share in shares:
         if share.get("name") not in wanted:
             continue
-        dataset = _share_dataset(share)
-        found = datasets.get(dataset)
+        backup = _share_use(share, datasets)
         read, newest = False, None
-        if share.get("enabled", True) and found is not None:
+        if share.get("enabled", True) and backup["dataset_found"]:
             read, newest = _newest_veeam_file(api, unread, str(share.get("path") or "").rstrip("/"))
-        out.append(
-            {
-                **pick(share, ["name", "enabled"]),
-                "dataset": dataset,
-                "dataset_found": found is not None,
-                "used": _bytes((found or {}).get("used")),
-                "quota": _bytes((found or {}).get("quota")),
-                "snapshots_used": _bytes((found or {}).get("usedbysnapshots")),
-                "read": read,
-                "last_backup": _date(newest) if newest is not None else None,
-            }
-        )
+        out.append(backup | {"read": read, "last_backup": _date(newest)})
     return out
 
 
@@ -473,7 +427,6 @@ def health(api, info, pools, datasets, smb_shares=(), info_at=None, details=None
     unread, and says why in `unread`. `info_at` is this machine's clock when system.info answered, and `details`
     disk.details' answer, whose serials and models no alert's text keeps."""
     known = _known_disks(details, pools, info)
-    roots = {d.get("id"): d for d in datasets if "/" not in str(d.get("id"))}
     by_id = {d.get("id"): d for d in datasets}
     scrubs = {s.get("pool_name"): pick(s, ["threshold", "enabled"]) for s in api.call("pool.scrub.query")}
     scan_fields = ["function", "state", "percentage", "errors"]
@@ -484,8 +437,8 @@ def health(api, info, pools, datasets, smb_shares=(), info_at=None, details=None
                 **pick(p, ["name", "status", "healthy"]),
                 "detail": p.get("status_detail") or "",
                 "layout": _layout(p.get("topology")),
-                "used": _bytes(roots.get(p.get("name"), {}).get("used")),
-                "available": _bytes(roots.get(p.get("name"), {}).get("available")),
+                "used": _bytes(by_id.get(p.get("name"), {}).get("used")),
+                "available": _bytes(by_id.get(p.get("name"), {}).get("available")),
                 "scan": {
                     **pick(p["scan"], scan_fields),
                     "start_time": _date(p["scan"].get("start_time")),
@@ -536,7 +489,7 @@ def health(api, info, pools, datasets, smb_shares=(), info_at=None, details=None
     }
 
 
-def gather(api, importable, status=False, veeam_shares=()):
+def gather(api, status=False, veeam_shares=()):
     """What the role and just status read of the NAS, each answer cut to the fields one of them uses. A run with -v
     prints the whole result, so it keeps no disk's serial or model, nor the NAS's own; an alert's text may still quote
     those of a disk the NAS no longer lists (without_serials)."""
@@ -570,20 +523,19 @@ def gather(api, importable, status=False, veeam_shares=()):
         "pools": [pick(p, ["name"]) for p in pools],
         "disks": [pick(d, ["name", "imported_zpool"]) for kind in ("used", "unused") for d in disks.get(kind, [])],
         "services": {s["service"]: pick(s, ["enable", "state"]) for s in api.call("service.query")},
-        "system_dataset": pick(api.call("systemdataset.config"), ["pool", "pool_set"]),
         "datasets": [d["id"] for d in datasets],
         "nfs_shares": [pick(s, ["path", "enabled"]) for s in api.call("sharing.nfs.query")],
         "smb_shares": [pick(s, ["name", "enabled"]) for s in smb_shares],
     }
-    if not status:
+    if status:
+        result["status"] = health(api, info, pools, datasets, smb_shares, info_at, disks, veeam_shares)
+    else:
+        result["system_dataset"] = pick(api.call("systemdataset.config"), ["pool", "pool_set"])
         # Names alone: user.query also holds each user's password hashes, which select leaves out.
         smb = [["local", "=", True], ["builtin", "=", False], ["smb", "=", True]]
         result["smb_users"] = [u["username"] for u in api.call("user.query", smb, {"select": ["username"]})]
         result["api_user"] = (api.call("auth.me") or {}).get("pw_name")
-    if importable:
         result["importable_pools"] = api.job("pool.import_find")
-    if status:
-        result["status"] = health(api, info, pools, datasets, smb_shares, info_at, disks, veeam_shares)
     return result
 
 
@@ -592,7 +544,6 @@ def main():
     spec.pop("api_host")
     spec.update(
         api_hosts=dict(type="list", elements="str", required=True),
-        importable=dict(type="bool", default=True),
         status=dict(type="bool", default=False),
         veeam_shares=dict(type="list", elements="str", default=[]),
     )
@@ -617,9 +568,7 @@ def main():
                 continue
             with api:
                 try:
-                    result = gather(
-                        api, module.params["importable"], module.params["status"], module.params["veeam_shares"]
-                    )
+                    result = gather(api, module.params["status"], module.params["veeam_shares"])
                 except TrueNASError as exc:
                     module.fail_json(msg=str(exc))
             module.exit_json(changed=False, api_host=host, **result)
