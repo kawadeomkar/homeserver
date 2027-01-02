@@ -264,10 +264,9 @@ a direct path, and Tailscale still relays whenever it cannot. Its tag is `opnsen
   whose user may not read source NAT is reported then, not a failure: the stage needs no privilege of its own while it
   is off. One whose user may not read the states leaves them, saying so. A cut-off run's record is then left as it is,
   and the report says so, never that it was applied: it says "applied" only when pf was reloaded.
-- **What it leaves alone, saying why**: a release before `opnsense_nat_min_version` (26.7.2, the first with Endpoint
-  Independent; the role's own floor is the same today), and a run that restored a backup, which leaves the NAT as the
-  backup has it, so that a restore stays the undo, and reads no state, since the restore's reboot started pf with
-  none. The tailnet then relays as before.
+- **A run that restored a backup** leaves the NAT as the backup has it, saying so, so that a restore stays the undo,
+  and reads no state, since the restore's reboot started pf with none. The tailnet then relays as before. No release
+  is too old for the rule: 26.7.2, the oldest the role runs against, is the first with Endpoint Independent.
 
 **Privileges.** Each run proves, through the key, that its user holds what the stages the run reaches need
 (`opnsense_privileges`: a page of each, which the router answers 403 without it): "System: Firmware" for every run,
@@ -342,7 +341,6 @@ orders the backups by their revision's time. The plan for later stages is in the
 | `opnsense_tailscale_address` | `""` | The Tailscale node's LAN address, the rule's source; empty, no rule is kept |
 | `opnsense_tailscale_port` | `41641` | The UDP port the node's tailscaled listens on, the rule's source port |
 | `opnsense_wan_interface` | `wan` | The WAN interface the rule translates on, as OPNsense names it |
-| `opnsense_nat_min_version` | `"26.7.2"` | The first release with Endpoint Independent; an older router keeps no rule, and the run says so |
 | `opnsense_nat_load_manual_rules` | `false` | Set Hybrid from Automatic though the router holds other enabled manual source NAT rules, which Hybrid loads too, for one run |
 | `opnsense_owner` | `homeserver` | What marks the router's objects as the role's, at the start of their description |
 

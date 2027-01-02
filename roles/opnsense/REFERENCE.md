@@ -407,16 +407,6 @@ Description: Configure the OPNsense router through its API - its configuration b
   
   
 
-  - **opnsense_nat_min_version**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 26.7.2
-  
-    - **Description**: The first release whose source NAT has Endpoint Independent; an older router keeps no rule.
-  
-  
-  
-
   - **opnsense_nat_load_manual_rules**
     - **Required**: false
     - **Type**: bool
@@ -563,32 +553,31 @@ Description: Configure the OPNsense router through its API - its configuration b
 | [opnsense_validate_certs](defaults/main.yml#L13)   | bool | `False` |    
 | [opnsense_api_cert_sha256](defaults/main.yml#L17)   | str |  |    
 | [opnsense_api_timeout](defaults/main.yml#L19)   | int | `60` |    
-| [opnsense_min_version](defaults/main.yml#L22)   | str | `26.7.2` |    
-| [opnsense_tested_series](defaults/main.yml#L25)   | list | `[]` |    
-| [opnsense_tested_series.**0**](defaults/main.yml#L25)   | str | `26.7` |    
-| [opnsense_backup_dir](defaults/main.yml#L30)   | str |  |    
-| [opnsense_backup_password](defaults/main.yml#L32)   | str |  |    
-| [opnsense_backup_accept](defaults/main.yml#L34)   | bool | `False` |    
-| [opnsense_restore](defaults/main.yml#L38)   | str |  |    
-| [opnsense_gui_user](defaults/main.yml#L41)   | str | `root` |    
-| [opnsense_gui_password](defaults/main.yml#L42)   | str |  |    
-| [opnsense_bootstrap_host](defaults/main.yml#L45)   | str |  |    
-| [opnsense_bootstrap_port](defaults/main.yml#L46)   | int | `443` |    
-| [opnsense_bootstrap_cert_sha256](defaults/main.yml#L49)   | str |  |    
-| [opnsense_restore_wait](defaults/main.yml#L52)   | int | `900` |    
-| [opnsense_restore_poll](defaults/main.yml#L53)   | int | `15` |    
-| [opnsense_service_wait](defaults/main.yml#L56)   | int | `30` |    
-| [opnsense_dns_records](defaults/main.yml#L61)   | NoneType | `None` |    
-| [opnsense_owner](defaults/main.yml#L64)   | str | `homeserver` |    
-| [opnsense_dhcp](defaults/main.yml#L71)   | NoneType | `None` |    
-| [opnsense_dhcp_takeover](defaults/main.yml#L74)   | bool | `False` |    
-| [opnsense_tailscale_direct](defaults/main.yml#L81)   | bool | `False` |    
-| [opnsense_tailscale_address](defaults/main.yml#L83)   | str |  |    
-| [opnsense_tailscale_port](defaults/main.yml#L85)   | int | `41641` |    
-| [opnsense_wan_interface](defaults/main.yml#L87)   | str | `wan` |    
-| [opnsense_nat_min_version](defaults/main.yml#L89)   | str | `26.7.2` |    
-| [opnsense_nat_load_manual_rules](defaults/main.yml#L92)   | bool | `False` |    
-| [opnsense_grant_privileges](defaults/main.yml#L97)   | bool | `False` |    
+| [opnsense_min_version](defaults/main.yml#L23)   | str | `26.7.2` |    
+| [opnsense_tested_series](defaults/main.yml#L26)   | list | `[]` |    
+| [opnsense_tested_series.**0**](defaults/main.yml#L26)   | str | `26.7` |    
+| [opnsense_backup_dir](defaults/main.yml#L31)   | str |  |    
+| [opnsense_backup_password](defaults/main.yml#L33)   | str |  |    
+| [opnsense_backup_accept](defaults/main.yml#L35)   | bool | `False` |    
+| [opnsense_restore](defaults/main.yml#L39)   | str |  |    
+| [opnsense_gui_user](defaults/main.yml#L42)   | str | `root` |    
+| [opnsense_gui_password](defaults/main.yml#L43)   | str |  |    
+| [opnsense_bootstrap_host](defaults/main.yml#L46)   | str |  |    
+| [opnsense_bootstrap_port](defaults/main.yml#L47)   | int | `443` |    
+| [opnsense_bootstrap_cert_sha256](defaults/main.yml#L50)   | str |  |    
+| [opnsense_restore_wait](defaults/main.yml#L53)   | int | `900` |    
+| [opnsense_restore_poll](defaults/main.yml#L54)   | int | `15` |    
+| [opnsense_service_wait](defaults/main.yml#L57)   | int | `30` |    
+| [opnsense_dns_records](defaults/main.yml#L62)   | NoneType | `None` |    
+| [opnsense_owner](defaults/main.yml#L65)   | str | `homeserver` |    
+| [opnsense_dhcp](defaults/main.yml#L72)   | NoneType | `None` |    
+| [opnsense_dhcp_takeover](defaults/main.yml#L75)   | bool | `False` |    
+| [opnsense_tailscale_direct](defaults/main.yml#L82)   | bool | `False` |    
+| [opnsense_tailscale_address](defaults/main.yml#L84)   | str |  |    
+| [opnsense_tailscale_port](defaults/main.yml#L86)   | int | `41641` |    
+| [opnsense_wan_interface](defaults/main.yml#L88)   | str | `wan` |    
+| [opnsense_nat_load_manual_rules](defaults/main.yml#L91)   | bool | `False` |    
+| [opnsense_grant_privileges](defaults/main.yml#L96)   | bool | `False` |    
 
 
 
@@ -655,7 +644,6 @@ Description: Configure the OPNsense router through its API - its configuration b
 | ---- | ------ | -------------- |
 | nat ¦ Keep the rule for direct tailnet connections | block | False |
 | nat ¦ Leave the router's NAT as the restored backup has it | ansible.builtin.debug | True |
-| nat ¦ Leave a router without Endpoint Independent alone | ansible.builtin.debug | True |
 | nat ¦ Refuse a release series the role was not tested on | ansible.builtin.assert | True |
 | nat ¦ Read the router's source NAT, and refuse what the stage cannot do | opnsense_source_nat | True |
 | nat ¦ Back the router up before changing its NAT, as the undo | opnsense_backup | True |
@@ -857,16 +845,15 @@ classDef rescue stroke:#665352,stroke-width:2px;
 
   Start-->|Block Start| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0[[nat   keep the rule for direct tailnet connections]]:::block
   nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0-->|Task| nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0[nat   leave the router s nat as the restored<br>backup has it<br>When: **restored**]:::task
-  nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0-->|Task| nat___Leave_a_router_without_Endpoint_Independent_alone1[nat   leave a router without endpoint independent<br>alone<br>When: **not  restored and not  release**]:::task
-  nat___Leave_a_router_without_Endpoint_Independent_alone1-->|Task| nat___Refuse_a_release_series_the_role_was_not_tested_on2[nat   refuse a release series the role was not<br>tested on<br>When: **not  restored and  release and  on**]:::task
-  nat___Refuse_a_release_series_the_role_was_not_tested_on2-->|Task| nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3[nat   read the router s source nat  and refuse<br>what the stage cannot do<br>When: **not  restored and  release and  tested**]:::task
-  nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do3-->|Task| nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4[nat   back the router up before changing its nat <br>as the undo<br>When: **opnsense nat plan writes   default false  or<br>opnsense nat plan unapplied   default false   and<br>opnsense backup dir   length   0 and not opnsense<br>nat plan fallback   default**]:::task
-  nat___Back_the_router_up_before_changing_its_NAT__as_the_undo4-->|Task| nat___Refuse_a_change_without_a_backup_to_undo_it5[nat   refuse a change without a backup to undo it<br>When: **opnsense nat backup state is defined**]:::task
-  nat___Refuse_a_change_without_a_backup_to_undo_it5-->|Task| nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it6[nat   keep the rule  apply it  and drop the states<br>from before it<br>When: **opnsense nat plan changed   default false  and not<br>ansible check mode**]:::task
-  nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it6-->|Task| nat___Report_the_rule_for_direct_tailnet_connections7[nat   report the rule for direct tailnet<br>connections<br>When: **opnsense nat plan is not skipped**]:::task
-  nat___Report_the_rule_for_direct_tailnet_connections7-->|Task| nat___Say_why_the_router_s_NAT_is_not_read8[nat   say why the router s nat is not read<br>When: **not  restored and  release and not  tested and not<br> on**]:::task
-  nat___Say_why_the_router_s_NAT_is_not_read8-.->|End of Block| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0
-  nat___Say_why_the_router_s_NAT_is_not_read8-->End
+  nat___Leave_the_router_s_NAT_as_the_restored_backup_has_it0-->|Task| nat___Refuse_a_release_series_the_role_was_not_tested_on1[nat   refuse a release series the role was not<br>tested on<br>When: **not  restored and  on**]:::task
+  nat___Refuse_a_release_series_the_role_was_not_tested_on1-->|Task| nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do2[nat   read the router s source nat  and refuse<br>what the stage cannot do<br>When: **not  restored and  tested**]:::task
+  nat___Read_the_router_s_source_NAT__and_refuse_what_the_stage_cannot_do2-->|Task| nat___Back_the_router_up_before_changing_its_NAT__as_the_undo3[nat   back the router up before changing its nat <br>as the undo<br>When: **opnsense nat plan writes   default false  or<br>opnsense nat plan unapplied   default false   and<br>opnsense backup dir   length   0 and not opnsense<br>nat plan fallback   default**]:::task
+  nat___Back_the_router_up_before_changing_its_NAT__as_the_undo3-->|Task| nat___Refuse_a_change_without_a_backup_to_undo_it4[nat   refuse a change without a backup to undo it<br>When: **opnsense nat backup state is defined**]:::task
+  nat___Refuse_a_change_without_a_backup_to_undo_it4-->|Task| nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it5[nat   keep the rule  apply it  and drop the states<br>from before it<br>When: **opnsense nat plan changed   default false  and not<br>ansible check mode**]:::task
+  nat___Keep_the_rule__apply_it__and_drop_the_states_from_before_it5-->|Task| nat___Report_the_rule_for_direct_tailnet_connections6[nat   report the rule for direct tailnet<br>connections<br>When: **opnsense nat plan is not skipped**]:::task
+  nat___Report_the_rule_for_direct_tailnet_connections6-->|Task| nat___Say_why_the_router_s_NAT_is_not_read7[nat   say why the router s nat is not read<br>When: **not  restored and not  tested and not  on**]:::task
+  nat___Say_why_the_router_s_NAT_is_not_read7-.->|End of Block| nat___Keep_the_rule_for_direct_tailnet_connections0_block_start_0
+  nat___Say_why_the_router_s_NAT_is_not_read7-->End
 ```
 
 

@@ -279,11 +279,9 @@ NAMES = [
 ]
 
 
-def test_the_backups_are_ordered_as_the_backup_stage_and_the_restore_order_them():
-    by_status = sorted(NAMES, key=status.order)
-    assert by_status == sorted(NAMES, key=backup_module.order)
-    assert by_status == backup_filters.backups(NAMES)
-    assert status.order("config.xml") is None and status.order("config-1767000000.xml.tmp") is None
+def test_the_backups_are_ordered_as_the_restore_orders_them():
+    assert sorted(NAMES, key=api.order) == backup_filters.backups(NAMES)
+    assert api.order("config.xml") is None and api.order("config-1767000000.xml.tmp") is None
 
 
 def test_the_newest_revision_against_the_newest_backup(tmp_path):

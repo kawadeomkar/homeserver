@@ -75,6 +75,7 @@ from ansible.module_utils.opnsense_api import (
     api_argument_spec,
     open_client,
     open_web,
+    selected,
 )
 
 # Each stage's privileges: the ACL's id (the models' ACL/ACL.xml), its name as System > Access shows it, and a page
@@ -132,12 +133,6 @@ def missing(api, privileges):
                 raise
             lacking.append(privilege)
     return lacking
-
-
-def selected(options):
-    """The uuids an option field marks selected ({uuid: {value, selected}})."""
-    options = options if isinstance(options, dict) else {}
-    return [u for u, option in options.items() if isinstance(option, dict) and str(option.get("selected")) == "1"]
 
 
 def key_user(web, api_key):

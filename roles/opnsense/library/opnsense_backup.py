@@ -77,35 +77,13 @@ backups:
 """
 
 import os
-import re
 import stat
 import tempfile
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client, pick
+from ansible.module_utils.opnsense_api import OPNsenseError, api_argument_spec, open_client, order, stored
 from ansible.module_utils.opnsense_crypt import CryptError, decrypt, encrypt
 from ansible.module_utils.opnsense_record import sync_directory
-
-# A history entry's id: config-<microtime>.xml, with _<nanoseconds> when two saves shared a microsecond
-# (OPNsense/Core/Config.php's backup()).
-BACKUP_ID = re.compile(r"^config-(\d+)(?:\.(\d+))?(?:_(\d+))?\.xml$")
-
-
-def order(backup_id):
-    """A backup's place in time, from its id, or None for a name that is not one."""
-    match = BACKUP_ID.match(backup_id)
-    if not match:
-        return None
-    seconds, fraction, nanoseconds = match.groups()
-    return (float(f"{seconds}.{fraction or 0}"), int(nanoseconds or -1))
-
-
-def stored(backup_dir):
-    """The ids of the backups in `backup_dir`, oldest first."""
-    if not os.path.isdir(backup_dir):
-        return []
-    found = [name for name in os.listdir(backup_dir) if order(name) is not None]
-    return sorted(found, key=order)
 
 
 def decide(history_ids, router_id, newest, accept):
@@ -164,7 +142,7 @@ def main():
     state = decide({h["id"] for h in history}, router["id"], newest, module.params["accept"])
     result = dict(
         state=state,
-        router=pick(router, ["id", "time", "time_iso", "description", "username"]),
+        router={k: router[k] for k in ("id", "time", "time_iso", "description", "username") if k in router},
         newest=newest,
         backup_file="",
         backups=len(backups),

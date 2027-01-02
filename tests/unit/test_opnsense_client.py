@@ -240,6 +240,17 @@ def test_the_routers_refusals_are_named(status, body, error, said):
     assert "the-key" not in str(raised.value) and "the-secret" not in str(raised.value)
 
 
+def test_a_write_the_router_does_not_save_names_its_reasons():
+    assert api.saved({"result": "saved", "uuid": "1"}, "the rule")["uuid"] == "1"
+    for answer, said in (
+        ({"result": "failed", "validations": {"port": "no port", "mode": "no mode"}}, "mode: no mode; port: no port"),
+        ({"result": "failed"}, "{'result': 'failed'}"),
+    ):
+        with pytest.raises(api.OPNsenseError) as caught:
+            api.saved(answer, "the rule")
+        assert str(caught.value) == f"the router refused the rule: {said}"
+
+
 # --------------------------------------------------------------------------------------------- firmware jobs ---
 @pytest.mark.parametrize(
     ("log", "state"),

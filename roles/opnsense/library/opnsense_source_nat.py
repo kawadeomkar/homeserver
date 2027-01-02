@@ -187,6 +187,8 @@ from ansible.module_utils.opnsense_api import (
     api_argument_spec,
     newest_revision,
     open_client,
+    saved,
+    selected,
 )
 from ansible.module_utils.opnsense_record import RecordError, forget, load, write
 
@@ -270,28 +272,12 @@ def rules(raw):
     return rows
 
 
-def selected(options):
-    """The key an option field marks selected ({key: {value, selected}}), or ''."""
-    options = options if isinstance(options, dict) else {}
-    found = [k for k, option in options.items() if isinstance(option, dict) and str(option.get("selected")) == "1"]
-    return found[0] if found else ""
-
-
 def read_mode(api):
     answer = api.get(MODE)
-    mode = selected(((answer.get("filter") or {}).get("general") or {}).get("snat_mode"))
-    if mode not in MODES:
+    modes = selected(((answer.get("filter") or {}).get("general") or {}).get("snat_mode"))
+    if not modes or modes[0] not in MODES:
         raise OPNsenseError(f"the router names no outbound NAT mode the module knows: {json.dumps(answer)[:300]}")
-    return mode
-
-
-def saved(answer, what):
-    """A write's answer, or an error naming the router's validations."""
-    if answer.get("result") != "saved":
-        problems = answer.get("validations") or {}
-        said = "; ".join(f"{field}: {message}" for field, message in sorted(problems.items())) or str(answer)
-        raise OPNsenseError(f"the router refused {what}: {said}")
-    return answer
+    return modes[0]
 
 
 def described(rule):

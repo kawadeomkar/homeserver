@@ -3,8 +3,8 @@ unit-tested in tests/unit/test_opnsense_filters.py."""
 
 import re
 
-# A backup is named after its revision's history id on the router: config-<microtime>.xml, with _<nanoseconds> when
-# two saves shared a microsecond (OPNsense/Core/Config.php's backup()). library/opnsense_backup.py orders them the same.
+# How a backup is named, and its order, are module_utils/opnsense_api.py's: a filter cannot import a role's
+# module_utils, and tests/unit/test_opnsense_status.py holds the two to the same order.
 BACKUP_ID = re.compile(r"^config-(\d+)(?:\.(\d+))?(?:_(\d+))?\.xml$")
 
 
@@ -38,7 +38,6 @@ def is_backup_name(name):
 class FilterModule:
     def filters(self):
         return {
-            "opnsense_backups": backups,
             "opnsense_backup_pick": backup_pick,
             "opnsense_is_backup_name": is_backup_name,
         }

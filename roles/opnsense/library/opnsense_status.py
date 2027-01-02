@@ -167,7 +167,10 @@ from ansible.module_utils.opnsense_api import (
     OPNsenseClient,
     OPNsenseError,
     api_argument_spec,
+    open_client,
+    order,
     release_of,
+    stored,
 )
 
 # The privileges each read needs, by the names System > Access gives them (opnsense_privileges.py's map holds them
@@ -185,9 +188,6 @@ UPTIME = re.compile(r"^(?:(\d+)\D+,\s*)?(\d+):(\d{2}):(\d{2})$")
 # abbreviation is left out: the router's offset from GMT is worked out from its Date header instead.
 STAMP = re.compile(r"^[A-Za-z]{3} ([A-Za-z]{3}) +(\d{1,2}) (\d{1,2}):(\d{2}):(\d{2}) \S+ (\d{4})$")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-# A backup is named after its revision's id (library/opnsense_backup.py and filter_plugins/opnsense.py order them the
-# same way; the unit tests check the three agree).
-BACKUP_ID = re.compile(r"^config-(\d+)(?:\.(\d+))?(?:_(\d+))?\.xml$")
 # The file systems disk_info.py lists that can fill: not the read-only boot ones.
 FILE_SYSTEMS = ("tmpfs", "ufs", "zfs")
 
@@ -336,14 +336,6 @@ def installed(plugins):
     return sorted(str(p.get("name")) for p in plugins or [] if isinstance(p, dict) and str(p.get("installed")) == "1")
 
 
-def order(name):
-    match = BACKUP_ID.match(name)
-    if not match:
-        return None
-    seconds, fraction, nanoseconds = match.groups()
-    return (float(f"{seconds}.{fraction or 0}"), int(nanoseconds or -1))
-
-
 def revision_time(name):
     found = order(name)
     return found[0] if found else None
@@ -356,18 +348,16 @@ def backup(history, backup_dir):
     if not items:
         return None
     newest = max(items, key=lambda i: order(str(i["id"])))
-    stored = []
-    if os.path.isdir(backup_dir):
-        stored = sorted((n for n in os.listdir(backup_dir) if order(n)), key=order)
+    kept = stored(backup_dir)
     return {
         "router": {"id": str(newest["id"]), "time": revision_time(str(newest["id"]))},
         "stored": (
             {
-                "id": stored[-1],
-                "time": revision_time(stored[-1]),
-                "in_history": stored[-1] in {str(i["id"]) for i in items},
+                "id": kept[-1],
+                "time": revision_time(kept[-1]),
+                "in_history": kept[-1] in {str(i["id"]) for i in items},
             }
-            if stored
+            if kept
             else None
         ),
     }
@@ -469,16 +459,7 @@ def main():
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
     params = module.params
     try:
-        api = Reader(
-            params["api_host"],
-            params["api_key"],
-            params["api_secret"],
-            port=params["api_port"],
-            validate_certs=params["validate_certs"],
-            cert_sha256=params["api_cert_sha256"],
-            timeout=params["api_timeout"],
-        )
-        found = gather(api, params["dhcp"], params["reserved"], params["backup_dir"] or "")
+        found = gather(open_client(module, Reader), params["dhcp"], params["reserved"], params["backup_dir"] or "")
     except OPNsenseError as exc:
         module.fail_json(msg=str(exc))
     module.exit_json(changed=False, api_host=params["api_host"], **found)

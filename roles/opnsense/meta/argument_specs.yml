@@ -217,10 +217,6 @@ argument_specs:
         type: str
         default: wan
         description: The WAN interface the rule translates on, as OPNsense names it.
-      opnsense_nat_min_version:
-        type: str
-        default: "26.7.2"
-        description: The first release whose source NAT has Endpoint Independent; an older router keeps no rule.
       opnsense_nat_load_manual_rules:
         type: bool
         default: false
