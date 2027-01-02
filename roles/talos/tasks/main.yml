@@ -204,6 +204,7 @@
         msg: >-
           {{ item.item.name }} did not install:
           {%- if _status.phase == 'failed' %} the installer failed: {{ _status.error | default('no error reported', true) }}.
+          Restart its VM before the next run: from Talos 1.14.8 on, a node tries a failed install again only after a reboot.
           {%- elif _status.phase %} still {{ _status.phase }} after {{ _waited }}{{ ': ' ~ _status.error if _status.error else '' }}.
           {%- else %} no answer for {{ _waited }} since its configuration was applied.
           {%- endif %}

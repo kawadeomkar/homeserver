@@ -50,9 +50,12 @@ NODE_ADDRESSES = {"homeserver-cp-1": "127.0.0.30", "homeserver-worker-1": "127.0
 WORKER_ADDRESS = NODE_ADDRESSES["homeserver-worker-1"]
 # The Talos release the pins name (group_vars/all/kubernetes.yml), which the fake ISO and nodes carry, and the next
 # one, which the pin-bump tests move the pins to, so a bump of the pins needs no change here.
-TALOS = yaml.safe_load((HERE.parents[1] / "group_vars" / "all" / "kubernetes.yml").read_text())["talos_version"]
+PINS = yaml.safe_load((HERE.parents[1] / "group_vars" / "all" / "kubernetes.yml").read_text())
+TALOS, KUBERNETES = PINS["talos_version"], PINS["talos_kubernetes_version"]
 TALOS_MINOR, TALOS_PATCH = TALOS.rsplit(".", 1)
 TALOS_NEXT = f"{TALOS_MINOR}.{int(TALOS_PATCH) + 1}"
+KUBERNETES_MINOR, KUBERNETES_PATCH = KUBERNETES.rsplit(".", 1)
+KUBERNETES_NEXT = f"{KUBERNETES_MINOR}.{int(KUBERNETES_PATCH) + 1}"
 # Both nodes at the least the settings check allows, for a small host without a NAS: 64 GiB of disks between them.
 SMALL_SIZES = {
     "homeserver-cp-1": {"memory_mib": 2048, "system_disk_gib": 10},
@@ -2331,7 +2334,7 @@ def talos_vars(tmp_path, factory, nas=True, **more):
     return extra | more
 
 
-def talos_env(tmp_path, client="v1.14.9"):
+def talos_env(tmp_path, client="v1.14.90"):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     return {"HOME": str(home), "FAKE_TALOSCTL_CLIENT_TAG": client}
@@ -2342,7 +2345,7 @@ def talos_state(path, mode="maintenance", **more):
     told otherwise. The registry holds the pinned installers, by digest."""
     nodes = {a: {"mode": mode, "version": TALOS, "schematic": "iso"} for a in NODE_ADDRESSES.values()}
     registry = {digest: pair.split(":", 1) for pair, digest in INSTALLER_DIGESTS.items()}
-    write(path, {"nodes": nodes, "mutations": 0, "registry": registry, **more})
+    write(path, {"nodes": nodes, "k8s_version": KUBERNETES, "mutations": 0, "registry": registry, **more})
 
 
 def talos_files(tmp_path):
@@ -2404,8 +2407,8 @@ def test_talos_with_a_nas(tmp_path, factory):
         result = run("talos.yml", extra, check=check, env=env)
         outputs.append(result[2])
         expect(result, "homeserver-k8s", changed=0, note=f"{'dry run' if check else 'second run'} after the build")
-    # The nodes' own version, never the client's (v1.14.9).
-    assert f"Talos {TALOS} (schematic {base[:8]})" in result[2] and "v1.14.9" not in result[2], result[2][-3000:]
+    # The nodes' own version, never the client's (v1.14.90).
+    assert f"Talos {TALOS} (schematic {base[:8]})" in result[2] and "v1.14.90" not in result[2], result[2][-3000:]
 
     # Drift: a node's configuration changed behind the role's back, on the worker, then on the control plane.
     s = read(state)
@@ -2440,16 +2443,16 @@ def test_talos_with_a_nas(tmp_path, factory):
 
     # A pin bump: nothing is applied or upgraded, and the run says what waits for just talos-upgrade.
     before = read(state)
-    bumped = extra | {"talos_version": TALOS_NEXT, "talos_kubernetes_version": "1.37.2"}
+    bumped = extra | {"talos_version": TALOS_NEXT, "talos_kubernetes_version": KUBERNETES_NEXT}
     result = run("talos.yml", bumped, env=env)
     outputs.append(result[2])
     expect(result, "homeserver-k8s", changed=0, note="run with bumped pins")
     after = read(state)
-    assert after["nodes"] == before["nodes"] and after.get("upgrades") is None and after["k8s_version"] == "1.37.1"
+    assert after["nodes"] == before["nodes"] and after.get("upgrades") is None and after["k8s_version"] == KUBERNETES
     assert "just talos-upgrade" in result[2] and f"homeserver-worker-1: Talos {TALOS_NEXT}" in result[2], result[2][
         -3000:
     ]
-    assert "kubernetes: 1.37.2" in result[2]
+    assert f"kubernetes: {KUBERNETES_NEXT}" in result[2]
     assert next_steps(result[2])["talos"]["pins"]["command"] == "just talos-upgrade --check, then just talos-upgrade"
     no_talos_secret(outputs)
 
@@ -2542,8 +2545,8 @@ def test_talos_refuses_what_the_factory_answers_unpinned(tmp_path, factory):
     rc, _, out = run("talos.yml", other, check=True, env=env)
     assert rc != 0 and f"gave the schematic base the id {schematic_id(SCHEMATICS['base'])}" in out, out[-3000:]
     assert f"talos_schematic_pins holds {'ab' * 32}" in out, out[-3000:]
-    rc, _, out = run("talos.yml", extra | {"talos_version": "v1.14.9"}, check=True, env=env)
-    assert rc != 0 and f"no digest for the installer image {schematic_id(SCHEMATICS['base'])}:v1.14.9" in out
+    rc, _, out = run("talos.yml", extra | {"talos_version": "v1.14.99"}, check=True, env=env)
+    assert rc != 0 and f"no digest for the installer image {schematic_id(SCHEMATICS['base'])}:v1.14.99" in out
     assert read(state)["mutations"] == 0
 
 
@@ -2798,7 +2801,7 @@ def test_talos_upgrade_and_etcd_snapshot(tmp_path, factory):
     after["nodes"]["127.0.0.31"] = worker
     write(state, after)
 
-    bumped = extra | {"talos_version": TALOS_NEXT, "talos_kubernetes_version": "1.37.2"}
+    bumped = extra | {"talos_version": TALOS_NEXT, "talos_kubernetes_version": KUBERNETES_NEXT}
     # The dry run with the iGPU passed to the worker too, whose schematic then differs from the one it runs.
     result = run("talos_upgrade.yml", bumped | {"kubernetes_gpu_mapping": "igpu"}, check=True, env=env)
     expect(result, "homeserver-k8s", changed=True, note="talos-upgrade --check")
@@ -2806,7 +2809,7 @@ def test_talos_upgrade_and_etcd_snapshot(tmp_path, factory):
     for name, schematic in (("homeserver-cp-1", base), ("homeserver-worker-1", gpu)):
         moves = f"{name}: Talos {TALOS} -> {TALOS_NEXT}, schematic {base} -> {schematic}"
         assert moves in result[2], result[2][-3000:]
-    assert "1.37.1 -> 1.37.2" in result[2], result[2][-3000:]
+    assert f"{KUBERNETES} -> {KUBERNETES_NEXT}" in result[2], result[2][-3000:]
     assert "no deprecated APIs found" in result[2] and read(state)["mutations"] == after["mutations"]
     assert not read(state).get("pre_pulls"), "the dry run pulled images onto the nodes"
 
@@ -2814,7 +2817,7 @@ def test_talos_upgrade_and_etcd_snapshot(tmp_path, factory):
     expect(result, "homeserver-k8s", changed=True, note="talos-upgrade")
     s = read(state)
     assert s["upgrades"] == ["127.0.0.30", "127.0.0.31"], "the control plane was not upgraded first"
-    assert len(s["snapshots"]) == 2 and s["k8s_version"] == "1.37.2"
+    assert len(s["snapshots"]) == 2 and s["k8s_version"] == KUBERNETES_NEXT
     assert all(n["version"] == TALOS_NEXT for n in s["nodes"].values())
     result = run("talos_upgrade.yml", bumped, env=env)
     expect(result, "homeserver-k8s", changed=0, note="talos-upgrade again")

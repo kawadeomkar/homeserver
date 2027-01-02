@@ -76,7 +76,7 @@ def mutated(state):
 
 
 def client_tag():
-    return os.environ.get("FAKE_TALOSCTL_CLIENT_TAG", "v1.14.9")
+    return os.environ.get("FAKE_TALOSCTL_CLIENT_TAG", "v1.14.90")
 
 
 def certificate(days):
