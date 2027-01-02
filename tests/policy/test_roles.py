@@ -869,6 +869,21 @@ def test_alert_mail_follows_local_yml(tmp_path):
 # A Mac that backs up to the NAS with Time Machine, and an SMB password long enough, built at run time.
 MAC = {"name": "laptop", "quota_gib": 2048, "uid": 3101}
 SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
+OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
+
+
+def check_backup_section(tmp_path, check, given, machines, passwords, expected):
+    """What `check` says of the settings given holds each expected text, or is nothing when none is expected, and shows
+    no password of the machines', not one typed as a name or a key either."""
+    errors = resolve_on(example_tree(tmp_path), "truenas", check, "-e", json.dumps(given))
+    if not expected:
+        assert errors == []
+    for text in expected:
+        assert any(text in error for error in errors), f"{text!r} not in {errors}"
+    secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
+    for machine in machines if isinstance(machines, list) else []:
+        secrets += [str(v) for v in (*machine, machine.get("name"))] if isinstance(machine, dict) else []
+    assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
 
 
 @pytest.mark.parametrize(
@@ -877,6 +892,7 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
         pytest.param([MAC], {"laptop": SMB_PASSWORD}, [], id="one-mac"),
         pytest.param([{**MAC, "retired": True}], {}, [], id="retired-needs-no-password"),
         pytest.param("laptop", {}, ["timemachine_backups is a list of Macs"], id="not-a-list"),
+        pytest.param(MAC, {"laptop": SMB_PASSWORD}, ["timemachine_backups is a list of Macs"], id="a-mapping"),
         pytest.param(["laptop"], {}, ["each entry of timemachine_backups is a Mac"], id="entry-not-a-mapping"),
         pytest.param(
             [{**MAC, "name": "Laptop!"}],
@@ -902,6 +918,12 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
             {"laptop": SMB_PASSWORD},
             ["timemachine_backups: laptop: quota_gib must be a whole number of GiB, 64 or more"],
             id="quota-too-small",
+        ),
+        pytest.param(
+            [{**MAC, "quota_gib": True}],
+            {"laptop": SMB_PASSWORD},
+            ["timemachine_backups: laptop: quota_gib must be a whole number of GiB, 64 or more"],
+            id="quota-a-boolean",
         ),
         pytest.param(
             [{"name": "laptop", "quota_gib": 2048}],
@@ -993,6 +1015,12 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
             ["the name must be text, such as laptop: quoted, if it is all digits"],
             id="name-not-text",
         ),
+        pytest.param(
+            [{**MAC, "name": SMB_PASSWORD}],
+            {SMB_PASSWORD: OTHER_PASSWORD},
+            ["timemachine_backups: an entry whose name is too long to show: the name must be 1 to 16"],
+            id="password-typed-as-the-name",
+        ),
         # Time Machine turned off keeps its passwords in the vault, which nothing reads then.
         pytest.param([], {"laptop": SMB_PASSWORD}, [], id="no-mac-left-passwords"),
         # The key as the template leaves it, "" (and {}, as the template left it until 2026-12-28): unset.
@@ -1008,16 +1036,11 @@ SMB_PASSWORD = "-".join(["smb", "password", "for", "the", "test"])
     ],
 )
 def test_time_machine_settings_are_checked(tmp_path, macs, passwords, expected):
-    """What truenas.yml refuses in the Time Machine section before the role runs; no message carries a password."""
+    """What truenas.yml refuses in the Time Machine section before the role runs, a PC beside it, whose list the same
+    program makes; no message carries a password."""
     given = {"timemachine_backups": macs, "vault_timemachine_passwords": passwords}
-    errors = resolve_on(example_tree(tmp_path), "truenas", "timemachine_settings_error", "-e", json.dumps(given))
-    if not expected:
-        assert errors == []
-    for text in expected:
-        assert any(text in error for error in errors), f"{text!r} not in {errors}"
-    secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
-    secrets += [key for mac in macs if isinstance(mac, dict) for key in mac] if isinstance(macs, list) else []
-    assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
+    given |= {"windows_backups": [PC], "vault_windowsbackup_passwords": {"desktop": SMB_PASSWORD}}
+    check_backup_section(tmp_path, "timemachine_settings_error", given, macs, passwords, expected)
 
 
 def test_timemachine_present_given_with_e_is_refused(tmp_path):
@@ -1258,90 +1281,21 @@ def test_time_machine_gives_each_mac_a_dataset_login_and_share(tmp_path):
     assert "service_announcement" not in got["network"]
 
 
-# A PC that backs up to the NAS with Veeam Agent, and a second password, built at run time.
+# A PC that backs up to the NAS with Veeam Agent.
 PC = {"name": "desktop", "quota_gib": 1024, "uid": 3201}
-OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
 
 
 @pytest.mark.parametrize(
     ("pcs", "passwords", "macs", "expected"),
     [
         pytest.param([PC], {"desktop": SMB_PASSWORD}, [], [], id="one-pc"),
-        pytest.param([{**PC, "retired": True}], {}, [], [], id="retired-needs-no-password"),
         pytest.param("desktop", {}, [], ["windows_backups is a list of PCs"], id="not-a-list"),
-        pytest.param(PC, {"desktop": SMB_PASSWORD}, [], ["windows_backups is a list of PCs"], id="a-mapping"),
-        pytest.param(True, {}, [], ["windows_backups is a list of PCs"], id="a-boolean-not-a-list"),
-        pytest.param(["desktop"], {}, [], ["each entry of windows_backups is a PC"], id="entry-not-a-mapping"),
-        pytest.param(
-            [{**PC, "name": "Desktop!"}],
-            {"Desktop!": SMB_PASSWORD},
-            [],
-            ["windows_backups: Desktop!: the name must be 1 to 16 lower-case letters, digits and hyphens"],
-            id="bad-name",
-        ),
-        # A YAML block scalar (name: |) ends the name in a newline, which a regular expression's $ lets through.
-        pytest.param(
-            [{**PC, "name": "desktop\n"}],
-            {"desktop\n": SMB_PASSWORD},
-            [],
-            ["the name must be 1 to 16 lower-case letters, digits and hyphens"],
-            id="name-ends-in-a-newline",
-        ),
         pytest.param(
             [{**PC, "name": 1234}],
             {"1234": SMB_PASSWORD},
             [],
             ["the name must be text, such as desktop: quoted, if it is all digits"],
             id="name-not-text",
-        ),
-        pytest.param(
-            [{**PC, "name": SMB_PASSWORD}],
-            {SMB_PASSWORD: OTHER_PASSWORD},
-            [],
-            ["windows_backups: an entry whose name is too long to show: the name must be 1 to 16"],
-            id="password-typed-as-the-name",
-        ),
-        pytest.param(
-            [PC, {**PC, "uid": 3202}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop is given twice."],
-            id="name-twice",
-        ),
-        pytest.param(
-            [{**PC, "quota_gib": 10}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
-            id="quota-too-small",
-        ),
-        pytest.param(
-            [{**PC, "quota_gib": True}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop: quota_gib must be a whole number of GiB, 64 or more"],
-            id="quota-a-boolean",
-        ),
-        pytest.param(
-            [{"name": "desktop", "quota_gib": 1024}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
-            id="uid-missing",
-        ),
-        pytest.param(
-            [{**PC, "uid": 950}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop: uid must be a whole number, 3000 or more"],
-            id="uid-too-low",
-        ),
-        pytest.param(
-            [PC, {**PC, "name": "tower"}],
-            {"desktop": SMB_PASSWORD, "tower": SMB_PASSWORD},
-            [],
-            ["windows_backups: tower: uid 3201 is another PC's or a Mac's too."],
-            id="uid-twice",
         ),
         pytest.param(
             [{**PC, "uid": 3101}],
@@ -1359,41 +1313,6 @@ OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
         ),
         pytest.param([PC], {"desktop": SMB_PASSWORD}, [MAC], [], id="beside-a-mac"),
         pytest.param(
-            [{**PC, "retired": "yes"}],
-            {"desktop": SMB_PASSWORD},
-            [],
-            ["windows_backups: desktop: retired must be true or false."],
-            id="retired-not-a-boolean",
-        ),
-        pytest.param(
-            [PC],
-            {},
-            [],
-            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
-            id="no-password",
-        ),
-        pytest.param(
-            [PC],
-            {"desktop": "short"},
-            [],
-            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
-            id="short-password",
-        ),
-        pytest.param(
-            [PC],
-            {"desktop": {"password": SMB_PASSWORD}},
-            [],
-            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
-            id="password-not-a-string",
-        ),
-        pytest.param(
-            [PC],
-            {"desktop": SMB_PASSWORD, "old": SMB_PASSWORD},
-            [],
-            ["vault_windowsbackup_passwords has a password for old, which windows_backups does not list"],
-            id="password-for-no-pc",
-        ),
-        pytest.param(
             [{**PC, "retierd": True}],
             {"desktop": SMB_PASSWORD},
             [],
@@ -1406,7 +1325,7 @@ OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
             {SMB_PASSWORD: None},
             [],
             [
-                "windows_backups: desktop: the vault has no SMB password of 20 characters or more",
+                "20 characters or more for it under vault_windowsbackup_passwords (just vault)",
                 "vault_windowsbackup_passwords has a key that is no PC's name, not shown here in case it is a password",
             ],
             id="password-typed-as-a-key",
@@ -1426,34 +1345,14 @@ OTHER_PASSWORD = "-".join(["another", "password", "of", "the", "test"])
             ["vault_windowsbackup_passwords must be a mapping of each PC's name to its SMB password"],
             id="passwords-not-a-mapping",
         ),
-        # Windows backups turned off keep their passwords in the vault, which nothing reads then.
-        pytest.param([], {"desktop": SMB_PASSWORD}, [], [], id="no-pc-left-passwords"),
-        # The key as the template leaves it, "": unset.
-        pytest.param([], "", [], [], id="no-pc-passwords-unset"),
-        pytest.param(
-            [PC],
-            "",
-            [],
-            ["windows_backups: desktop: the vault has no SMB password of 20 characters or more"],
-            id="passwords-unset",
-        ),
-        pytest.param([{**PC, "retired": True}], "", [], [], id="retired-pc-passwords-unset"),
     ],
 )
 def test_windows_backup_settings_are_checked(tmp_path, pcs, passwords, macs, expected):
-    """What truenas.yml refuses in the Windows backups section before the role runs, by the same rules as the Macs';
-    a PC's uid is checked against the Macs' too, since both are logins on the one NAS; no message carries a password."""
+    """What truenas.yml refuses in the Windows backups section before the role runs, by the same rules as the Macs',
+    whose cases are above: these are what is the PCs' own, their setting's, vault key's and example's names and their
+    uids, checked against the Macs' too, since both are logins on the one NAS."""
     given = {"windows_backups": pcs, "vault_windowsbackup_passwords": passwords, "timemachine_backups": macs}
-    errors = resolve_on(example_tree(tmp_path), "truenas", "windowsbackup_settings_error", "-e", json.dumps(given))
-    if not expected:
-        assert errors == []
-    for text in expected:
-        assert any(text in error for error in errors), f"{text!r} not in {errors}"
-    secrets = [*passwords.values(), *passwords] if isinstance(passwords, dict) else [passwords]
-    secrets += (
-        [str(v) for pc in pcs if isinstance(pc, dict) for v in (*pc, pc.get("name"))] if isinstance(pcs, list) else []
-    )
-    assert not [p for p in secrets if isinstance(p, str) and len(p) >= 20 and p in json.dumps(errors)], errors
+    check_backup_section(tmp_path, "windowsbackup_settings_error", given, pcs, passwords, expected)
 
 
 def test_windowsbackup_present_given_with_e_is_refused(tmp_path):

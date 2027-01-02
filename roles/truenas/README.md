@@ -351,11 +351,11 @@ for as long as they live, which four weeks keeps inside a 1 TiB quota at some 10
 taken while Veeam merges holds a half-written full backup, and a PC's nightly backup is over by then. Both allow empty
 snapshots, as the daily and weekly tasks above do. A retired PC keeps its dataset and snapshots, its login closed, its
 share and tasks disabled. `group_vars/all/windowsbackup.yml`'s `windowsbackup_settings_error`, which `truenas.yml`
-asserts beside the Macs', refuses what the Macs' check refuses, by the same rules, and a PC's uid that a Mac has too;
-`nas_section_error` refuses the setting without a NAS. The NAS announces nothing to Windows: the PC names its share by
-its path. Windows' Previous Versions tab may show none of the snapshots on this release, so it is not relied on. The
-PC's side, installing Veeam Agent and making its one job, is by hand, since the free edition imports no job:
-`scripts/runbooks/windowsbackup.md`.
+asserts beside the Macs', refuses what the Macs' check refuses, by the same rules (one program makes both,
+`smb_backup_errors` in `group_vars/all/smb.yml`), and a PC's uid that a Mac has too; `nas_section_error` refuses the
+setting without a NAS. The NAS announces nothing to Windows: the PC names its share by its path. Windows' Previous
+Versions tab may show none of the snapshots on this release, so it is not relied on. The PC's side, installing Veeam
+Agent and making its one job, is by hand, since the free edition imports no job: `scripts/runbooks/windowsbackup.md`.
 
 **Alerts.** When `local.yml` names a mail server, the NAS mails warnings and worse (a degraded pool, a pool filling
 up, a failed snapshot task) to `truenas_alert_email`, the password from the vault's `vault_truenas_mail_password`.

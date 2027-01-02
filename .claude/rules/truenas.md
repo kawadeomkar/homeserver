@@ -2,6 +2,7 @@
 paths:
   - "roles/truenas/**"
   - "group_vars/nas/**"
+  - "group_vars/all/smb.yml"
   - "group_vars/all/storage.yml"
   - "group_vars/all/timemachine.yml"
   - "group_vars/all/windowsbackup.yml"

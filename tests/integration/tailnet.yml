@@ -7,11 +7,13 @@
   hosts: localhost
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/smb.yml
     - ../../group_vars/all/status.yml
     - ../../group_vars/all/storage.yml
     - ../../group_vars/all/switches.yml
     - ../../group_vars/all/tailscale.yml
     - ../../group_vars/all/timemachine.yml
+    - ../../group_vars/all/windowsbackup.yml
   pre_tasks:
     - name: Refuse a switch given on the command line
       ansible.builtin.assert:
