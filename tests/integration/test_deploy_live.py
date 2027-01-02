@@ -43,6 +43,7 @@ from vt import VT  # noqa: E402
 PLAYBOOK = str(Path(sys.executable).parent / "ansible-playbook")
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 DASH = "\u2013"
+TITLE = b"\x1b]0;"
 COLUMNS, ROWS = 100, 30
 
 
@@ -62,14 +63,14 @@ def environment(log, **more):
 
 def on_a_terminal(command, env, cwd=HERE, interrupt_after=None):
     """command on a terminal of its own, COLUMNS by ROWS: its exit code and what it wrote, every control sequence
-    included. interrupt_after: seconds after which the terminal's Ctrl-C reaches the run."""
+    included. interrupt_after: seconds after which the terminal's Ctrl-C reaches the run, once it has set its title."""
     master, terminal = pty.openpty()
     fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
     proc = subprocess.Popen(
         command, cwd=cwd, env=env, stdin=terminal, stdout=terminal, stderr=terminal, start_new_session=True
     )
     os.close(terminal)
-    chunks, started, sent = [], time.monotonic(), False
+    chunks, started, drawing, sent = [], time.monotonic(), False, False
     while select.select([master], [], [], 120)[0]:
         try:
             data = os.read(master, 65536)
@@ -78,7 +79,8 @@ def on_a_terminal(command, env, cwd=HERE, interrupt_after=None):
         if not data:
             break
         chunks.append(data)
-        if interrupt_after is not None and not sent and time.monotonic() - started >= interrupt_after:
+        drawing = drawing or TITLE in data
+        if interrupt_after is not None and drawing and not sent and time.monotonic() - started >= interrupt_after:
             os.killpg(proc.pid, signal.SIGINT)
             sent = True
     os.close(master)
@@ -160,11 +162,13 @@ def test_a_refusal_prints_whole_and_the_run_ends_failed(tmp_path):
     assert terminal.bells, "a failed run rings the bell"
 
 
-def test_ctrl_c_leaves_no_frame_behind(tmp_path):
+# 0 is the first thing the run draws, before its first task: whatever its exit needs is in place by then.
+@pytest.mark.parametrize("seconds", [0, 3])
+def test_ctrl_c_leaves_no_frame_behind(tmp_path, seconds):
     extra = idempotence.pve_vars(tmp_path) | {"ansible_python_interpreter": sys.executable}
     log = tmp_path / "run.log"
     command = [PLAYBOOK, str(HERE / "proxmox.yml"), "--diff", "-e", json.dumps(extra)]
-    rc, stream = on_a_terminal(command, environment(log), interrupt_after=3)
+    rc, stream = on_a_terminal(command, environment(log), interrupt_after=seconds)
     assert rc != 0, stream.decode(errors="replace")[-3000:]
     terminal = VT(COLUMNS, ROWS)
     terminal.feed(stream)

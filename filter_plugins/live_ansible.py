@@ -436,12 +436,13 @@ class Engine:
             plays.append((play._uuid, play.get_path(), tasks, play.get_name()))
         self.run.plays(plays)
         self.out.start()
+        if self.mode == "live":
+            # A run that ends without its stats, at Ctrl-C, does not leave the tab saying it is still at work.
+            # Registered after the region's own, so it runs first, and before the first frame, where a Ctrl-C may
+            # already come.
+            atexit.register(self._stopped_title)
         self.out.redraw()
         self.out.spin()
-        if self.mode == "live":
-            # Registered after the region's own, so it runs first: a run that ends without its stats, at Ctrl-C,
-            # does not leave the tab saying it is still at work.
-            atexit.register(self._stopped_title)
 
     def _stopped_title(self):
         if self.run is not None and self.run.finished is None:
