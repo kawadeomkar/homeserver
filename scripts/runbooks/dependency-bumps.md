@@ -19,7 +19,7 @@ value: a version bumped alone fails CI's download check, a policy test or the ro
 
 ## The schemas kubeconform reads (`justfile`)
 
-`kube_schema_ref` with `kubernetes_version` (Talos's default), and `kube_crd_schema_ref`.
+`kube_schema_ref` with `kubernetes_version` (`talos_kubernetes_version`), and `kube_crd_schema_ref`.
 
 ## The cluster
 
@@ -71,9 +71,10 @@ keyed by the image's checksum.
 
 ## The lab cluster
 
-In `tests/integration/talos_lab.py`, bumped with the Talos pins: `PREVIOUS_TALOS`, the patch release before
-`talos_version` within its minor, with `PREVIOUS_INSTALLER_DIGEST`, the base schematic's installer at that release (its
-line in `talos_installer_digests` until the bump drops it), and `PREVIOUS_KUBERNETES`, the one before
-`talos_kubernetes_version`: the lab builds its cluster at these for `just talos-upgrade` to move. And the tools the
+In `tests/integration/talos_lab.py`, bumped with the Talos pins: `PREVIOUS_TALOS`, the release the
+cluster runs until `just talos-upgrade`, or an earlier patch of `talos_version`'s minor, with
+`PREVIOUS_INSTALLER_DIGEST`, the base schematic's installer at that release (its line in `talos_installer_digests`), and
+`PREVIOUS_KUBERNETES`, the Kubernetes it runs: the lab builds its cluster at these for `just talos-upgrade` to move, so
+it makes the move the cluster is about to. And the tools the
 testing VM lacks: kubectl (`https://dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256`), within one minor of
 the cluster's Kubernetes, and sops (its release's `sops-v<version>.checksums.txt`).

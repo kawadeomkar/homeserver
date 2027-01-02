@@ -537,7 +537,7 @@ and once, as root, `chown -R 1000:1000 /data`: the apps' init containers fix onl
 ```bash
 just lint k8s           # the three below
 just lint manifests     # every file, then every kustomize directory built as Flux builds it (kustomize from
-                        # Homebrew), through kubeconform -strict against Kubernetes 1.37.1 (Talos's) and the CRDs;
+                        # Homebrew), through kubeconform -strict against Kubernetes 1.37.4 (the cluster's) and the CRDs;
                         # then kube-linter on each setup's manifests, with its settings substituted as Flux applies them
 just lint charts        # every chart rendered at its pin and checked like the repo's own manifests (helm from Homebrew)
 just lint talos         # every node's Talos configuration, validated by talosctl (skipped without it)

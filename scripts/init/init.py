@@ -1152,21 +1152,22 @@ class Init:
 
     def tools(self) -> list[str]:
         missing = []
-        for tool, brew in (
-            ("talosctl", "siderolabs/tap/talosctl"),
-            ("kubectl", "kubectl"),
-            ("sops", "sops"),
-            ("age-keygen", "age"),
+        contract = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text()).get("talos_contract")
+        for tool, how in (
+            # Homebrew's plain talosctl is the newest minor; the pinned one's formula must be trusted, then linked.
+            ("talosctl", 'scripts/runbooks/talos.md, "Before the first build", has the commands'),
+            ("kubectl", "brew install kubectl"),
+            ("sops", "brew install sops"),
+            ("age-keygen", "brew install age"),
         ):
             if not shutil.which(tool):
-                missing.append(f"{tool} is not on PATH: brew install {brew}")
+                missing.append(f"{tool} is not on PATH: {how}")
         if shutil.which("talosctl"):
-            contract = yaml.safe_load((self.root / "group_vars/all/kubernetes.yml").read_text()).get("talos_contract")
             tag = re.search(r"Tag:\s*(v\d+\.\d+)", run(["talosctl", "version", "--client"]).stdout)
             if contract and tag and tag.group(1) != contract:
                 missing.append(
                     f"talosctl is {tag.group(1)}, and the cluster needs {contract}: the role refuses "
-                    "another minor release"
+                    'another minor release (scripts/runbooks/talos.md, "Before the first build", has the commands)'
                 )
         return missing
 

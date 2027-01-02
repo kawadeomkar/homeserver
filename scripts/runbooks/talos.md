@@ -8,9 +8,17 @@ reboots a node and never moves one to another version; `just talos-upgrade` does
 ## Before the first build
 
 1. **Workstation tools**, from Homebrew: `talosctl` of the pinned minor release (`talos_version` in
-   `group_vars/all/kubernetes.yml`; `brew install siderolabs/tap/talosctl`), `kubectl`, `flux`, `sops`, `age`,
+   `group_vars/all/kubernetes.yml`; below), `kubectl`, `flux`, `sops`, `age`,
    `helm` and `kustomize`. The role refuses a `talosctl` of another minor release, since its defaults follow its
-   own.
+   own. Homebrew's plain `talosctl` is the newest minor and moves with every `brew upgrade`, so install the pinned one,
+   which `brew link` puts on `PATH`. It is in Talos's own tap, which Homebrew asks you to trust first:
+
+   ```bash
+   brew uninstall talosctl    # only if the plain one is installed
+   brew trust --formula siderolabs/tap/talosctl@1.14
+   brew install siderolabs/tap/talosctl@1.14 && brew link --force talosctl@1.14
+   ```
+
 2. **The secrets bundle**, beside the cluster's credentials (`kubernetes_talos_config_dir`'s directory, when
    `local.yml` sets one) and in no repository:
 
@@ -114,8 +122,8 @@ them), then
    `talos_kubernetes_version`), the justfile's `kubernetes_version` and CI's `TALOSCTL_VERSION` and
    `TALOSCTL_SHA256`, and upgrade the workstation's `talosctl`. Move to adjacent minor releases only, the latest
    patch of each. With them, what the Image Factory must serve for the new version, since it publishes no checksum:
-   `kubernetes_iso_sha256` (`sha256sum` of the new ISO, downloaded from the URL `proxmox_vm_isos` names) and a
-   `talos_installer_digests` entry for each schematic at the new version (`crane digest
+   `kubernetes_iso_sha256` (`sha256sum` of the new ISO, downloaded from the URL `proxmox_vm_isos` names, and checked
+   against the release below) and a `talos_installer_digests` entry for each schematic at the new version (`crane digest
    factory.talos.dev/metal-installer/<schematic id>:<version>`), keeping the old version's entries until every
    node has moved, since a node is rendered with what it runs. The schematic ids stay, unless a schematic changed.
 2. `just deploy kubernetes` between the bump and the upgrade changes nothing on the nodes: it renders each node
@@ -174,6 +182,20 @@ A corrupt database is the exception to preferring a backup, since every backup t
 `proxmox_vm` keeps every node's CD-ROM on the current Talos ISO and never ejects it: a node whose system disk is
 wiped reaches maintenance mode only from it. The boot order puts the system disk first, so an installed node
 never boots it. Old ISOs stay in `local` until removed by hand; the Proxmox play lists the ones no VM uses.
+
+**Before a new release's ISO is pinned**, hold it against the release itself, whose files Talos publishes with their
+checksums. The ISO holds the release's kernel and its initramfs three times each, byte for byte: in `/boot`, for a BIOS
+boot, in `/EFI`, and in the EFI partition's image, which the nodes boot. After each initramfs come the schematic's
+extensions, 818 KB for the base one at v1.14.9 (the QEMU guest agent). The last line must print `[3, 3]`:
+
+```bash
+version=<version>; release=https://github.com/siderolabs/talos/releases/download/$version
+curl -fLo new.iso "https://factory.talos.dev/image/<schematic>/$version/metal-amd64.iso"
+for file in sha256sum.txt vmlinuz-amd64 initramfs-amd64.xz; do curl -fLO "$release/$file"; done
+grep -E ' (vmlinuz-amd64|initramfs-amd64.xz)$' sha256sum.txt | shasum -a 256 -c -
+python3 -c 'import sys; iso, *files = (open(p, "rb").read() for p in sys.argv[1:]); print([iso.count(f) for f in files])' \
+  new.iso vmlinuz-amd64 initramfs-amd64.xz
+```
 
 **When the Image Factory's ISO no longer matches `kubernetes_iso_sha256`.** The Factory publishes no checksum, and it
 builds an image again now and then: v1.14.4's base ISO was rebuilt on 2026-11-01, after it was pinned, and again

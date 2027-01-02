@@ -20,38 +20,37 @@ kubernetes_present: >-
 # Version pins. The Proxmox host downloads the ISO of talos_version, and the nodes' configurations are rendered with
 # all three. talos_kubernetes_version is the justfile's kubernetes_version too (a policy test checks), and talosctl on
 # the workstation must have talos_version's major and minor. Bump them together, quarterly.
-talos_version: v1.14.4
+talos_version: v1.14.9
 # The configuration contract talosctl renders for, fixed so a newer talosctl renders the same configuration.
 talos_contract: v1.14
-talos_kubernetes_version: 1.37.1
+talos_kubernetes_version: 1.37.4
 # The Image Factory schematic of the ISO the VMs first boot: Talos with the QEMU guest agent. Its id is the
 # sha256 of the schematic, so it never changes with the version.
 kubernetes_iso_schematic: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
 # What the Image Factory must serve for these pins, since it publishes no checksum to anyone without a subscription:
-# each pinned once, from a download checked against the copy already in use, and bumped with talos_version
+# each pinned once, from a download checked against Talos's own release, and bumped with talos_version
 # (scripts/runbooks/dependency-bumps.md). The ISO's SHA-256, which Proxmox checks as it downloads (sha256sum of the ISO); each schematic's id
 # (the factory's POST /schematics); and the digest of the installer image of each schematic at talos_version, which
 # the nodes install from (crane digest factory.talos.dev/metal-installer/<id>:<version>). A bump adds the new
 # release's digests and keeps those of the release the nodes run until just talos-upgrade has moved them: a running
 # node's configuration is rendered with its own release's installer, which without its digest would be a bare tag,
 # and every run would then want to apply that. The Factory also builds an image again now and then, which stamps the
-# build time into the ISO and so changes its SHA-256 though not what it boots: v1.14.4's was rebuilt on 2026-11-01, and
-# again after Image Factory v1.9.0 (2026-12-10), whose tools also changed GRUB's modules for BIOS boot, which these UEFI
-# nodes never run. This pin is that last build's. A host keeps the ISO it holds, since only a missing one is
-# downloaded; a mismatch is checked against the copy in use before the pin moves (scripts/runbooks/talos.md, "The ISO").
-kubernetes_iso_sha256: ff4285437aaf0c595f20e8165f2079f7b6648da3835bb69fafec372dfbcc832a
+# build time into the ISO and so changes its SHA-256 though not what it boots: v1.14.4's was rebuilt twice within two
+# months. A host keeps the ISO it holds, since only a missing one is downloaded; a mismatch is checked before the pin
+# moves (scripts/runbooks/talos.md, "The ISO"). This pin is a download of 2027-01-02.
+kubernetes_iso_sha256: 7a8cdb63dc815f018864fbc8781bd72bdc93112a201226108584d35c082407cc
 talos_schematic_pins:
   base: ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515
   gpu: 1ced7e2625c2a315e204530da2daf7a99cc0612fe4392c8ac110eb12f5a54053
 talos_installer_digests:
-  ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.14.2: >-
-    sha256:88d11931b80041b53e54724728f6a59ea6580949d73ee3298da8f07329c94835
-  1ced7e2625c2a315e204530da2daf7a99cc0612fe4392c8ac110eb12f5a54053:v1.14.2: >-
-    sha256:5d4ce2585153d6847090c1349b5ba4e5dcc9bd2b326b4485461f11ca7e32e95e
   ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.14.4: >-
     sha256:20edf1e010a086443931174b66adbe858126b02b42016dfe46348d07aaf8801c
   1ced7e2625c2a315e204530da2daf7a99cc0612fe4392c8ac110eb12f5a54053:v1.14.4: >-
     sha256:90c1d5b28bd8ac8cb2cb1f60e63eb7dcfa0dfef329da756c963d41b1213a2f03
+  ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515:v1.14.9: >-
+    sha256:b933df25600333c6b60055b77357a482cb85ab9d1291e9a37b51cac299a4c5d2
+  1ced7e2625c2a315e204530da2daf7a99cc0612fe4392c8ac110eb12f5a54053:v1.14.9: >-
+    sha256:2a441e058766d29ad10ec3cad98041b4c23b54cd6165998995a33ddaa578ab1e
 # The Proxmox storage the ISO is downloaded to: the installer's local, which holds ISOs on an LVM or ZFS install. A
 # BTRFS install disables local and keeps ISOs on local-btrfs, which local.yml then names (it is read after this
 # file, so its value wins).

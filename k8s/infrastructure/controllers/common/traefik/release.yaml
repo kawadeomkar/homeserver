@@ -24,7 +24,7 @@ spec:
     # The image by its version and digest (k8s/CLAUDE.md): a chart bump changes both here too. The chart takes the pair
     # in tag, pulls by the digest and reads the version for its own checks.
     image:
-      tag: v3.7.14@sha256:575fa15b135078fe5e50aa847987d96dbddd7b093c172429618404df73f3fa7c
+      tag: v3.7.23@sha256:b6dce0b5902ca369f049d44a97f4932856472682764e2572f760694a9e61c968
     ingressClass:
       enabled: true
       isDefaultClass: true
@@ -42,6 +42,9 @@ spec:
     # below name their Middlewares that way (<namespace>-<name>@kubernetescrd), while collision-safe naming spells a
     # reference <namespace>_<name>, which would leave every route naming a Middleware that does not exist. Unset,
     # Traefik warns about it at every start. The chart passes the option only when true, hence the argument.
+    # One warning stays, since v3.7.22, at a start and at every change of a route: the default TLS options and servers
+    # transport also allow key exchanges that are not post-quantum. Silencing it takes TLS 1.3 with those exchanges
+    # alone, which older phones and TVs do not speak; the clients that do already get one.
     additionalArguments:
       - --providers.kubernetescrd.safeNaming=false
     service:

@@ -34,8 +34,8 @@ env:
   KUBE_LINTER_SHA256: "1a6d8419b11971372971fdbc22682b684ebfb7cf1c39591662d1b6ca736c41df"
   # talosctl validates the rendered Talos configurations (just lint talos). Bumped with talos_version in
   # group_vars/all/kubernetes.yml, whose minor release it must share.
-  TALOSCTL_VERSION: "1.14.4"
-  TALOSCTL_SHA256: "0a69e3f9b682c5cd844b78dae305f6056ceb86c5fcc6913dcea78c527ed97cee"
+  TALOSCTL_VERSION: "1.14.9"
+  TALOSCTL_SHA256: "08a909d44f01b9e808734cef4d06c8968b98c4518af2a26f98bcbd21c7e112f8"
   # kustomize builds each manifest directory as Flux does (just lint manifests); helm renders the HelmReleases'
   # charts (just lint charts).
   KUSTOMIZE_VERSION: "5.8.3"

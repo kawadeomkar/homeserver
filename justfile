@@ -104,10 +104,10 @@ run_log := quote(bin / 'python') + ' scripts/run_log.py'
 ansible_playbook := bin / 'ansible-playbook'
 log_dir := 'logs'
 
-# Manifests are validated against the Kubernetes version Talos ships (v1.14.4 runs 1.37.1), with the JSON schemas
-# pinned to one commit of yannh/kubernetes-json-schema instead of its moving master.
-kubernetes_version := '1.37.1'
-kube_schema_ref := '8df8a883b68a24a104b4a9e43c1288090ae60b3b'
+# Manifests are validated against the Kubernetes version the cluster is pinned to (talos_kubernetes_version), with the
+# JSON schemas pinned to one commit of yannh/kubernetes-json-schema instead of its moving master.
+kubernetes_version := '1.37.4'
+kube_schema_ref := 'd1c4696e4196b30341bd6831f1eaead0585ce936'
 kube_schemas := 'https://raw.githubusercontent.com/yannh/kubernetes-json-schema/' + kube_schema_ref + '/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json'
 # Custom resources (Flux's, MetalLB's, cert-manager's...) are validated against the CRD schemas of
 # datreeio/CRDs-catalog, pinned to one commit like the Kubernetes schemas.

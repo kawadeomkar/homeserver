@@ -1,10 +1,10 @@
 """roles/talos and roles/flux_bootstrap against a real cluster: Talos in two QEMU VMs on the testing VM (talos_lab.py),
 built, changed, upgraded and recovered with the commands the owner runs.
 
-They run in file order against one cluster, each from the state the one before left: installed from maintenance mode a
-patch release behind the pins, and a second run that changes nothing (T1); the platform and Homepage as Flux applied
-them from the commit under test (T2); its NetworkPolicies (T3); drift put back (T4); a second bootstrap, which must not
-make a new cluster (T5); the nodes' firewall, and a rule tried first with apply-config --mode try (T6); just
+They run in file order against one cluster, each from the state the one before left: installed from maintenance mode at
+earlier patch releases than the pins, and a second run that changes nothing (T1); the platform and Homepage as Flux
+applied them from the commit under test (T2); its NetworkPolicies (T3); drift put back (T4); a second bootstrap, which
+must not make a new cluster (T5); the nodes' firewall, and a rule tried first with apply-config --mode try (T6); just
 talos-upgrade to the pins (T7); etcd lost, the bootstrap refused, and the cluster recovered from just etcd-snapshot's
 snapshot (T8).
 
@@ -36,7 +36,7 @@ from talos_lab import CONTROLPLANE, PINS, PREVIOUS_KUBERNETES, PREVIOUS_TALOS, W
 pytestmark = pytest.mark.lab
 
 SCHEMATIC = PINS["talos_schematic_pins"]["base"]
-# A cluster a patch release behind the pins, and slower to pull its images than the home's.
+# A cluster at earlier patch releases than the pins, and slower to pull its images than the home's.
 WAIT = {"flux_bootstrap_wait_timeout": "30m"}
 BEHIND = {
     **WAIT,

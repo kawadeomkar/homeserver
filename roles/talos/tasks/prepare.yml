@@ -23,8 +23,9 @@
     that: talos_client.stdout | talos_client_minor == talos_contract
     fail_msg: >-
       talosctl on this machine is {{ talos_client.stdout | talos_client_minor | default('of an unknown version', true) }},
-      but the cluster is pinned to {{ talos_version }}: install talosctl {{ talos_contract }}.x (brew install
-      siderolabs/tap/talosctl, or the release from github.com/siderolabs/talos), so it renders what the pins say.
+      but the cluster is pinned to {{ talos_version }}: install talosctl {{ talos_contract }}.x, so it
+      renders what the pins say. Homebrew's plain talosctl is the newest minor release; scripts/runbooks/talos.md, "Before the
+      first build", has the commands for the pinned one.
     quiet: true
 
 # A schematic's id is the hash of its content, so asking for it again changes nothing: safe in check mode.

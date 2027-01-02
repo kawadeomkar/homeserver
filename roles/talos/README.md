@@ -224,8 +224,8 @@ own. `talos_secrets_file` is `secrets.yaml` there, with a copy in the owner's pa
 (fixed, so a newer talosctl renders the same configuration), `talos_kubernetes_version` (the justfile's
 `kubernetes_version` too, which kubeconform validates the manifests against), the ISO's SHA-256
 (`kubernetes_iso_sha256`), `talos_schematic_pins` and `talos_installer_digests`. The Image Factory publishes no
-checksum, so each is pinned once, from a download checked against the copy already in use, and the ISO's again the
-same way when the Factory rebuilds it (`scripts/runbooks/talos.md`, "The ISO"). A bump moves them
+checksum, so each is pinned once, the ISO's from a download checked against Talos's own release, and again when the
+Factory rebuilds it, checked against the copy in use (`scripts/runbooks/talos.md`, "The ISO"). A bump moves them
 together, quarterly, with CI's `TALOSCTL_VERSION` and its SHA-256 (`.github/workflows/ci.yml`), which must be the
 pinned release itself; it adds the new release's installer digests and keeps those of the release the nodes run
 until `just talos-upgrade` has moved them, since a running node's configuration is rendered with its own release's
@@ -340,8 +340,8 @@ role out of the node, leaving only its console in Proxmox and a reinstall.
   repository's group_vars, against two real nodes booted from the pinned ISO in QEMU: the install from maintenance mode
   on the disk in slot `scsi0` and a second run that changes nothing (T1), drift put back without a reboot (T4),
   Talos's `AlreadyExists` to a second bootstrap (T5), the nodes' firewall from the LAN and from the pod network, and a
-  rule that closes 50000 tried with `apply-config --mode try` and taken back by the node (T6), the upgrade from the
-  patch release before the pins, one node down at a time after a snapshot (T7), and etcd lost, the bootstrap refused and
+  rule that closes 50000 tried with `apply-config --mode try` and taken back by the node (T6), the upgrade from
+  the releases the home cluster runs to the pins, one node down at a time after a snapshot (T7), and etcd lost, the bootstrap refused and
   the cluster recovered from the snapshot as `scripts/runbooks/dead-worker.md` does it, the worker's reboot included
   (T8). Only the fakes cover the
   GPU schematic, a node that must be reinstalled (`talos_reinstall`), a disk selector that matches nothing, the

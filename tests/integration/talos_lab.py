@@ -47,15 +47,15 @@ CONTROLPLANE, WORKER = (node["name"] for node in PINS["kubernetes_node_shape"])
 SLOTS = PINS["kubernetes_disk_slots"]
 DOMAIN = PINS["kubernetes_domain_default"]
 
-# The releases the lab builds the cluster at, for just talos-upgrade to move it to the pins: the patch releases before
-# them, within their minors, with the installer's digest (scripts/runbooks/dependency-bumps.md, "The lab cluster").
-PREVIOUS_TALOS = "v1.14.2"
-PREVIOUS_INSTALLER_DIGEST = "sha256:88d11931b80041b53e54724728f6a59ea6580949d73ee3298da8f07329c94835"
-PREVIOUS_KUBERNETES = "1.37.0"
+# The releases the lab builds the cluster at, for just talos-upgrade to move it to the pins: those the home cluster runs
+# until it makes the same move, with the installer's digest (scripts/runbooks/dependency-bumps.md, "The lab cluster").
+PREVIOUS_TALOS = "v1.14.4"
+PREVIOUS_INSTALLER_DIGEST = "sha256:20edf1e010a086443931174b66adbe858126b02b42016dfe46348d07aaf8801c"
+PREVIOUS_KUBERNETES = "1.37.1"
 
 # The tools a workstation has and the testing VM lacks, by checksum (the same runbook).
-KUBECTL_VERSION = "1.37.1"
-KUBECTL_SHA256 = "65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8"
+KUBECTL_VERSION = "1.37.4"
+KUBECTL_SHA256 = "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8"
 SOPS_VERSION = "3.13.3"
 SOPS_SHA256 = "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
 
@@ -68,10 +68,11 @@ INFRASTRUCTURE = "k8s/clusters/local/infrastructure.yaml"
 APP_GROUPS = [group for group in PINS["kubernetes_app_groups"] if group != "homepage"]
 GIT_PORT, METRICS_PORT = 8443, 9100
 # What fits the testing VM's 8 GiB beside QEMU: the control plane at the least the role takes, the worker with what the
-# platform needs (its requests come to about 2.4 GiB).
+# platform needs: its requests come to 2.7 GiB, 2.8 when both CoreDNS pods land there, which depends on
+# the node that is ready first, and a node keeps about 570 MiB of its memory for itself.
 SIZES = {
     CONTROLPLANE: {"cores": 2, "memory_mib": 2048, "system_disk_gib": 10},
-    WORKER: {"cores": 4, "memory_mib": 3584, "system_disk_gib": 32, "data_disk_gib": 40},
+    WORKER: {"cores": 4, "memory_mib": 3840, "system_disk_gib": 32, "data_disk_gib": 40},
 }
 # The worker's memory in a run of app groups (--lab-apps): beside the platform without monitoring or Homepage, which
 # asks for up to 1 GiB, the largest group, media, asks for 2.3 GiB. It leaves the testing VM under 1 GiB, so no other
