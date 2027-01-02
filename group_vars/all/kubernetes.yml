@@ -133,50 +133,24 @@ kubernetes_ephemeral_disks_gib: >-
   {%- endfor -%}
   {{ out | sum }}
 
-# Problems with the Kubernetes section of local.yml, one message each, naming the variable to change. Every
-# playbook asserts this is empty first, as it does nas_section_error, because the NAS and Proxmox plays read
-# kubernetes_present too. It refuses:
-#   - kubernetes_present given with -e, where "false" is a non-empty string and counts as true;
-#   - without a cluster, the section's other settings: what a misspelt kubernetes_node_addresses looks like;
-#   - with a cluster, node addresses that are not a mapping or not the cluster's two nodes, two nodes with one
-#     address or one MAC, a node without a locally administered MAC, no repository for Flux to sync or one not
-#     over HTTPS, a branch other than main without flux_sync_ref_unprotected, kubernetes_apps other than a list of
-#     groups, MetalLB's addresses missing or not IPv4, a LoadBalancer address outside MetalLB's range or used
-#     twice, a node address inside that range, an allowed ingress range that is not an IPv4 CIDR, a
-#     proxmox_address that is not IPv4 (the apps' NetworkPolicies deny it), the API's extra names given as a string, sizes that are not whole numbers, a node
-#     without cores or memory, a data or media disk under 11 GiB (its Talos volume takes 10, the partition table a
-#     little more), a system disk under the 10 GiB Talos installs on, a worker's under 32 GiB (every app's image), a
-#     control plane with a data or media disk or under 2 GiB of memory, and a worker without a data disk, where the
-#     apps' data lives;
-#   - with a NAS, its bootstrap address alone (a DHCP lease the NAS play replaces), a worker data disk, a control
-#     plane system disk and Home Assistant's disk above three quarters of the persistent VM dataset's quota together
-#     (vm_storage_persistent_quota_gib), which their snapshots share,
-#     and the settings for media without a NAS: a worker media disk, which would hold nothing, and
-#     kubernetes_media_on_data_volume;
-#   - without a NAS, a worker without every size, since the defaults fit the home host, or without a media disk
-#     (unless media goes on the data volume, when its size may be left out), or with both;
-#   - in any setup, the Talos secrets bundle in the vault (vault_talos_secrets): it lives in talos_config_dir
-#     alone.
+# Problems with the Kubernetes section of local.yml, one message each, naming the variable to change; the messages say
+# what is refused. Every playbook that reads kubernetes_present, the NAS's and the Proxmox host's too, asserts that the
+# list is empty before its roles.
 kubernetes_settings_error: >-
   {%- set out = [] -%}
-  {%- set given = {'kubernetes_node_macs': kubernetes_node_macs | default(''),
-                   'kubernetes_node_sizes': kubernetes_node_sizes | default(''),
-                   'kubernetes_lb_range': kubernetes_lb_range | default(''),
-                   'kubernetes_lb_traefik_ip': kubernetes_lb_traefik_ip | default(''),
-                   'kubernetes_lb_frigate_ip': kubernetes_lb_frigate_ip | default(''),
-                   'kubernetes_domain': kubernetes_domain | default(''),
-                   'kubernetes_media_on_data_volume': kubernetes_media_on_data_volume | default(''),
-                   'kubernetes_gpu_mapping': kubernetes_gpu_mapping | default(''),
-                   'kubernetes_api_sans': kubernetes_api_sans | default(''),
-                   'kubernetes_talos_config_dir': kubernetes_talos_config_dir | default(''),
-                   'sops_age_key_file': sops_age_key_file | default(''),
-                   'flux_sync_url': flux_sync_url | default(''),
-                   'flux_sync_ref': flux_sync_ref | default(''),
-                   'flux_sync_ref_unprotected': flux_sync_ref_unprotected | default(''),
-                   'kubernetes_ingress_allowed_range': kubernetes_ingress_allowed_range | default(''),
-                   'haos_url': haos_url | default(''),
-                   'kubernetes_apps': kubernetes_apps | default('')}
-                  | dict2items | selectattr('value') | map(attribute='key') | list -%}
+  {%- set given = [] -%}
+  {%- for name in ['kubernetes_node_macs', 'kubernetes_node_sizes', 'kubernetes_lb_range',
+                   'kubernetes_lb_traefik_ip', 'kubernetes_lb_frigate_ip', 'kubernetes_domain',
+                   'kubernetes_media_on_data_volume', 'kubernetes_gpu_mapping',
+                   'kubernetes_api_sans', 'kubernetes_talos_config_dir', 'sops_age_key_file',
+                   'flux_sync_url', 'flux_sync_ref', 'flux_sync_ref_unprotected',
+                   'kubernetes_ingress_allowed_range', 'haos_url', 'kubernetes_apps']
+        if lookup('vars', name, default='') -%}
+  {%-   set _ = given.append(name) -%}
+  {%- endfor -%}
+  {#- An IPv4 address, each part up to 255, leading zeros taken. -#}
+  {%- set octet = '(25[0-5]|2[0-4]\\d|[01]?\\d{1,2})' -%}
+  {%- set ipv4 = '^' ~ octet ~ '(\\.' ~ octet ~ '){3}$' -%}
   {%- if kubernetes_present is not boolean -%}
   {%-   set _ = out.append('kubernetes_present is worked out from kubernetes_node_addresses in group_vars/all/local.yml, '
                            ~ 'not set: given with -e it is a string, which counts as true whatever it says. To run '
@@ -256,8 +230,7 @@ kubernetes_settings_error: >-
         (PROXMOX_ADDRESS, group_vars/kubernetes/flux.yml): a host name or an IPv6 address there makes a policy
         Kubernetes rejects, and no app deploys. -#}
   {%-   set pve = proxmox_address | default('', true) | string | trim -%}
-  {%-   if not (pve is match('^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$')
-              and pve.split('.') | map('int') | max <= 255) -%}
+  {%-   if pve is not match(ipv4) -%}
   {%-     set _ = out.append("The apps' NetworkPolicies keep every pod off the Proxmox host by its IPv4 address, but "
                              ~ 'proxmox_address in group_vars/all/local.yml is ' ~ (pve or 'not set')
                              ~ ": give the host's IPv4 address there.") -%}
@@ -278,17 +251,16 @@ kubernetes_settings_error: >-
   {%-   else -%}
   {#-     MetalLB hands out only addresses in its pool, so a LoadBalancer address outside it stays pending, and
           Flux counts the Service ready all the same. IPv4, as a first-last range or a CIDR. -#}
-  {%-     set ipv4 = '^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$' -%}
   {%-     for name in ['kubernetes_lb_traefik_ip', 'kubernetes_lb_frigate_ip'] -%}
   {%-       set ip = lookup('vars', name) | string | trim -%}
-  {%-       if not (ip is match(ipv4) and ip.split('.') | map('int') | max <= 255) -%}
+  {%-       if ip is not match(ipv4) -%}
   {%-         set _ = out.append(name ~ ' must be an IPv4 address, such as 192.0.2.40, not ' ~ ip ~ '.') -%}
   {%-       endif -%}
   {%-     endfor -%}
   {%-     set range = kubernetes_lb_range | string | trim -%}
   {%-     set ends = range.split('-') if '-' in range else [range.split('/')[0]] -%}
   {%-     set bounds = [] -%}
-  {%-     for e in ends | map('trim') if e is match(ipv4) and e.split('.') | map('int') | max <= 255 -%}
+  {%-     for e in ends | map('trim') if e is match(ipv4) -%}
   {%-       set p = e.split('.') | map('int') | list -%}
   {%-       set _ = bounds.append(p[0] * 16777216 + p[1] * 65536 + p[2] * 256 + p[3]) -%}
   {%-     endfor -%}
@@ -304,8 +276,7 @@ kubernetes_settings_error: >-
   {%-       set within = [] -%}
   {%-       for name in ['kubernetes_lb_traefik_ip', 'kubernetes_lb_frigate_ip', 'node addresses'] -%}
   {%-         for ip in (node_ips if name == 'node addresses' else [lookup('vars', name) | string | trim]) -%}
-  {%-           set p = ip.split('.') | map('int') | list
-                    if ip is match(ipv4) and ip.split('.') | map('int') | max <= 255 else [] -%}
+  {%-           set p = ip.split('.') | map('int') | list if ip is match(ipv4) else [] -%}
   {%-           set n = p[0] * 16777216 + p[1] * 65536 + p[2] * 256 + p[3] if p else -1 -%}
   {%-           if p and (n >= bounds[0] and n <= bounds[1]) != (name != 'node addresses') -%}
   {%-             set _ = within.append(name ~ ' ' ~ ip) -%}
@@ -325,9 +296,7 @@ kubernetes_settings_error: >-
   {%-     endif -%}
   {%-   endif -%}
   {%-   set allowed = kubernetes_ingress_allowed_range | default('', true) | string | trim -%}
-  {%-   if allowed and not (allowed is match('^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})$')
-                            and allowed.split('/')[0].split('.') | map('int') | max <= 255
-                            and allowed.split('/')[1] | int <= 32) -%}
+  {%-   if allowed and allowed is not match('^' ~ octet ~ '(\\.' ~ octet ~ '){3}/([0-2]?\\d|3[0-2])$') -%}
   {%-     set _ = out.append("kubernetes_ingress_allowed_range must be one IPv4 range in CIDR form, such as your LAN's "
                              ~ '192.0.2.0/24: the clients Traefik serves.') -%}
   {%-   endif -%}
@@ -411,9 +380,9 @@ kubernetes_settings_error: >-
                                ~ 'the quota instead, within what the pool holds beside the backups.') -%}
   {%-     endif -%}
   {%-   endif -%}
+  {%-   set own = sizes.get(worker_shape.name, {}) if sizes.get(worker_shape.name) is mapping else {} -%}
   {#- Without a NAS the host is not the one the defaults fit, and the media need a home on it. -#}
   {%-   if not nas_present -%}
-  {%-     set own = sizes.get(worker_shape.name, {}) if sizes.get(worker_shape.name) is mapping else {} -%}
   {%-     set unsized = kubernetes_node_size_keys | reject('in', own)
                       | reject('eq', 'media_disk_gib' if kubernetes_media_on_data_volume | default(false) | bool else '')
                       | list -%}
@@ -437,7 +406,6 @@ kubernetes_settings_error: >-
   {%-     endif -%}
   {%-   else -%}
   {#- With a NAS the media live on the NAS: a media disk would hold nothing and never be backed up. -#}
-  {%-     set own = sizes.get(worker_shape.name, {}) if sizes.get(worker_shape.name) is mapping else {} -%}
   {%-     if (own.media_disk_gib | default(worker_shape.media_disk_gib) | int) > 0 -%}
   {%-       set _ = out.append('With a NAS the media live on the NAS, not on a disk of ' ~ worker_shape.name ~ "'s, "
                                ~ 'which would hold nothing and never be backed up: remove media_disk_gib from it in '

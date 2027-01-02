@@ -34,15 +34,8 @@ haos_owner: >-
 # (it is read after this file, so its value wins).
 haos_import_storage: local
 
-# Problems with local.yml's Home Assistant section, one message each, naming the variable. proxmox.yml and
-# homeassistant.yml assert it is empty first. It refuses:
-#   - haos_present given with -e, where "false" is a non-empty string and counts as true;
-#   - without a MAC, the section's other settings: what a misspelt haos_mac looks like;
-#   - with one, a MAC that is not locally administered lower case, or that a cluster node has too; a VMID that is not
-#     one or that a cluster node has; sizes that are not whole numbers, or a disk under the image's 32 GiB; USB
-#     devices that are not a list of {host} or {mapping}; a username Home Assistant would refuse; and the VM's VMID
-#     in vm_backup_extra_vmids, which the nightly backup now covers by itself: what a setup that listed it there
-#     by hand, before this file existed, still has, and should delete.
+# Problems with local.yml's Home Assistant section, one message each, naming the variable; the messages say what is
+# refused. Every playbook that reads haos_present asserts that the list is empty before its roles.
 haos_settings_error: >-
   {%- set out = [] -%}
   {%- set given = {'haos_vmid': haos_vmid | default(''), 'haos_size': haos_size | default(''),

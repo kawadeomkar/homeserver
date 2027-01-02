@@ -11,17 +11,10 @@
 nas_present: "{{ (truenas_static_address | default('', true) | trim | length > 0)
                  or (truenas_bootstrap_address | default('', true) | trim | length > 0) }}"
 
-# Empty unless local.yml's TrueNAS section keeps other settings but gives neither address. That is what a
-# misspelt address looks like, and it would otherwise pass for a setup without a NAS, so both playbooks
-# refuse to run (the first pre-task of truenas.yml and of proxmox.yml). A value left blank counts as unset,
-# so a section with every value blank still means no NAS. It also refuses nas_present given on the command
-# line, as in -e nas_present=false: that makes it the string "false", which counts as true. With a NAS, it refuses
-# alert mail TrueNAS would refuse: a mail server without a sender address (truenas_mail_from, or truenas_mail_user
-# when that is an address), and an alert address without a mail server to send through; vm_backup_storage,
-# which only a setup without a NAS reads; and a proxmox_address that is not an IPv4 address, matched to its end with
-# \Z, not $, which also matches before a final newline (a YAML block scalar gives one): the NAS exports the VM and
-# backup shares to that address alone, every SMB share refuses it (hostsdeny) bar the share of a Mac that backs up
-# over the tailnet, and TrueNAS matches no host name.
+# Problems with local.yml's TrueNAS section, as one string, empty when it makes sense; the messages say what is refused.
+# Nearly every playbook asserts it is empty before its roles, since a misspelt NAS address would pass for a setup without
+# a NAS. A value left blank counts as unset. proxmox_address is matched to its end with \Z, not $, which also matches
+# before a final newline (a YAML block scalar gives one).
 nas_section_error: >-
   {%- set given = {'truenas_api_cert_sha256': truenas_api_cert_sha256 | default(''),
                    'truenas_gateway': truenas_gateway | default(''),

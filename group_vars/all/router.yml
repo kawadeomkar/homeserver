@@ -12,19 +12,8 @@ router_present: "{{ opnsense_address | default('', true) | string | trim | lengt
 tailscale_direct_present: >-
   {{ router_present is true and tailscale_on is true and opnsense_tailscale_direct | default(false) is true }}
 
-# Empty when local.yml's router section makes sense. It refuses router_present given on the command line (a string,
-# which counts as true even when it says false), an address or a fresh install's address that is not an IPv4
-# address, a run that asks for a restore, a backup, a grant or the DHCP takeover without an address, which would
-# otherwise end without a word about it, and the section's other settings without an address, which is what a
-# misspelt address looks like. With an address, it refuses opnsense_tailscale_direct or tailscale_enabled that is not
-# true or false (given with -e, tailscale_enabled is a string, which the Proxmox host's play refuses and this one would
-# read as Tailscale off, turning the router's rule for direct tailnet connections off), and a tailscale_port that is
-# not a UDP port. With router_dhcp_range (group_vars/router/dhcp.yml), it refuses a range that is
-# not two IPv4 addresses in one /24, its start first; a NAS or Proxmox MAC without the address it reserves or not
-# written as six pairs of hex digits; a reserved address outside the range's /24 or given to two machines, a MAC given
-# to two; a range that shares an address with MetalLB's (kubernetes_lb_range, first-last or a CIDR), which would hand
-# one address out twice; and a DHCP domain that is the apps' domain or under it, whose wildcard record would then answer
-# for every machine's name. The MACs given without a range are refused as a misspelt range.
+# Problems with local.yml's router section, as one string, empty when it makes sense; the messages say what is refused.
+# The playbooks that read the router's settings assert it is empty before their roles.
 router_settings_error: >-
   {%- set address = opnsense_address | default('', true) | string | trim -%}
   {%- set bootstrap = opnsense_bootstrap_address | default('', true) | string | trim -%}

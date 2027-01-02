@@ -1,17 +1,17 @@
 """Render every chart a setup's Flux Kustomizations install, for just lint charts.
 
 For each setup (k8s/clusters/<setup>), follows its Flux Kustomizations' paths through their kustomization.yaml files,
-as kustomize does, to the HelmReleases there and their sources (an OCIRepository's URL, tag and digest, a
-GitRepository's URL and commit, or a HelmRepository's URL). Each release's values get the setup's placeholder settings
-(tests/fixtures/cluster-settings.yaml) where they name a ${VAR}, as Flux would substitute them, and `helm template`
-renders the chart at its pin into <out>/<setup>/<namespace>-<release>.yaml: an OCI chart by tag and digest, which helm
-refuses once the tag names another digest, and a Git one from its commit, fetched alone. A chart with a values schema
-(Traefik's) then refuses a misspelt key.
+as kustomize does, to the HelmReleases there and their sources (an OCIRepository's URL, tag and digest, or a
+GitRepository's URL and commit: tests/policy/test_k8s.py allows no other). Each release's values get the setup's
+placeholder settings (tests/fixtures/cluster-settings.yaml) where they name a ${VAR}, as Flux would substitute them,
+and `helm template` renders the chart at its pin into <out>/<setup>/<namespace>-<release>.yaml: an OCI chart by tag and
+digest, which helm refuses once the tag names another digest, and a Git one from its commit, fetched alone. A chart
+with a values schema (Traefik's) then refuses a misspelt key.
 
 helm and git come from PATH, with helm's caches and the Git checkouts under .cache/helm, so nothing is read from or
 written to the user's own.
 
-    python scripts/ci/render_helm.py --out .cache/helm-rendered
+    python scripts/ci/render_helm.py --out .cache/helm-rendered --kube-version <version>
 """
 
 import argparse
@@ -123,29 +123,25 @@ def git_chart(source, path, cache):
 
 
 def chart_args(release, sources, cache):
-    """helm template's chart arguments for a HelmRelease: the chart, its repository and its version. An OCI chart
-    pinned by digest is rendered by tag and digest, which helm refuses when the tag no longer names that digest."""
+    """helm template's chart argument for a HelmRelease: an OCI chart by tag and digest, which helm refuses when the tag
+    no longer names that digest, or a Git one from its commit's checkout."""
     spec = release["spec"]
     namespace = release["metadata"]["namespace"]
     if "chartRef" in spec:
         ref = spec["chartRef"]
         source = sources[(ref["kind"], ref.get("namespace", namespace), ref["name"])]
         pin = source["spec"]["ref"]
-        if pin.get("digest"):
-            return [f"{source['spec']['url']}:{pin['tag']}@{pin['digest']}"]
-        return [source["spec"]["url"], "--version", pin["tag"]]
+        return [f"{source['spec']['url']}:{pin['tag']}@{pin['digest']}"]
     chart = spec["chart"]["spec"]
     ref = chart["sourceRef"]
     source = sources[(ref["kind"], ref.get("namespace", namespace), ref["name"])]
-    if ref["kind"] == "GitRepository":
-        return [str(git_chart(source, chart["chart"], cache))]
-    return [chart["chart"], "--repo", source["spec"]["url"], "--version", str(chart["version"])]
+    return [str(git_chart(source, chart["chart"], cache))]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--kube-version", default="1.37.1")
+    parser.add_argument("--kube-version", required=True)
     args = parser.parse_args()
     helm = shutil.which("helm") or sys.exit("helm is not on PATH (brew install helm)")
     cache = ROOT / ".cache" / "helm"
@@ -163,14 +159,14 @@ def main():
         sources = {
             (o["kind"], o["metadata"]["namespace"], o["metadata"]["name"]): o
             for o in objects
-            if o["kind"] in ("HelmRepository", "OCIRepository", "GitRepository")
+            if o["kind"] in ("OCIRepository", "GitRepository")
         }
         (args.out / setup).mkdir(parents=True, exist_ok=True)
         for release in (o for o in objects if o["kind"] == "HelmRelease"):
             name = release["metadata"]["name"]
             # What reaches the cluster would differ from what is rendered here, and the checks would read the wrong
             # thing: refused until this reproduces them.
-            unsupported = sorted({"postRenderers", "valuesFrom", "valuesFiles"} & set(release["spec"]))
+            unsupported = sorted({"postRenderers", "valuesFrom"} & set(release["spec"]))
             unsupported += (
                 ["chart.spec.valuesFiles"]
                 if "valuesFiles" in ((release["spec"].get("chart") or {}).get("spec") or {})

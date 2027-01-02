@@ -15,13 +15,15 @@
         fail_msg: "{{ switches_error | join(' ') }}"
         quiet: true
       tags: [always]
-    - name: Refuse NAS settings that come without a NAS address
+    - &nas_settings
+      name: Refuse NAS settings that come without a NAS address
       ansible.builtin.assert:
         that: nas_section_error | length == 0
         fail_msg: "{{ nas_section_error }}"
         quiet: true
       tags: [always]
-    - name: Refuse an incomplete Kubernetes section
+    - &kubernetes_settings
+      name: Refuse an incomplete Kubernetes section
       ansible.builtin.assert:
         that: kubernetes_settings_error | length == 0
         fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
@@ -44,18 +46,8 @@
   hosts: kubernetes
   gather_facts: false
   pre_tasks:
-    - name: Refuse NAS settings that come without a NAS address
-      ansible.builtin.assert:
-        that: nas_section_error | length == 0
-        fail_msg: "{{ nas_section_error }}"
-        quiet: true
-      tags: [always]
-    - name: Refuse an incomplete Kubernetes section
-      ansible.builtin.assert:
-        that: kubernetes_settings_error | length == 0
-        fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
-        quiet: true
-      tags: [always]
+    - *nas_settings
+    - *kubernetes_settings
     - name: Say why the cluster is skipped
       ansible.builtin.debug:
         msg: No kubernetes_node_addresses in group_vars/all/local.yml, so this setup has no cluster.
