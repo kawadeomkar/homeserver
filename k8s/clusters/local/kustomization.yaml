@@ -1,7 +1,8 @@
 ---
-# What Flux syncs for this setup: the Flux Kustomizations below, each applying one path of k8s/.
+# What Flux syncs for this setup: the Flux Kustomizations below, each applying one path of k8s/. The apps' are both
+# setups' own file, one directory up.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - infrastructure.yaml
-  - apps.yaml
+  - ../apps.yaml
