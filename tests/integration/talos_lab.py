@@ -68,10 +68,11 @@ INFRASTRUCTURE = "k8s/clusters/local/infrastructure.yaml"
 APP_GROUPS = [group for group in PINS["kubernetes_app_groups"] if group != "homepage"]
 GIT_PORT, METRICS_PORT = 8443, 9100
 # What fits the testing VM's 8 GiB beside QEMU: the control plane at the least the role takes, the worker with what the
-# platform needs (its requests come to about 2.4 GiB).
+# platform needs: its requests come to 2.7 GiB, 2.8 when both CoreDNS pods land there, which depends on
+# the node that is ready first, and a node keeps about 570 MiB of its memory for itself.
 SIZES = {
     CONTROLPLANE: {"cores": 2, "memory_mib": 2048, "system_disk_gib": 10},
-    WORKER: {"cores": 4, "memory_mib": 3584, "system_disk_gib": 32, "data_disk_gib": 40},
+    WORKER: {"cores": 4, "memory_mib": 3840, "system_disk_gib": 32, "data_disk_gib": 40},
 }
 # The worker's memory in a run of app groups (--lab-apps): beside the platform without monitoring or Homepage, which
 # asks for up to 1 GiB, the largest group, media, asks for 2.3 GiB. It leaves the testing VM under 1 GiB, so no other
