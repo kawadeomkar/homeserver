@@ -6,6 +6,7 @@
   hosts: nas
   gather_facts: false
   vars_files:
+    - ../../group_vars/all/smb.yml
     - ../../group_vars/all/storage.yml
     - ../../group_vars/all/kubernetes.yml
     - ../../group_vars/all/timemachine.yml

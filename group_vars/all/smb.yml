@@ -1,0 +1,142 @@
+---
+# What the playbooks refuse in the two lists of machines that back up to the NAS over SMB, the Macs of
+# group_vars/all/timemachine.yml and the Windows PCs of group_vars/all/windowsbackup.yml, by the same rules: for each
+# list's setting its errors, each naming the machine and never a password, none when it passes.
+
+# A name is matched to its end with \Z, not $, which also matches before a final newline (a YAML block scalar gives
+# one). A PC's uid is checked against the Macs' too, since both are logins on the one NAS; the Macs' check, always
+# asserted beside the PCs', need not check the other way.
+smb_backup_errors: >-
+  {%- set sections = [
+        {'setting': 'timemachine_backups', 'switch': 'timemachine_present', 'present': timemachine_present,
+         'kind': 'Mac', 'machines': timemachine_backups | default([], true),
+         'vault': 'vault_timemachine_passwords', 'passwords': vault_timemachine_passwords | default({}, true),
+         'example': '[{name: laptop, quota_gib: 2048, uid: 3101}]', 'named': 'laptop',
+         'allowed': ['name', 'quota_gib', 'uid', 'tailnet_address', 'retired'],
+         'optional': 'if it is to back up over the tailnet, tailnet_address, and once the Mac is retired, retired',
+         'taken': [], 'another': "another Mac's"},
+        {'setting': 'windows_backups', 'switch': 'windowsbackup_present', 'present': windowsbackup_present,
+         'kind': 'PC', 'machines': windows_backups | default([], true),
+         'vault': 'vault_windowsbackup_passwords', 'passwords': vault_windowsbackup_passwords | default({}, true),
+         'example': '[{name: desktop, quota_gib: 1024, uid: 3201}]', 'named': 'desktop',
+         'allowed': ['name', 'quota_gib', 'uid', 'retired'],
+         'optional': 'once the PC is retired, retired',
+         'taken': timemachine_macs | select('mapping') | selectattr('uid', 'defined') | map(attribute='uid') | list,
+         'another': "another PC's or a Mac's"}] -%}
+  {#- Tailscale gives its devices addresses in 100.64/10 alone; matched to the end, as a name is. -#}
+  {%- set octet = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' -%}
+  {%- set cgnat = '^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]' ~ octet ~ '[.]' ~ octet ~ '\\Z' -%}
+  {%- set out = {} -%}
+  {%- for section in sections -%}
+  {%-   set errors = [] -%}
+  {%-   set machines, passwords = section.machines, section.passwords -%}
+  {%-   if section.present is not boolean -%}
+  {%-     set _ = errors.append(section.switch ~ ' is worked out from ' ~ section.setting ~ ' in'
+                               ~ ' group_vars/all/local.yml, not set: given with -e it is a string, which counts as'
+                               ~ ' true whatever it says. To back no ' ~ section.kind ~ ' up, leave ' ~ section.setting
+                               ~ ' out.') -%}
+  {%-   endif -%}
+  {%-   if machines is string or machines is mapping or machines is not iterable -%}
+  {%-     set _ = errors.append('group_vars/all/local.yml: ' ~ section.setting ~ ' is a list of ' ~ section.kind
+                               ~ 's, each with name, quota_gib and uid, such as ' ~ section.example ~ '.') -%}
+  {%-   else -%}
+  {%-     set names = [] -%}
+  {%-     set uids = [] -%}
+  {%-     set tailnets = [] -%}
+  {%-     for machine in machines -%}
+  {%-       if machine is not mapping -%}
+  {%-         set _ = errors.append('group_vars/all/local.yml: each entry of ' ~ section.setting ~ ' is a '
+                                   ~ section.kind ~ ' with name, quota_gib and uid.') -%}
+  {%-       else -%}
+  {%-         set name = machine.name | default('', true) | string -%}
+  {#-         What local.yml gives is shown only when 16 characters or fewer: a password, 20 or more, never is. -#}
+  {%-         set label = section.setting ~ ': ' ~ ((name if name | length <= 16 else 'an entry whose name is too long'
+                                                    ~ ' to show') if name else 'an entry without a name') -%}
+  {%-         set unknown = machine | list | reject('in', section.allowed) | list -%}
+  {%-         if unknown -%}
+  {%-           set shown = unknown | map('string') | select('match', '^.{1,16}$') | list -%}
+  {%-           set _ = errors.append(label ~ ': unknown key(s) ' ~ (shown | join(', ') if shown else '')
+                                     ~ (' and ' if shown and shown | length < unknown | length else '')
+                                     ~ ((('one' if unknown | length - shown | length == 1
+                                          else (unknown | length - shown | length) | string) ~ ' too long to show')
+                                        if shown | length < unknown | length else '')
+                                     ~ '; an entry has name, quota_gib, uid and, ' ~ section.optional ~ '.') -%}
+  {%-         endif -%}
+  {%-         if machine.name | default(none) is not string -%}
+  {%-           set _ = errors.append(label ~ ': the name must be text, such as ' ~ section.named
+                                     ~ ': quoted, if it is all digits.') -%}
+  {%-         elif name is not match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
+  {%-           set _ = errors.append(label ~ ': the name must be 1 to 16 lower-case letters, digits and hyphens,'
+                                     ~ ' starting with a letter or a digit: it names a dataset, a login and a'
+                                     ~ ' share.') -%}
+  {%-         elif name in names -%}
+  {%-           set _ = errors.append(label ~ ' is given twice.') -%}
+  {%-         endif -%}
+  {%-         set _ = names.append(name) -%}
+  {%-         set quota = machine.quota_gib | default(none) -%}
+  {%-         if quota is not integer or quota is boolean or quota < 64 -%}
+  {%-           set _ = errors.append(label ~ ': quota_gib must be a whole number of GiB, 64 or more: the most its'
+                                     ~ ' dataset may hold, snapshots included.') -%}
+  {%-         endif -%}
+  {%-         set uid = machine.uid | default(none) -%}
+  {%-         if uid is not integer or uid is boolean or uid < 3000 -%}
+  {%-           set _ = errors.append(label ~ ": uid must be a whole number, 3000 or more, of its own: the login's,"
+                                     ~ ' which a rebuilt NAS gives it again.') -%}
+  {%-         elif uid in uids or uid in section.taken -%}
+  {%-           set _ = errors.append(label ~ ': uid ' ~ uid ~ ' is ' ~ section.another ~ ' too.') -%}
+  {%-         endif -%}
+  {%-         set _ = uids.append(uid) -%}
+  {%-         set retired = machine.retired | default(false) -%}
+  {%-         if retired is not boolean -%}
+  {%-           set _ = errors.append(label ~ ': retired must be true or false.') -%}
+  {%-         elif not retired and (passwords is not mapping or passwords[name] | default(none) is not string
+                                    or (passwords[name] | length) < 20) -%}
+  {%-           set _ = errors.append(label ~ ': the vault has no SMB password of 20 characters or more for it under '
+                                     ~ section.vault ~ ' (just vault).') -%}
+  {%-         endif -%}
+  {%-         set tailnet = machine.tailnet_address | default(none) -%}
+  {%-         if 'tailnet_address' in section.allowed and tailnet is not none -%}
+  {%-           if tailnet is not string or tailnet is not match(cgnat) -%}
+  {%-             set _ = errors.append(label ~ ": tailnet_address must be the Mac's own Tailscale address, an IPv4"
+                                       ~ " address in Tailscale's 100.64/10 range, which tailscale ip -4 prints on the"
+                                       ~ ' Mac.') -%}
+  {#-           A retired Mac's is used by nothing, so neither another Mac's nor the routes concern it. -#}
+  {%-           elif retired is boolean and retired -%}
+  {%-           elif tailnet in tailnets -%}
+  {%-             set _ = errors.append(label ~ ": its tailnet_address is another Mac's too.") -%}
+  {#-           As proxmox_tailscale_enabled is worked out (group_vars/proxmox/tailscale.yml): routes, and
+                tailscale_enabled true or unset. -#}
+  {%-           elif not (tailscale_advertise_routes | default([], true))
+                       or (tailscale_enabled | default(true)) is not true -%}
+  {%-             set _ = errors.append(label ~ ": tailnet_address needs the Proxmox host to be the LAN's Tailscale"
+                                       ~ " subnet router: list the LAN's prefix in tailscale_advertise_routes in"
+                                       ~ ' group_vars/all/local.yml, with tailscale_enabled true or unset.') -%}
+  {%-           endif -%}
+  {%-           if not (retired is boolean and retired) -%}
+  {%-             set _ = tailnets.append(tailnet) -%}
+  {%-           endif -%}
+  {%-         endif -%}
+  {%-       endif -%}
+  {%-     endfor -%}
+  {%-     if passwords is not mapping -%}
+  {%-       set _ = errors.append("the vault's " ~ section.vault ~ ' must be a mapping of each ' ~ section.kind
+                                 ~ "'s name to its SMB password.") -%}
+  {%-     else -%}
+  {#-       With no machine listed, a password left in the vault is read by nothing: a backup turned off keeps it. -#}
+  {%-       for name in passwords if names and name not in names -%}
+  {#-         A key is shown only when it could be a machine's name: one that cannot may be a password. -#}
+  {%-         if name is string and name is match('^[a-z0-9][a-z0-9-]{0,15}\\Z') -%}
+  {%-           set _ = errors.append("the vault's " ~ section.vault ~ ' has a password for ' ~ name ~ ', which '
+                                     ~ section.setting ~ ' does not list: remove it, or add the ' ~ section.kind
+                                     ~ '.') -%}
+  {%-         else -%}
+  {%-           set _ = errors.append("the vault's " ~ section.vault ~ ' has a key that is no ' ~ section.kind
+                                     ~ "'s name, not shown here in case it is a password: each line under it is"
+                                     ~ ' <name>: <password> (just vault).') -%}
+  {%-         endif -%}
+  {%-       endfor -%}
+  {%-     endif -%}
+  {%-   endif -%}
+  {%-   set _ = out.update({section.setting: errors}) -%}
+  {%- endfor -%}
+  {{ out }}
