@@ -17,12 +17,11 @@ Two entry points:
     asked for a reboot, and the backups: each of `status_backup_jobs` against the host's job of that id (there, enabled,
     writing to its storage, covering its VMs, and when it runs next), each VM's newest backup on its job's storage, and,
     from the logs of the newest runs that failed, which VMs failed and why. It reads in two steps. First, at once, the
-    node's name (`hostname -s`, unless `status_proxmox_node` gives it), which the API's paths need, and when the VMs are
-    shown which VMs run on the node, from the `<vmid>.pid` files qemu-server keeps in `status_proxmox_run_dir`, since
-    the second step reads every running VM's history. Both are instant; without `status_proxmox_run_dir` the first step
-    reads `/cluster/resources` instead. Then everything else at once, through Proxmox's API with the project's token
-    (below) but for a storage's VM disks and its backups: `/cluster/resources` (the node, every VM and every storage in
-    one call), the node's status and day history, the day history of every running VM, each of `status_vms`' pending
+    node's name (`hostname -s`, as Proxmox names its node), which the API's paths need, and when the VMs are shown which
+    VMs run on the node, from the `<vmid>.pid` files qemu-server keeps in `status_proxmox_run_dir`, since the second
+    step reads every running VM's history. Both are instant. Then everything else at once, through Proxmox's API with
+    the project's token (below) but for a storage's VM disks and its backups: `/cluster/resources` (the node, every VM
+    and every storage in one call), the node's status and day history, the day history of every running VM, each of `status_vms`' pending
     settings, and for a VM whose guest agent reports them (Home Assistant's) its filesystems and OS, and its address
     when it serves an app without a URL of its own, past the Docker bridges and other inner interfaces Home Assistant OS
     has. Talos's guest agent lists no filesystem and no OS version (seen on the NUC). Every other VM on the host,
@@ -447,7 +446,6 @@ its mount in `status_cluster_volumes`.
 | `status_types` | `[]` | The report's sections to show (`admin`, `vms`, `nas`, `router`, `storage`, `cluster`, `apps`, `tailscale`, `backups`), in that order; empty means every one |
 | `status_vms` | `[]` | This setup's VMs, each `{vmid, name, made_by, start, guest_agent, node, app}`; every other VM is shown as Proxmox sees it, never judged |
 | `status_setup` | `{}` | What the setup has, `{nas, cluster, home_assistant, router}`, for the report's first line |
-| `status_proxmox_node` | `""` | The Proxmox node's name; empty takes the host's short hostname |
 | `status_budget_storages` | `[]` | Storages whose disk budget the report shows |
 | `status_storage_headroom_gib` | `0` | GiB of a ZFS, directory or BTRFS storage kept out of its budget for the host |
 | `status_reboot_required_file` | `""` | The file that says the host waits for a reboot; empty does not look |
@@ -475,7 +473,7 @@ its mount in `status_cluster_volumes`.
 | `status_router_state` | `{}` | What `opnsense_status` returned (roles/opnsense's `status` entry point), or its failure |
 | `status_router_series` | `[]` | The OPNsense release series (major.minor) roles/opnsense was tested on; a router on another is a thing to do; empty compares none |
 | `status_router_dhcp` | `false` | Whether the setup gives the LAN's DHCP to the router's Dnsmasq, whose service and the reserved machines' leases are then judged |
-| `status_proxmox_run_dir` | `""` | Where Proxmox keeps a `<vmid>.pid` for each VM running on the node, which says whose day's history to read; empty reads `/cluster/resources` first instead |
+| `status_proxmox_run_dir` | `""` | Where Proxmox keeps a `<vmid>.pid` for each VM running on the node, which says whose day's history to read; empty reads that of `status_vms` alone |
 | `status_proxmox_api_url` | `""` | Proxmox's API on the host itself, its `api2/json` root on the loopback address; empty makes no API read, and the host is not read |
 | `status_proxmox_token_id`, `status_proxmox_token_secret` | `""` | The Proxmox API token (`<user>@<realm>!<name>`) and its secret (`no_log`); no secret makes no API read |
 | `status_proxmox_api_cert_files` | `[]` | The files that may hold the certificate the API serves, the first that exists taken; the token goes only to a connection serving it |

@@ -88,16 +88,6 @@ Description: Read the homeserver's machines without changing them, and report wh
   
   
 
-  - **status_proxmox_node**
-    - **Required**: false
-    - **Type**: str
-    - **Default**: 
-  
-    - **Description**: The Proxmox node's name; empty takes the host's short hostname.
-  
-  
-  
-
   - **status_budget_storages**
     - **Required**: false
     - **Type**: list
@@ -134,7 +124,7 @@ Description: Read the homeserver's machines without changing them, and report wh
     - **Default**: 
     - **Description**: 
    - The directory where Proxmox keeps a <vmid>.pid for each VM running on the node, which says whose day's history to read.
-   - Empty reads /cluster/resources first instead.
+   - Empty reads the history of status_vms alone.
   
   
   
@@ -800,59 +790,58 @@ Description: Read the homeserver's machines without changing them, and report wh
 | [status_types](defaults/main.yml#L10)   | list | `[]` |    
 | [status_vms](defaults/main.yml#L15)   | list | `[]` |    
 | [status_setup](defaults/main.yml#L17)   | dict | `{}` |    
-| [status_proxmox_node](defaults/main.yml#L19)   | str |  |    
-| [status_budget_storages](defaults/main.yml#L21)   | list | `[]` |    
-| [status_storage_headroom_gib](defaults/main.yml#L23)   | int | `0` |    
-| [status_reboot_required_file](defaults/main.yml#L25)   | str |  |    
-| [status_proxmox_run_dir](defaults/main.yml#L28)   | str |  |    
-| [status_proxmox_api_url](defaults/main.yml#L32)   | str |  |    
-| [status_proxmox_token_id](defaults/main.yml#L33)   | str |  |    
-| [status_proxmox_token_secret](defaults/main.yml#L34)   | str |  |    
-| [status_proxmox_api_cert_files](defaults/main.yml#L35)   | list | `[]` |    
-| [status_backup_jobs](defaults/main.yml#L39)   | list | `[]` |    
-| [status_cluster_kubeconfig](defaults/main.yml#L42)   | str |  |    
-| [status_cluster_talosconfig](defaults/main.yml#L43)   | str |  |    
-| [status_cluster_server](defaults/main.yml#L44)   | str |  |    
-| [status_cluster_nodes](defaults/main.yml#L46)   | list | `[]` |    
-| [status_cluster_apps_path](defaults/main.yml#L49)   | str |  |    
-| [status_cluster_annotation](defaults/main.yml#L50)   | str |  |    
-| [status_cluster_database_label](defaults/main.yml#L51)   | str |  |    
-| [status_cluster_volumes](defaults/main.yml#L53)   | dict | `{}` |    
-| [status_cluster_settings](defaults/main.yml#L56)   | dict | `{}` |    
-| [status_cluster_alertmanager](defaults/main.yml#L58)   | dict | `{}` |    
-| [status_cluster_flux_url](defaults/main.yml#L60)   | str |  |    
-| [status_cluster_flux_ref](defaults/main.yml#L61)   | str |  |    
-| [status_cluster_pins](defaults/main.yml#L63)   | dict | `{}` |    
-| [status_cluster_request_timeout](defaults/main.yml#L65)   | int | `10` |    
-| [status_tailnet_dns](defaults/main.yml#L68)   | bool | `False` |    
-| [status_cluster_snapshot_dir](defaults/main.yml#L71)   | str |  |    
-| [status_nas_state](defaults/main.yml#L74)   | dict | `{}` |    
-| [status_nas_static_address](defaults/main.yml#L77)   | str |  |    
-| [status_nas_release](defaults/main.yml#L78)   | str |  |    
-| [status_nas_macs](defaults/main.yml#L83)   | list | `[]` |    
-| [status_nas_pcs](defaults/main.yml#L87)   | list | `[]` |    
-| [status_nas_services](defaults/main.yml#L90)   | dict | `{}` |    
-| [status_nas_known_clients](defaults/main.yml#L93)   | dict | `{}` |    
-| [status_router_state](defaults/main.yml#L97)   | dict | `{}` |    
-| [status_router_series](defaults/main.yml#L98)   | list | `[]` |    
-| [status_router_dhcp](defaults/main.yml#L99)   | bool | `False` |    
-| [status_tailscale_state](defaults/main.yml#L101)   | dict | `{}` |    
-| [status_upgrades_kept_file](defaults/main.yml#L105)   | str |  |    
-| [status_upgrades_state_paths](defaults/main.yml#L106)   | list | `[]` |    
-| [status_parallel](defaults/main.yml#L108)   | NoneType | `None` |    
-| [status_timeout](defaults/main.yml#L109)   | int | `30` |    
-| [status_hosts](defaults/main.yml#L115)   | list | `[]` |    
-| [status_source_hosts](defaults/main.yml#L116)   | dict | `{}` |    
-| [status_report_file](defaults/main.yml#L117)   | str |  |    
-| [status_color](defaults/main.yml#L118)   | bool | `False` |    
-| [status_quiet](defaults/main.yml#L119)   | bool | `False` |    
-| [status_mask](defaults/main.yml#L120)   | bool | `False` |    
-| [status_read_at](defaults/main.yml#L123)   | str |  |    
-| [status_now](defaults/main.yml#L124)   | int | `0` |    
-| [status_probe_apps](defaults/main.yml#L127)   | bool | `True` |    
-| [status_probe_timeout](defaults/main.yml#L128)   | int | `5` |    
-| [status_admin](defaults/main.yml#L131)   | list | `[]` |    
-| [status_commands](defaults/main.yml#L144)   | dict | `{}` |    
+| [status_budget_storages](defaults/main.yml#L19)   | list | `[]` |    
+| [status_storage_headroom_gib](defaults/main.yml#L21)   | int | `0` |    
+| [status_reboot_required_file](defaults/main.yml#L23)   | str |  |    
+| [status_proxmox_run_dir](defaults/main.yml#L26)   | str |  |    
+| [status_proxmox_api_url](defaults/main.yml#L30)   | str |  |    
+| [status_proxmox_token_id](defaults/main.yml#L31)   | str |  |    
+| [status_proxmox_token_secret](defaults/main.yml#L32)   | str |  |    
+| [status_proxmox_api_cert_files](defaults/main.yml#L33)   | list | `[]` |    
+| [status_backup_jobs](defaults/main.yml#L37)   | list | `[]` |    
+| [status_cluster_kubeconfig](defaults/main.yml#L40)   | str |  |    
+| [status_cluster_talosconfig](defaults/main.yml#L41)   | str |  |    
+| [status_cluster_server](defaults/main.yml#L42)   | str |  |    
+| [status_cluster_nodes](defaults/main.yml#L44)   | list | `[]` |    
+| [status_cluster_apps_path](defaults/main.yml#L47)   | str |  |    
+| [status_cluster_annotation](defaults/main.yml#L48)   | str |  |    
+| [status_cluster_database_label](defaults/main.yml#L49)   | str |  |    
+| [status_cluster_volumes](defaults/main.yml#L51)   | dict | `{}` |    
+| [status_cluster_settings](defaults/main.yml#L54)   | dict | `{}` |    
+| [status_cluster_alertmanager](defaults/main.yml#L56)   | dict | `{}` |    
+| [status_cluster_flux_url](defaults/main.yml#L58)   | str |  |    
+| [status_cluster_flux_ref](defaults/main.yml#L59)   | str |  |    
+| [status_cluster_pins](defaults/main.yml#L61)   | dict | `{}` |    
+| [status_cluster_request_timeout](defaults/main.yml#L63)   | int | `10` |    
+| [status_tailnet_dns](defaults/main.yml#L66)   | bool | `False` |    
+| [status_cluster_snapshot_dir](defaults/main.yml#L69)   | str |  |    
+| [status_nas_state](defaults/main.yml#L72)   | dict | `{}` |    
+| [status_nas_static_address](defaults/main.yml#L75)   | str |  |    
+| [status_nas_release](defaults/main.yml#L76)   | str |  |    
+| [status_nas_macs](defaults/main.yml#L81)   | list | `[]` |    
+| [status_nas_pcs](defaults/main.yml#L85)   | list | `[]` |    
+| [status_nas_services](defaults/main.yml#L88)   | dict | `{}` |    
+| [status_nas_known_clients](defaults/main.yml#L91)   | dict | `{}` |    
+| [status_router_state](defaults/main.yml#L95)   | dict | `{}` |    
+| [status_router_series](defaults/main.yml#L96)   | list | `[]` |    
+| [status_router_dhcp](defaults/main.yml#L97)   | bool | `False` |    
+| [status_tailscale_state](defaults/main.yml#L99)   | dict | `{}` |    
+| [status_upgrades_kept_file](defaults/main.yml#L103)   | str |  |    
+| [status_upgrades_state_paths](defaults/main.yml#L104)   | list | `[]` |    
+| [status_parallel](defaults/main.yml#L106)   | NoneType | `None` |    
+| [status_timeout](defaults/main.yml#L107)   | int | `30` |    
+| [status_hosts](defaults/main.yml#L113)   | list | `[]` |    
+| [status_source_hosts](defaults/main.yml#L114)   | dict | `{}` |    
+| [status_report_file](defaults/main.yml#L115)   | str |  |    
+| [status_color](defaults/main.yml#L116)   | bool | `False` |    
+| [status_quiet](defaults/main.yml#L117)   | bool | `False` |    
+| [status_mask](defaults/main.yml#L118)   | bool | `False` |    
+| [status_read_at](defaults/main.yml#L121)   | str |  |    
+| [status_now](defaults/main.yml#L122)   | int | `0` |    
+| [status_probe_apps](defaults/main.yml#L125)   | bool | `True` |    
+| [status_probe_timeout](defaults/main.yml#L126)   | int | `5` |    
+| [status_admin](defaults/main.yml#L129)   | list | `[]` |    
+| [status_commands](defaults/main.yml#L142)   | dict | `{}` |    
 
 
 
@@ -891,7 +880,6 @@ Description: Read the homeserver's machines without changing them, and report wh
 | proxmox ¦ Read the node's name and which VMs run | status_read | True |
 | proxmox ¦ Use the node's name | ansible.builtin.set_fact | True |
 | proxmox ¦ Read the host, its storages and its VMs, at once | status_read | True |
-| proxmox ¦ Say what the upgrade simulation answered | ansible.builtin.set_fact | True |
 | proxmox ¦ Read the logs of the backup runs that failed | status_read | True |
 | proxmox ¦ Work out what the host says | ansible.builtin.set_fact | False |
 | proxmox ¦ Ask Home Assistant's address | status_probe | True |
@@ -975,15 +963,14 @@ classDef includeVars stroke:#8e44ad,stroke-width:2px;
 classDef rescue stroke:#665352,stroke-width:2px;
 
   Start-->|Task| proxmox___Say_what_its_Tailscale_says0[proxmox   say what its tailscale says<br>When: **tailscale  in status reads**]:::task
-  proxmox___Say_what_its_Tailscale_says0-->|Task| proxmox___Read_the_node_s_name_and_which_VMs_run1[proxmox   read the node s name and which vms run<br>When: **proxmox  in status reads and   commands   length <br>  api   length    0**]:::task
+  proxmox___Say_what_its_Tailscale_says0-->|Task| proxmox___Read_the_node_s_name_and_which_VMs_run1[proxmox   read the node s name and which vms run<br>When: **proxmox  in status reads**]:::task
   proxmox___Read_the_node_s_name_and_which_VMs_run1-->|Task| proxmox___Use_the_node_s_name2[proxmox   use the node s name<br>When: **proxmox  in status reads**]:::task
-  proxmox___Use_the_node_s_name2-->|Task| proxmox___Read_the_host__its_storages_and_its_VMs__at_once3[proxmox   read the host  its storages and its vms <br>at once<br>When: **proxmox  in status reads and not  status proxmox<br>first unreachable   default false   and   commands<br>  length    api   length    0**]:::task
-  proxmox___Read_the_host__its_storages_and_its_VMs__at_once3-->|Task| proxmox___Say_what_the_upgrade_simulation_answered4[proxmox   say what the upgrade simulation answered<br>When: **status upgrades kept file   length   0**]:::task
-  proxmox___Say_what_the_upgrade_simulation_answered4-->|Task| proxmox___Read_the_logs_of_the_backup_runs_that_failed5[proxmox   read the logs of the backup runs that<br>failed<br>When: **runs   length   0**]:::task
-  proxmox___Read_the_logs_of_the_backup_runs_that_failed5-->|Task| proxmox___Work_out_what_the_host_says6[proxmox   work out what the host says]:::task
-  proxmox___Work_out_what_the_host_says6-->|Task| proxmox___Ask_Home_Assistant_s_address7[proxmox   ask home assistant s address<br>When: **status probe apps and  targets   length   0**]:::task
-  proxmox___Ask_Home_Assistant_s_address7-->|Task| proxmox___Say_what_the_host_says8[proxmox   say what the host says]:::task
-  proxmox___Say_what_the_host_says8-->End
+  proxmox___Use_the_node_s_name2-->|Task| proxmox___Read_the_host__its_storages_and_its_VMs__at_once3[proxmox   read the host  its storages and its vms <br>at once<br>When: **proxmox  in status reads and not  status proxmox<br>first unreachable   default false**]:::task
+  proxmox___Read_the_host__its_storages_and_its_VMs__at_once3-->|Task| proxmox___Read_the_logs_of_the_backup_runs_that_failed4[proxmox   read the logs of the backup runs that<br>failed<br>When: **runs   length   0**]:::task
+  proxmox___Read_the_logs_of_the_backup_runs_that_failed4-->|Task| proxmox___Work_out_what_the_host_says5[proxmox   work out what the host says]:::task
+  proxmox___Work_out_what_the_host_says5-->|Task| proxmox___Ask_Home_Assistant_s_address6[proxmox   ask home assistant s address<br>When: **status probe apps and  targets   length   0**]:::task
+  proxmox___Ask_Home_Assistant_s_address6-->|Task| proxmox___Say_what_the_host_says7[proxmox   say what the host says]:::task
+  proxmox___Say_what_the_host_says7-->End
 ```
 
 

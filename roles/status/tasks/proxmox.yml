@@ -3,9 +3,8 @@
 # run, from the pid files qemu-server keeps (status_proxmox_run_dir), which says whose day's history to read, both at
 # once; then everything else at once. Proxmox's own reads go through its API on the host's loopback with the token
 # (status_proxmox_token_id, status_proxmox_token_secret), each a few milliseconds: pvesh started Proxmox's Perl API
-# afresh for each, 0.65 s of CPU on the home host and 1.4 s on a four-core one, 6 to 11 s for them all. Without
-# status_proxmox_run_dir the first read is /cluster/resources. A host that does not answer is recorded, not a failure:
-# the report says so, and so does a token missing or refused.
+# afresh for each, 0.65 s of CPU on the home host and 1.4 s on a four-core one, 6 to 11 s for them all. A host that does
+# not answer is recorded, not a failure: the report says so, and so does a token missing or refused.
 # status_reads (main.yml) says what the sections shown need: the host itself (proxmox), its Tailscale (tailscale,
 # which status.yml read before), or both.
 
@@ -20,35 +19,19 @@
 
 - name: proxmox | Read the node's name and which VMs run
   status_read:
-    commands: "{{ _commands }}"
-    api: "{{ _api }}"
-    api_url: "{{ status_proxmox_api_url }}"
-    api_token_id: "{{ status_proxmox_token_id }}"
-    api_token_secret: "{{ status_proxmox_token_secret }}"
-    api_cert_files: "{{ status_proxmox_api_cert_files }}"
+    commands: >-
+      {{ {'hostname': ['hostname', '-s']}
+         | combine({'running': ['ls', status_proxmox_run_dir]}
+                   if 'vms' in status_types | status_types_shown and status_proxmox_run_dir | length > 0 else {}) }}
     parallel: "{{ status_parallel }}"
     timeout: "{{ status_timeout }}"
   register: status_proxmox_first
   ignore_unreachable: true
-  when: "'proxmox' in status_reads and (_commands | length + _api | length) > 0"
-  vars:
-    _vms: "{{ 'vms' in status_types | status_types_shown }}"
-    _api: "{{ {'resources': ['/cluster/resources']} if _vms and status_proxmox_run_dir | length == 0 else {} }}"
-    _commands: >-
-      {%- set c = {} -%}
-      {%- if _vms and status_proxmox_run_dir | length > 0 -%}
-      {%-   set _ = c.update({'running': ['ls', status_proxmox_run_dir]}) -%}
-      {%- endif -%}
-      {%- if status_proxmox_node | length == 0 -%}
-      {%-   set _ = c.update({'hostname': ['hostname', '-s']}) -%}
-      {%- endif -%}
-      {{ c }}
+  when: "'proxmox' in status_reads"
 
 - name: proxmox | Use the node's name
   ansible.builtin.set_fact:
-    status_proxmox_node_name: >-
-      {{ status_proxmox_node if status_proxmox_node | length > 0
-         else status_proxmox_first.results.hostname.stdout | default('') | trim }}
+    status_proxmox_node_name: "{{ status_proxmox_first.results.hostname.stdout | default('') | trim }}"
   when: "'proxmox' in status_reads"
 
 # The day's history of every VM running on the node, this setup's and any other, and of each of this setup's VMs; the
@@ -81,20 +64,15 @@
     timeout: "{{ status_timeout }}"
   register: status_proxmox_reads
   ignore_unreachable: true
-  when:
-    - "'proxmox' in status_reads and not (status_proxmox_first.unreachable | default(false))"
-    - (_commands | length + _api | length) > 0
+  when: "'proxmox' in status_reads and not (status_proxmox_first.unreachable | default(false))"
   vars:
     _node: "/nodes/{{ status_proxmox_node_name }}"
     _json: [--output-format, json]
     _day: [timeframe=day, cf=AVERAGE]
     _types: "{{ status_types | status_types_shown }}"
-    _running: "{{ status_proxmox_first.results | default({}) | status_running_vms(status_proxmox_node_name) }}"
+    _running: "{{ status_proxmox_first.results | default({}) | status_running_vms }}"
     _api: >-
-      {%- set c = {'permissions': ['/access/permissions']} -%}
-      {%- if 'resources' not in status_proxmox_first.results | default({}) -%}
-      {%-   set _ = c.update({'resources': ['/cluster/resources']}) -%}
-      {%- endif -%}
+      {%- set c = {'permissions': ['/access/permissions'], 'resources': ['/cluster/resources']} -%}
       {%- if 'vms' in _types -%}
       {%-   set _ = c.update({'node': [_node ~ '/status'], 'rrd-node': [_node ~ '/rrddata'] + _day}) -%}
       {%-   for vmid in (status_vms | map(attribute='vmid') | map('int') | list + _running) | unique -%}
@@ -140,12 +118,6 @@
       {%-   endfor -%}
       {%- endif -%}
       {{ c }}
-
-# The simulation's answer and its key, for the report play to keep: only a fresh one, since a kept one is kept already.
-- name: proxmox | Say what the upgrade simulation answered
-  ansible.builtin.set_fact:
-    status_upgrades_fresh: "{{ status_proxmox_reads.results.updates | default(none) | status_upgrades_to_keep }}"
-  when: status_upgrades_kept_file | length > 0
 
 # Which VMs a failed backup run failed, and why, is only in its log: read those of the newest few that failed.
 - name: proxmox | Read the logs of the backup runs that failed
@@ -205,3 +177,6 @@
       # What roles/proxmox_tailscale's status entry point read, before this role ran: {} when Tailscale is off.
       tailscale: "{{ status_tailscale_state if 'tailscale' in status_reads else none }}"
       probes: "{{ status_proxmox_probes.results | default([]) }}"
+    # The upgrade simulation's answer and its key, for the report play to keep: only a fresh one, since a kept one is
+    # kept already.
+    status_upgrades_fresh: "{{ status_proxmox_reads.results.updates | default(none) | status_upgrades_to_keep }}"

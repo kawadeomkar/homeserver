@@ -314,29 +314,20 @@ def test_the_upgrade_simulations_kept_answer():
 
 
 def test_whose_history_is_read():
-    # Every running VM's: this setup's and any other, never a template's or a stopped one's, nor another node's.
-    elsewhere = vm_entry(9002, "on-another-node") | {"node": "pve2"}
-    stopped = vm_entry(9003, "stopped-one", status="stopped")
-    read = {"resources": ok([*RESOURCES, elsewhere, stopped])}
-    assert fs.running_vms(read, "pve") == [300, 301, 310, 9001]
-    assert fs.running_vms({}, "pve") == [] and fs.running_vms({"resources": failed("no")}, "pve") == []
-    # Or, read at once, qemu-server's run directory: a <vmid>.pid for each VM running on this node, among the other
-    # files a Proxmox VE 9.2 host keeps there (seen on the home host, 2026-11-17), whatever /cluster/resources says.
+    # Every VM running on the node, this setup's and any other, from qemu-server's run directory: a <vmid>.pid for each,
+    # among the other files a Proxmox VE 9.2 host keeps there (seen on the home host, 2026-11-17).
+    assert fs.running_vms({}) == []
     listing = "\n".join(
         [f"{vmid}.{kind}" for vmid in (300, 301, 310, 9001) for kind in ("cleanup", "pid", "qga", "qmp", "serial0")]
         + ["310.vnc", "efidisk", "host-hw-capabilities.json", "pci-id-reservations", "pci-id-reservations.lock"]
     )
-    assert fs.running_vms({"running": ok(listing + "\n"), **read}, "pve") == [300, 301, 310, 9001]
-    assert fs.running_vms({"running": ok("")}, "pve") == []
-    # The listing wins whatever /cluster/resources says: 9003 runs by its pid file though resources call it stopped,
-    # and 301, which resources call running, has none.
-    other = "\n".join(["300.pid", "310.pid", "9003.pid", "9003.qmp"])
-    assert fs.running_vms({"running": ok(other), **read}, "pve") == [300, 310, 9003]
+    assert fs.running_vms({"running": ok(listing + "\n")}) == [300, 301, 310, 9001]
+    assert fs.running_vms({"running": ok("")}) == []
     # A stray file whose number is no VMID (100 up, nine digits at most) is not one: its history read would be off
     # status_read's read list, which refuses the whole pass.
-    assert fs.running_vms({"running": ok("12.pid\n1234567890.pid\n0310.pid\n310.pid")}, "pve") == [310]
+    assert fs.running_vms({"running": ok("12.pid\n1234567890.pid\n0310.pid\n310.pid")}) == [310]
     # A listing that failed reads no other VM's history, and says so among the host's errors.
-    assert fs.running_vms({"running": failed("ls: cannot access: No such file or directory", rc=2)}, "pve") == []
+    assert fs.running_vms({"running": failed("ls: cannot access: No such file or directory", rc=2)}) == []
     errors = found(running=failed("ls: cannot access: No such file or directory", rc=2))["errors"]
     assert "which VMs run: ls: cannot access: No such file or directory" in errors
     assert not any(e.startswith("which VMs run") for e in found(running=ok(listing))["errors"])
@@ -562,17 +553,6 @@ def test_types_narrow_the_report():
 def test_the_report_is_json():
     model = fs.report({"proxmox": found()}, SETUP, [], "2026-10-21 14:40 PDT")
     assert json.loads(json.dumps(model)) == model
-
-
-def test_each_source_is_said_by_the_host_that_reads_it():
-    """SOURCE_HOSTS, whose findings the live callback waits for, and HOST_SOURCES, what each host reads, must agree: a
-    source moved in one alone (as this machine's tailnet DNS moved to the cluster's) would leave the callback waiting
-    for the wrong host. The probes are every host's own, read in its play beside its findings."""
-    for source in fs.SOURCES:
-        if source == "probes":
-            continue
-        readers = tuple(host for host, reads in fs.HOST_SOURCES.items() if source in reads)
-        assert fs.SOURCE_HOSTS[source] == readers, source
 
 
 def test_each_host_reads_only_what_the_sections_shown_need():
@@ -1349,11 +1329,14 @@ def probes(**overrides):
 
 def full_report(types=(), cluster=None, seen=None, prox=None, setup=FULL_SETUP):
     return fs.report(
-        {"proxmox": prox or found(), "cluster": cluster or cluster_found()},
+        {
+            "proxmox": prox or found(),
+            "cluster": cluster or cluster_found(),
+            "probes": probes() if seen is None else seen,
+        },
         setup,
         types,
         "2026-10-21 14:32 PDT",
-        probes=probes() if seen is None else seen,
         admin=[{"name": "Proxmox VE", "url": "https://192.0.2.20:8006"}],
         commands=COMMANDS,
         now=NOW,
@@ -1883,7 +1866,6 @@ def test_alerts_lose_their_html_and_dismissed_ones_never_come():
             "TrueNAS at 192.0.2.10 rejected the API key",
         ),
         ({}, "not read"),
-        ({"api_host": "192.0.2.10"}, "not read"),
     ],
 )
 def test_a_nas_that_was_not_read(state, why):
@@ -2534,7 +2516,7 @@ def test_each_disk_by_pool_with_its_temperature_and_no_serial():
 
 @pytest.mark.parametrize(
     ("value", "whole"),
-    [(36.5, 37), (33.5, 34), (31.49, 31), (80.85, 81), (70, 70), (None, None), (True, None), ("40", None)],
+    [(36.5, 37), (33.5, 34), (31.49, 31), (80.85, 81), (70, 70), (None, None)],
 )
 def test_temperatures_show_in_whole_degrees_a_half_rounded_up(value, whole):
     assert fs.whole_celsius(value) == whole
@@ -3679,14 +3661,18 @@ def tailnet_dns(routes=None, suffix=SUFFIX):
 
 def tail_report(state=None, types=(), dns=None, admin=ADMIN_PAGES, setup=FULL_SETUP):
     return fs.report(
-        {"proxmox": found(), "cluster": cluster_found(), "tailscale": tail_state() if state is None else state},
+        {
+            "proxmox": found(),
+            "cluster": cluster_found(),
+            "tailscale": tail_state() if state is None else state,
+            "probes": probes(),
+            "tailnet_dns": dns,
+        },
         setup,
         types,
-        probes=probes(),
         admin=admin,
         commands=TAILSCALE_COMMANDS,
         now=NOW,
-        tailnet_dns=dns,
     )
 
 
@@ -3757,9 +3743,8 @@ def test_tailnet_clients_outside_the_allowlist():
         settings=ok({**SETTINGS, "data": SETTINGS["data"] | {"INGRESS_ALLOWED_RANGE": "127.0.0.1/32"}})
     )
     model = fs.report(
-        {"proxmox": found(), "cluster": cluster, "tailscale": tail_state()},
+        {"proxmox": found(), "cluster": cluster, "tailscale": tail_state(), "probes": probes()},
         FULL_SETUP,
-        probes=probes(),
         admin=ADMIN_PAGES,
         commands=TAILSCALE_COMMANDS,
         now=NOW,
@@ -4257,15 +4242,6 @@ def test_the_hosts_findings_put_together():
     )
     assert merged == {"cluster": {"apps": []}, "proxmox": {"vms": []}, "probes": [one, other]}
     assert fs.merge([]) == {"probes": []}
-    # The report takes the probes and this machine's tailnet DNS from them, when it is not given its own.
-    full = everything()
-    assert fs.report(full, EVERY_SETUP, now=NOW) == fs.report(
-        {k: v for k, v in full.items() if k not in ("probes", "tailnet_dns")},
-        EVERY_SETUP,
-        probes=full["probes"],
-        tailnet_dns=full["tailnet_dns"],
-        now=NOW,
-    )
 
 
 def test_the_sections_a_setup_can_have():

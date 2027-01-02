@@ -31,10 +31,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-try:
-    from cryptography import x509
-except ImportError:  # pragma: no cover - ansible-core installs it
-    x509 = None
+from cryptography import x509
 
 
 def _sibling(stem):
@@ -99,10 +96,12 @@ def _json(results, name):
         return None, "not JSON"
 
 
-def _agent(data):
-    """A guest agent's answer, which qm guest cmd prints bare and pvesh wraps in result."""
-    if isinstance(data, dict) and "result" in data:
-        return data["result"]
+def _read(results, name, label, errors, parse=_json):
+    """One result's data, None when it has none, and then why in `errors` under `label`. A read that was not asked for,
+    for a section not shown, is no error."""
+    data, why = parse(results, name)
+    if data is None and name in results:
+        errors.append(f"{label}: {why}")
     return data
 
 
@@ -236,31 +235,19 @@ def token_problem(results, node):
     refused = sorted(name for name, result in results.items() if isinstance(result, dict) and result.get("token"))
     parts = [f"it lacks {', '.join(lacking)}"] if lacking else []
     if refused:
-        parts.append(f"Proxmox refused it {len(refused)} read{'s' if len(refused) != 1 else ''} ({', '.join(refused)})")
+        parts.append(f"Proxmox refused it {screen.plural(len(refused), 'read')} ({', '.join(refused)})")
     return f"the Proxmox API token may not read everything: {'; '.join(parts)}" if parts else ""
 
 
-def running_vms(results, node=""):
-    """The VMIDs of the VMs running on `node`, as status_read read them: whose day's history to read, this setup's and
-    every other. From the listing of qemu-server's run directory (`running`), a <vmid>.pid for each VM running on this
-    node, when it was read, else from /cluster/resources; none when neither was. A pid file a VM that died left
-    behind only adds a history read the report never uses."""
+def running_vms(results):
+    """The VMIDs of the VMs running on the node, this setup's and every other, whose day's history to read: from the
+    listing of qemu-server's run directory (`running`), a <vmid>.pid for each; none when it was not read. A pid file a
+    VM that died left behind only adds a history read the report never uses."""
     listing, _ = _out(results, "running")
-    if listing is not None:
-        # A VMID as Proxmox allows it (100 up, nine digits at most) and status_read's read list takes: a stray file
-        # named otherwise must not put a read off that list, which would refuse the whole pass.
-        return sorted({int(name[:-4]) for name in listing.split() if re.fullmatch(r"[1-9][0-9]{2,8}\.pid", name)})
-    resources, _ = _json(results, "resources")
-    return sorted(
-        int(r["vmid"])
-        for r in resources or []
-        if isinstance(r, dict)
-        and r.get("type") == "qemu"
-        and "vmid" in r
-        and r.get("status") == "running"
-        and not r.get("template")
-        and (not node or r.get("node") == node)
-    )
+    # A VMID as Proxmox allows it (100 up, nine digits at most) and status_read's read list takes: a stray file named
+    # otherwise must not put a read off that list, which would refuse the whole pass.
+    pids = re.compile(r"[1-9][0-9]{2,8}\.pid")
+    return sorted({int(name[:-4]) for name in (listing or "").split() if pids.fullmatch(name)})
 
 
 def _other_vm(entry, results):
@@ -323,12 +310,7 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
     lacking = missing_privileges(permissions, node) if permissions is not None else []
     if lacking:
         return {"unread": f"the Proxmox API token lacks {', '.join(lacking)}", "token": True}
-    status, why = _json(results, "node")
-    if status is None:
-        # A read that was not asked for, for a section not shown, is no error.
-        if "node" in results:
-            errors.append(f"the node's status: {why}")
-        status = {}
+    status = _read(results, "node", "the node's status", errors) or {}
     host_entry = next((r for r in resources if r.get("type") == "node" and r.get("node") == node), {})
     rrd, _ = _json(results, "rrd-node")
     version = str(status.get("pveversion") or "")
@@ -362,15 +344,13 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
         if vm.get("app"):
             app = vm["app"]
             interfaces, _ = _json(results, f"network-{vmid}")
-            address = guest_address(_agent(interfaces)) if entry else ""
+            address = guest_address(interfaces) if entry else ""
             port = int(app.get("port") or 80)
             url = app.get("url") or (f"http://{address}{'' if port == 80 else f':{port}'}" if address else "")
             item["app"] = {"name": app.get("name") or item["name"], "url": url}
         if entry:
             rrd, _ = _json(results, f"rrd-{vmid}")
-            pending, why = _json(results, f"pending-{vmid}")
-            if pending is None and f"pending-{vmid}" in results:
-                errors.append(f"VM {vmid}'s pending changes: {why}")
+            pending = _read(results, f"pending-{vmid}", f"VM {vmid}'s pending changes", errors)
             item |= {
                 "uptime": int(entry.get("uptime") or 0),
                 "cpu": float(entry.get("cpu") or 0),
@@ -388,8 +368,8 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
                 osinfo, _ = _json(results, f"osinfo-{vmid}")
                 if fsinfo is None and f"fsinfo-{vmid}" in results and item["status"] == "running":
                     item["agent"] = why
-                item["filesystems"] = filesystems(_agent(fsinfo))
-                item["os"] = os_name(_agent(osinfo))
+                item["filesystems"] = filesystems(fsinfo)
+                item["os"] = os_name(osinfo)
         out_vms.append(item)
 
     others = [
@@ -413,11 +393,8 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
         }
         holds_guests = any(c in str(entry.get("content", "")).split(",") for c in GUEST_CONTENT)
         if sid in budget_storages and kind in BUDGETED_TYPES and holds_guests:
-            content, why = _json(results, f"content-{sid}")
-            if content is None:
-                if f"content-{sid}" in results:
-                    errors.append(f"{sid}'s volumes: {why}")
-            else:
+            content = _read(results, f"content-{sid}", f"{sid}'s volumes", errors)
+            if content is not None:
                 headroom = int(headroom_gib or 0) * GIB if kind in HOST_SHARED_TYPES else 0
                 item["budget"] = {
                     "provisioned": sum(int(v.get("size") or 0) for v in content if v.get("content") in GUEST_CONTENT),
@@ -425,13 +402,9 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
                 }
         storages.append(item)
 
-    text, why = _out(results, "updates")
-    if text is None and "updates" in results:
-        errors.append(f"the pending upgrades: {why}")
+    text = _read(results, "updates", "the pending upgrades", errors, _out)
     # Without the listing of which VMs run, no other VM's day history was read.
-    _, why = _out(results, "running")
-    if "running" in results and why:
-        errors.append(f"which VMs run: {why}")
+    _read(results, "running", "which VMs run", errors, _out)
     reboot = None
     if reboot_file:
         result = results.get("reboot") or {}
@@ -532,10 +505,7 @@ def backups(results, vms, jobs, errors):
     if "backup-jobs" not in results:
         return None
     wanted = [j for j in jobs or [] if isinstance(j, dict) and j.get("id")]
-    live, why = _json(results, "backup-jobs")
-    if live is None:
-        errors.append(f"the backup jobs: {why}")
-        live = None
+    live = _read(results, "backup-jobs", "the backup jobs", errors)
     hosted = {j.get("id"): j for j in live or [] if isinstance(j, dict) and j.get("type", "vzdump") == "vzdump"}
     ours = [int(vm["vmid"]) for vm in vms or []]
 
@@ -567,20 +537,16 @@ def backups(results, vms, jobs, errors):
 
     archives, read = {}, set()
     for storage in sorted({j["wanted_storage"] for j in out_jobs if j["wanted_storage"]}):
-        content, why = _json(results, f"backups-{storage}")
+        content = _read(results, f"backups-{storage}", f"the backups on {storage}", errors)
         if content is None:
-            if f"backups-{storage}" in results:
-                errors.append(f"the backups on {storage}: {why}")
             continue
         read.add(storage)
         for volume in content:
             if isinstance(volume, dict) and volume.get("content") == "backup" and str(volume.get("vmid", "")).isdigit():
                 archives.setdefault((storage, int(volume["vmid"])), []).append(volume)
 
-    tasks, why = _json(results, "backup-tasks")
-    if tasks is None and "backup-tasks" in results:
-        errors.append(f"the backup runs: {why}")
-    tasks = [t for t in tasks or [] if isinstance(t, dict)]
+    tasks = _read(results, "backup-tasks", "the backup runs", errors) or []
+    tasks = [t for t in tasks if isinstance(t, dict)]
     running = [int(t.get("starttime") or 0) for t in tasks if _running(t)]
     asked = sorted({v for j in out_jobs for v in j["vmids"]})
     failures = {}
@@ -588,9 +554,7 @@ def backups(results, vms, jobs, errors):
         name = f"log-{task.get('upid')}"
         if not _failed(task) or name not in results:
             continue
-        log, why = _json(results, name)
-        if log is None:
-            errors.append(f"the log of the backup run at {task.get('starttime')}: {why}")
+        log = _read(results, name, f"the log of the backup run at {task.get('starttime')}", errors)
         for vmid, reason in _run_failures(task, log, asked).items():
             failures[vmid] = {"time": int(task.get("starttime") or 0), "reason": reason}
 
@@ -644,7 +608,6 @@ STREAM_SCHEMES = ("rtsp", "rtsps", "rtmp")
 # Alerts that fire by design (Watchdog, InfoInhibitor) or only inform.
 QUIET_SEVERITIES = ("none", "info", "")
 VERSION = re.compile(r"v?\d+(?:\.\d+){0,2}")
-DAY_SECONDS = 86400
 
 
 def _items(data):
@@ -690,9 +653,9 @@ def _ago(seconds):
     seconds = max(int(seconds or 0), 0)
     if seconds < 3600:
         return f"{seconds // 60} m"
-    if seconds < 2 * DAY_SECONDS:
+    if seconds < 2 * DAY:
         return f"{seconds // 3600} h"
-    return f"{seconds // DAY_SECONDS} d"
+    return f"{seconds // DAY} d"
 
 
 def short_version(text):
@@ -782,7 +745,7 @@ def app_state(deployment, pods, annotation, now):
     if health["failing"]:
         detail = ", ".join(health["failing"])
         if health["restarts"]:
-            detail += f", {health['restarts']} restart{'s' if health['restarts'] != 1 else ''}"
+            detail += f", {screen.plural(health['restarts'], 'restart')}"
             if health["last_restart"]:
                 detail += f", the last {_ago(now - health['last_restart'])} ago"
         return out | {"state": "failing", "detail": detail}
@@ -1090,7 +1053,7 @@ def _gpus(node, pods):
 
 def _days_left(when, now):
     seconds = _when(when)
-    return None if seconds is None else int((seconds - now) // DAY_SECONDS)
+    return None if seconds is None else int((seconds - now) // DAY)
 
 
 def cluster(
@@ -1126,11 +1089,8 @@ def cluster(
         return {"unread": f"the cluster's API: {why}"}
     errors = []
 
-    def read(name, label):
-        data, why = _json(results, name)
-        if data is None and name in results:
-            errors.append(f"{label}: {why}")
-        return data
+    def read(name, label, parse=_json):
+        return _read(results, name, label, errors, parse)
 
     deployments = _items(read("deployments", "the Deployments"))
     pods = _items(read("pods", "the pods"))
@@ -1150,10 +1110,7 @@ def cluster(
         name = meta.get("name", "")
         info = status.get("nodeInfo") or {}
         talos = re.search(r"\((v[^)]+)\)", str(info.get("osImage") or ""))
-        summary, why = _json(results, f"stats-{name}")
-        if summary is None and f"stats-{name}" in results:
-            errors.append(f"{name}'s kubelet statistics: {why}")
-        usage = node_usage(summary, paths, volumes)
+        usage = node_usage(read(f"stats-{name}", f"{name}'s kubelet statistics"), paths, volumes)
         out_nodes.append(
             {
                 "name": name,
@@ -1197,16 +1154,9 @@ def cluster(
             }
         )
 
-    remote_text, why = _out(results, "remote")
-    if remote_text is None and "remote" in results:
-        errors.append(f"the branch Flux syncs: {why}")
-    remote = remote_text.split()[0] if remote_text and remote_text.split() else None
-    etcd_text, why = _out(results, "etcd")
-    if etcd_text is None and "etcd" in results:
-        errors.append(f"etcd's state: {why}")
-    alerts, why = _json(results, "alerts")
-    if alerts is None and "alerts" in results:
-        errors.append(f"Alertmanager's alerts: {why}")
+    remote = next(iter((read("remote", "the branch Flux syncs", _out) or "").split()), None)
+    etcd = _etcd(read("etcd", "etcd's state", _out))
+    alerts = read("alerts", "Alertmanager's alerts")
     access = found.get("access") or {}
     settings = settings or {}
     return {
@@ -1218,7 +1168,7 @@ def cluster(
         "flux": _flux(instances, kustomizations, remote),
         "kustomizations": _flux_objects(kustomizations, "Kustomizations"),
         "helmreleases": _flux_objects(helmreleases, "HelmReleases"),
-        "etcd": _etcd(etcd_text),
+        "etcd": etcd,
         "balancers": balancers,
         "certificates": certs,
         "allowlist": str(settings_data.get(settings.get("allowlist") or "", "")),
@@ -1240,7 +1190,7 @@ def cluster(
 
 def _not_after(encoded):
     """When a base64-encoded PEM certificate expires, as RFC 3339; empty for anything that is not one."""
-    if not encoded or x509 is None:
+    if not encoded:
         return ""
     try:
         cert = x509.load_pem_x509_certificate(base64.b64decode(encoded))
@@ -1352,10 +1302,7 @@ def _machine_backups(backups, machines, read=False):
     never the share's: TrueNAS disables a pool's shares when it is exported, and a share can be turned off by hand,
     while the machine goes on wanting its backups. With `read`, a PC's, each also says whether its files were read,
     which a disabled share, a missing dataset or a call that failed leaves them not."""
-    configured = {}
-    for machine in machines or []:
-        if isinstance(machine, dict) and machine.get("share"):
-            configured[str(machine["share"])] = bool(machine.get("retired"))
+    configured = {machine["share"]: machine["retired"] for machine in machines}
 
     def entry(name, backup):
         # `backup` is empty for a configured machine's share the NAS does not have.
@@ -1374,7 +1321,7 @@ def _machine_backups(backups, machines, read=False):
         }
         return out | {"read": bool(backup.get("read"))} if read else out
 
-    found = {str(b.get("name") or ""): b for b in backups or [] if isinstance(b, dict)}
+    found = {str(b.get("name") or ""): b for b in backups or []}
     mine = [entry(name, found.pop(name, {})) for name in configured]
     return mine + [entry(name, backup) for name, backup in found.items()]
 
@@ -1409,7 +1356,7 @@ def _link(interfaces):
 
 def whole_celsius(value):
     """Degrees Celsius as the report shows them: whole, a half rounded up; None for no reading."""
-    return math.floor(value + 0.5) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return None if value is None else math.floor(value + 0.5)
 
 
 def _natural(name):
@@ -1426,9 +1373,7 @@ def _nas_disks(state, health):
     place, which the kernel may since have given another disk, its replacement even: it has no reading, and hides no
     disk of that name. disk.details also holds each disk's serial and model, which are never kept. Also whether the
     temperatures were read at all."""
-    temperatures = health.get("temperatures")
-    read = isinstance(temperatures, dict)
-    temperatures = temperatures if read else {}
+    temperatures = health.get("temperatures") or {}
     out, seen = [], set()
 
     def add(name, pool, vdev):
@@ -1437,7 +1382,7 @@ def _nas_disks(state, health):
             return
         if not gone:
             seen.add(name)
-        reading = temperatures.get(name) if isinstance(temperatures.get(name), dict) and not gone else {}
+        reading = {} if gone else temperatures.get(name) or {}
         critical = whole_celsius(reading.get("critical"))
         out.append(
             {
@@ -1451,13 +1396,12 @@ def _nas_disks(state, health):
             }
         )
 
-    pools = [p for p in health.get("pools") or [] if isinstance(p, dict)]
+    pools = health.get("pools") or []
     for pool in pools:
         for disk in pool.get("disks") or []:
-            if isinstance(disk, dict):
-                add(str(disk.get("name") or ""), str(pool.get("name") or ""), disk)
+            add(str(disk.get("name") or ""), str(pool.get("name") or ""), disk)
     imported = {str(p.get("name") or "") for p in pools}
-    details = [d for d in state.get("disks") or [] if isinstance(d, dict) and d.get("name")]
+    details = [d for d in state.get("disks") or [] if d.get("name")]
     boot = [(str(d["imported_zpool"]), str(d["name"])) for d in details if d.get("imported_zpool")]
     for pool, name in sorted(boot, key=lambda disk: (disk[0], _natural(disk[1]))):
         if pool not in imported:
@@ -1466,7 +1410,7 @@ def _nas_disks(state, health):
     rest = ({str(d["name"]) for d in details} | {str(name) for name in temperatures}) - seen - in_pools
     for name in sorted(rest, key=_natural):
         add(name, "", {})
-    return out, read
+    return out, health.get("temperatures") is not None
 
 
 def _address_key(address):
@@ -1483,17 +1427,14 @@ def _nfs_clients(entries, known):
     """Who has the NFS shares mounted, from truenas_info's {address, clients}: each address once, with how many
     clients it is, named by `known` ({address: name}, the machines of this setup), those first in its order, then
     every other, named by none. None when they were not read."""
-    if not isinstance(entries, list):
+    if entries is None:
         return None
     names = {_address_key(address): str(name) for address, name in (known or {}).items()}
     order = list(names)
     counts = {}
     for entry in entries:
-        address = _address_key(str(entry.get("address") or "")) if isinstance(entry, dict) else ""
-        count = entry.get("clients") if address else None
-        count = count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 1
-        if address:
-            counts[address] = max(counts.get(address, 0), count)
+        address = _address_key(entry["address"])
+        counts[address] = max(counts.get(address, 0), entry["clients"])
     clients = [{"address": a, "name": names.get(a, ""), "clients": n} for a, n in counts.items()]
     return sorted(clients, key=lambda c: order.index(c["address"]) if c["name"] else len(order))
 
@@ -1527,10 +1468,9 @@ def nas(state, release="", macs=(), services=None, clients=None, static_address=
     that did not answer, refused the key or presented another
     certificate than the pinned one is {"unread": why}; a read of the disks' temperatures, of the NFS clients or of the
     PCs' backup files that failed leaves that part out, and says why in `errors`."""
-    state = state if isinstance(state, dict) else {}
-    health = state.get("status")
-    if not state.get("api_host") or not isinstance(health, dict):
+    if not state.get("api_host"):
         return {"unread": _nas_unread(state)}
+    health = state["status"]
     pools = []
     for pool in health.get("pools") or []:
         used, available = pool.get("used"), pool.get("available")
@@ -1555,7 +1495,7 @@ def nas(state, release="", macs=(), services=None, clients=None, static_address=
     nfs = (state.get("services") or {}).get("nfs") or {}
     smb = (state.get("services") or {}).get("cifs") or {}
     disks, temperatures_read = _nas_disks(state, health)
-    unread = health.get("unread") if isinstance(health.get("unread"), dict) else {}
+    unread = health.get("unread") or {}
     errors = [f"the disks' temperatures: {unread['temperatures']}"] if unread.get("temperatures") else []
     errors += [f"the NFS clients: {unread['nfs_clients']}"] if unread.get("nfs_clients") else []
     errors += [f"the PCs' newest backups: {unread['veeam_backups']}"] if unread.get("veeam_backups") else []
@@ -1643,14 +1583,13 @@ def router(state, tested=(), dhcp=False):
     refused the key or presented another certificate than the pinned one is {"unread": why}; a part refused for a
     privilege the key lacks is null, its privilege in `refused`, and a part whose read failed otherwise is null, why in
     `errors`. No MAC reaches it."""
-    state = state if isinstance(state, dict) else {}
     if not state.get("api_host"):
         return {"unread": str(state.get("msg") or "not read").rstrip(".")}
-    system = state.get("system") if isinstance(state.get("system"), dict) else {}
-    services = state.get("services") if isinstance(state.get("services"), dict) else {}
+    system = state.get("system") or {}
+    services = state.get("services") or {}
     plugins = state.get("plugins")
     dnsmasq = services.get("dnsmasq") if dhcp else None
-    isc = None if not isinstance(plugins, list) else "os-isc-dhcp" in plugins and dnsmasq != "running"
+    isc = None if plugins is None else "os-isc-dhcp" in plugins and dnsmasq != "running"
     router_clock, here = _when(state.get("date")), _when(state.get("read_at"))
     return {
         "address": str(state["api_host"]),
@@ -1662,20 +1601,19 @@ def router(state, tested=(), dhcp=False):
         "memory": system.get("memory"),
         "disks": system.get("disks"),
         "clock_drift": round(router_clock - here) if router_clock is not None and here is not None else None,
-        "updates": state.get("updates") if isinstance(state.get("updates"), dict) else None,
+        "updates": state.get("updates"),
         "unbound": services.get("unbound"),
         "dnsmasq": dnsmasq,
         "dhcp": bool(dhcp),
         "isc": isc,
-        "leases": state.get("leases") if dhcp and isinstance(state.get("leases"), list) else None,
-        "backup": state.get("backup") if isinstance(state.get("backup"), dict) else None,
+        "leases": state.get("leases") if dhcp else None,
+        "backup": state.get("backup"),
         "refused": [
             {
                 "privilege": str(r.get("privilege") or ""),
                 "parts": [ROUTER_PARTS.get(p, p) for p in r.get("parts") or []],
             }
             for r in state.get("refused") or []
-            if isinstance(r, dict)
         ],
         "errors": [
             f"the router's {ROUTER_PARTS.get(part, part)}: {why}"
@@ -1788,8 +1726,7 @@ def _host_attention(found, commands):
             _item("todo", "reboot", "the host waits for a reboot an upgrade asked for", commands.get("reboot", ""))
         )
     if found.get("upgrades"):
-        count = len(found["upgrades"])
-        text = f"{count} package upgrade{'s' if count != 1 else ''} wait"
+        text = f"{screen.plural(len(found['upgrades']), 'package upgrade')} wait"
         out.append(_item("todo", "upgrades", text, commands.get("upgrade", "")))
     return out
 
@@ -1976,20 +1913,11 @@ def host_reads(source, types=()):
     return [s for s in HOST_SOURCES.get(source, ()) if s in needed]
 
 
-# Whose findings say each source, by the label just status gives each host (proxmox, cluster, nas, router): the Proxmox
-# host's say its Tailscale (in status_early, before its own reads), the cluster's this machine's view of the tailnet's
-# DNS with its own reads, and the probes come from the cluster's (its apps) and the Proxmox host's (Home Assistant's
-# VM), both asked from this machine.
-SOURCE_HOSTS = {
-    "proxmox": ("proxmox",),
-    "tailscale": ("proxmox",),
-    "tailnet_dns": ("cluster",),
-    "cluster": ("cluster",),
-    "etcd_snapshots": ("cluster",),
-    "probes": ("cluster", "proxmox"),
-    "nas": ("nas",),
-    "router": ("router",),
-}
+# Whose findings say each source, by the label just status gives each host (proxmox, cluster, nas, router): the one that
+# reads it, and for the probes the cluster's (its apps) and the Proxmox host's (Home Assistant's VM), both asked from
+# this machine.
+SOURCE_HOSTS = {source: (host,) for host, read in HOST_SOURCES.items() for source in read}
+SOURCE_HOSTS["probes"] = ("cluster", "proxmox")
 
 
 def merge(found):
@@ -2212,6 +2140,16 @@ def _nas_model(found, now):
     return found | {"pools": pools, "snapshots": snapshots, **backups}
 
 
+def _not_served(name, service, commands):
+    """The problem of a NAS service that does not run while shares need it, if it is one."""
+    count = service.get("shares")
+    if not count or service.get("state") == "RUNNING":
+        return []
+    text = f"the {name} service is {service.get('state', '').lower() or 'not running'}, so its"
+    text += f" {screen.plural(count, 'share is', 'shares are')} not served"
+    return [_item("problem", name.lower(), text, commands.get("nas", ""))]
+
+
 def _nas_attention(found, commands):
     out = []
     if not found["ready"]:
@@ -2245,9 +2183,7 @@ def _nas_attention(found, commands):
             out.append(_item("problem" if fraction >= STORAGE_PROBLEM else "todo", name, text))
         scan, scrub = pool.get("scan") or {}, pool.get("scrub") or {}
         if scan.get("function") == "SCRUB" and scan.get("state") == "FINISHED" and scan.get("errors"):
-            errors = scan["errors"]
-            text = f"its last scrub found {errors} error{'s' if errors != 1 else ''}"
-            out.append(_item("problem", name, text))
+            out.append(_item("problem", name, f"its last scrub found {screen.plural(scan['errors'], 'error')}"))
         if not scrub.get("enabled"):
             out.append(_item("todo", name, "no scrub task scrubs it", commands.get("nas", "")))
         elif pool.get("scanned_ago") is not None and scrub.get("threshold"):
@@ -2270,21 +2206,11 @@ def _nas_attention(found, commands):
         if alert["level"] in NAS_ALERT_PROBLEM + NAS_ALERT_TODO:
             level = "problem" if alert["level"] in NAS_ALERT_PROBLEM else "todo"
             out.append(_item(level, "nas", f"TrueNAS alerts ({alert['level'].lower()}): {alert['text']}"))
-    nfs = found.get("nfs") or {}
-    if nfs.get("shares") and nfs.get("state") != "RUNNING":
-        count = nfs["shares"]
-        text = f"the NFS service is {nfs.get('state', '').lower() or 'not running'}, so its {count} share"
-        text += f"{'s are' if count != 1 else ' is'} not served"
-        out.append(_item("problem", "nfs", text, commands.get("nas", "")))
+    out += _not_served("NFS", found.get("nfs") or {}, commands)
     for address in found.get("unexpected_clients") or []:
         text = f"an NFS share is mounted from {address}, which is no machine of this setup"
         out.append(_item("problem", "nfs", text, commands.get("nas_clients", "")))
-    smb = found.get("smb") or {}
-    if smb.get("shares") and smb.get("state") != "RUNNING":
-        count = smb["shares"]
-        text = f"the SMB service is {smb.get('state', '').lower() or 'not running'}, so its {count} share"
-        text += f"{'s are' if count != 1 else ' is'} not served"
-        out.append(_item("problem", "smb", text, commands.get("nas", "")))
+    out += _not_served("SMB", found.get("smb") or {}, commands)
     for service in found.get("unexpected_services") or []:
         text = f"{SERVICE_NAMES.get(service, service)} is running, though the configuration keeps it stopped"
         out.append(_item("problem", "nas", text, commands.get("nas", "")))
@@ -2393,7 +2319,7 @@ def _router_attention(found, commands):
         out.append(_item("todo", "router", text, commands.get("router_update", "")))
     elif updates.get("checked") and (updates.get("packages") or updates.get("sets")):
         count = updates.get("packages") or updates.get("sets")
-        text = f"{count} update{'s' if count != 1 else ''} wait{'s' if count == 1 else ''} on the router"
+        text = f"{screen.plural(count, 'update waits', 'updates wait')} on the router"
         if updates.get("checked_ago") is not None:
             text += f", found {_ago(updates['checked_ago'])} ago"
         out.append(_item("todo", "router", text, commands.get("router_update", "")))
@@ -2679,8 +2605,8 @@ def _policy_attention(policy, commands):
     state, check = policy.get("state"), commands.get("tailnet_policy_check", "")
     stays = "until tailscale_policy_extra in group_vars/all/local.yml holds what is meant to stay"
     if state == "pending":
-        n = policy.get("changes") or 0
-        text = f"the tailnet's policy differs from local.yml's: the next run writes {n} change{'s' if n != 1 else ''}"
+        changes = screen.plural(policy.get("changes") or 0, "change")
+        text = f"the tailnet's policy differs from local.yml's: the next run writes {changes}"
         return [_item("todo", "tailscale", text, commands.get("tailnet_policy", ""))]
     if state == "invalid":
         return [_item("problem", "tailscale", f"the tailnet's policy does not render: {policy.get('why')}", check)]
@@ -2805,78 +2731,57 @@ def _volumes(clu):
     return out
 
 
-def report(
-    found, setup=None, types=(), read_at="", probes=None, admin=(), commands=None, now=0, tailnet_dns=None, hosts=None
-):
+def report(found, setup=None, types=(), read_at="", admin=(), commands=None, now=0, hosts=None):
     """The report: every source's findings, the attention list ranked (sources not read, problems, things to do),
     how many problems and things to do each section has, and the exit code. `found` is {source: findings}, as
     status_merge puts the hosts' together; a source without findings was never read. `types` narrows the sections;
-    empty means every one. `probes` is what status_probe saw, `found`'s own probes when not given, `admin` the admin
-    pages ({name, url, and tailscale_node for the page the Proxmox host serves itself}) to list, `commands` the
-    commands to suggest by purpose (upgrade, proxmox_token, pveproxy, reboot, resume with {names}, talos_upgrade,
-    credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock, nas_disk_heat, nas_disk_errors,
-    nas_clients, time_machine, time_machine_quota, router, router_privileges, router_update, router_release,
-    router_dhcp, router_backup, backup, backup_target, etcd_snapshot, tailscale, tailscale_login, split_dns,
-    tailnet_policy, tailnet_policy_check, inventory), `now` seconds since the epoch, `tailnet_dns` what tailscale dns
-    status --json said on this machine, if it runs Tailscale, `found`'s own when not given, and `hosts` the reading
-    play's hosts by source, which says why a source the setup has was not read when the inventory has no host for it."""
+    empty means every one. `admin` is the admin pages ({name, url, and tailscale_node for the page the Proxmox host
+    serves itself}) to list, `commands` the commands to suggest by purpose (upgrade, proxmox_token, pveproxy, reboot,
+    resume with {names}, talos_upgrade, credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock,
+    nas_disk_heat, nas_disk_errors, nas_clients, time_machine, time_machine_quota, router, router_privileges,
+    router_update, router_release, router_dhcp, router_backup, backup, backup_target, etcd_snapshot, tailscale,
+    tailscale_login, split_dns, tailnet_policy, tailnet_policy_check, inventory), `now` seconds since the epoch, and
+    `hosts` the reading play's hosts by source, which says why a source the setup has was not read when the inventory
+    has no host for it."""
     shown, setup, commands = types_shown(types), dict(setup or {}), dict(commands or {})
     needed = sources(types)
     found = found or {}
-    probes = found.get("probes") if probes is None else probes
-    tailnet_dns = found.get("tailnet_dns") if tailnet_dns is None else tailnet_dns
+    probes = found.get("probes")
     attention, unread = {t: [] for t in TYPES}, []
 
-    def not_read(source, what):
-        if hosts is not None and source in hosts and not hosts[source]:
-            text = f"{what} was not read: the inventory has no host for it"
-            return _item("unread", source, text, commands.get("inventory", ""))
-        return _item("unread", source, f"{what} was not read")
+    def not_read(source, what, command=""):
+        read = found.get(source)
+        if read is None:
+            if hosts is not None and source in hosts and not hosts[source]:
+                text = f"{what} was not read: the inventory has no host for it"
+                return [_item("unread", source, text, commands.get("inventory", ""))]
+            return [_item("unread", source, f"{what} was not read")]
+        if read.get("unread"):
+            return [_item("unread", source, f"{what} could not be read: {read['unread']}", command)]
+        return []
 
-    prox = found.get("proxmox")
-    if "proxmox" in needed and prox is None:
-        unread.append(not_read("proxmox", "the Proxmox host"))
-    elif "proxmox" in needed and prox.get("unread"):
-        command = (
-            commands.get("proxmox_token", "")
-            if prox.get("token")
-            else commands.get("pveproxy", "")
-            if prox.get("unanswered")
-            else ""
-        )
-        unread.append(_item("unread", "proxmox", f"the Proxmox host could not be read: {prox['unread']}", command))
-    prox = prox or {}
-    clu = found.get("cluster")
+    prox, clu = found.get("proxmox") or {}, found.get("cluster") or {}
+    nas_found, router_found = found.get("nas") or {}, found.get("router") or {}
+    if "proxmox" in needed:
+        command = commands.get("pveproxy", "") if prox.get("unanswered") else ""
+        command = commands.get("proxmox_token", "") if prox.get("token") else command
+        unread += not_read("proxmox", "the Proxmox host", command)
     if setup.get("cluster") and "cluster" in needed:
         stopped = [
             f"{vm['vmid']} {vm['name']}" for vm in prox.get("vms") or [] if vm.get("node") and vm["status"] != "running"
         ]
-        if clu is None:
-            unread.append(not_read("cluster", "the cluster"))
-        elif clu.get("unread") and stopped:
+        if clu.get("unread") and stopped:
             # Its VMs being stopped says why, and that is a thing to do already.
             clu = {"unread": clu["unread"], "stopped": stopped}
-        elif clu.get("unread"):
-            unread.append(_item("unread", "cluster", f"the cluster could not be read: {clu['unread']}"))
-    clu = clu or {}
+        else:
+            unread += not_read("cluster", "the cluster")
+    for source, what in (("nas", "the NAS"), ("router", "the router")):
+        if setup.get(source) and source in needed:
+            unread += not_read(source, what)
     readable = clu and not clu.get("unread")
-    nas_found = found.get("nas")
-    if setup.get("nas") and "nas" in needed:
-        if nas_found is None:
-            unread.append(not_read("nas", "the NAS"))
-        elif nas_found.get("unread"):
-            unread.append(_item("unread", "nas", f"the NAS could not be read: {nas_found['unread']}"))
-    nas_found = nas_found or {}
     nas_read = nas_found and not nas_found.get("unread")
     if nas_read:
         nas_found = _nas_model(nas_found, now)
-    router_found = found.get("router")
-    if setup.get("router") and "router" in needed:
-        if router_found is None:
-            unread.append(not_read("router", "the router"))
-        elif router_found.get("unread"):
-            unread.append(_item("unread", "router", f"the router could not be read: {router_found['unread']}"))
-    router_found = router_found or {}
     router_read = router_found and not router_found.get("unread")
     rows = _app_rows(clu if readable else {}, prox, probes)
     dns = _dns(clu, probes) if readable else None
@@ -2912,7 +2817,7 @@ def report(
         _traefik(clu) if readable else "",
         _domain(rows),
         clu.get("allowlist") if readable else "",
-        tailnet_dns,
+        found.get("tailnet_dns"),
     )
     if "tailscale" in shown and tail:
         attention["tailscale"] += _tailscale_attention(tail, commands)
@@ -3021,15 +2926,13 @@ def _attention_lines(model):
     problems = sum(1 for a in model["attention"] if a["level"] in ("problem", "unread"))
     todos = sum(1 for a in model["attention"] if a["level"] == "todo")
     head = Line().add("ATTENTION", "h").add("  ")
-    head.add(f"{problems} problem{'s' if problems != 1 else ''}", "r" if problems else "d")
+    head.add(screen.plural(problems, "problem"), "r" if problems else "d")
     head.add(" · ", "d").add(f"{todos} to do", "y" if todos else "d")
     lines.append(head)
     return lines + screen.attention_items(model["attention"], WIDTH)
 
 
 def _http_style(code):
-    if code is None:
-        return "d"
     if code >= 500:
         return "r"
     if code in (403, 404):
@@ -3195,8 +3098,7 @@ def _policy_lines(policy):
     elif state == "invalid":
         phrases = [[("does not render from local.yml", "r")]]
     elif state == "pending":
-        n = policy.get("changes") or 0
-        phrases = [[(f"{n} change{'s' if n != 1 else ''} to write", "y")]]
+        phrases = [[(f"{screen.plural(policy.get('changes') or 0, 'change')} to write", "y")]]
     elif state == "refused":
         kind = policy.get("kind")
         said = {"edited": "saved in the console since", "another": f"another setup's ({policy.get('setup')})"}
@@ -3362,12 +3264,14 @@ def _vm_lines(found):
         [f"root {_gib(host['root']['used'])} / {_gib(host['root']['total'])}"] if host["root"]["total"] else [],
     )
     host_view = False
-    for vm in vms:
+    for vm, other in [*((vm, False) for vm in vms), *((vm, True) for vm in others)]:
         mem = vm.get("memory") or {}
         marked = mem.get("view") == "host"
         host_view = host_view or (marked and vm["status"] == "running")
         disks = [f"{fs['mount']} {_gib(fs['used'])} / {_gib(fs['total'])}" for fs in vm.get("filesystems", [])]
-        if not disks:
+        if vm.get("boot_disk"):
+            disks = [f"boot disk — / {_gib(vm['boot_disk'])}"]
+        elif not disks:
             disks = [f"guest agent: {vm['agent']}" if vm.get("agent") else "—"]
         lines += row(
             vm["vmid"],
@@ -3378,22 +3282,10 @@ def _vm_lines(found):
             screen.spark(vm.get("cpu_24h")),
             f"{_gib(mem.get('used', 0), 1):>4} / {_gib(mem.get('total', 0), 1)}{'*' if marked else ''}",
             disks,
+            other,
         )
         if vm.get("os"):
             lines.append(Line().add(" " * (7 + name_width + 2)).add(vm["os"], "d"))
-    for vm in others:
-        mem = vm.get("memory") or {}
-        lines += row(
-            vm["vmid"],
-            vm["name"],
-            vm["status"],
-            _uptime(vm.get("uptime")),
-            f"{vm.get('cpu', 0):.0%}",
-            screen.spark(vm.get("cpu_24h")),
-            f"{_gib(mem.get('used', 0), 1):>4} / {_gib(mem.get('total', 0), 1)}",
-            [f"boot disk — / {_gib(vm['boot_disk'])}"] if vm.get("boot_disk") else ["—"],
-            other=True,
-        )
     if others:
         lines.append(
             Line().add(
@@ -3429,8 +3321,7 @@ def _storage_lines(storages):
                 f"disks {_gib(budget['provisioned'])} of {_gib(budget['limit'])} GiB budgeted", "y" if over else ""
             )
         elif s.get("claims"):
-            count = len(s["claims"])
-            line.add(" · ", "d").add(f"{count} volume{'s' if count != 1 else ''} in use", "d")
+            line.add(" · ", "d").add(f"{screen.plural(len(s['claims']), 'volume')} in use", "d")
         lines.append(line)
     return lines
 
@@ -3657,7 +3548,7 @@ def _scan_text(pool):
     if not scan or scan.get("function") != "SCRUB" or scan.get("state") != "FINISHED":
         return "never scrubbed", "d"
     errors = scan.get("errors") or 0
-    text = f"scrub {_since(pool.get('scanned_ago'))}, {errors} error{'s' if errors != 1 else ''}"
+    text = f"scrub {_since(pool.get('scanned_ago'))}, {screen.plural(errors, 'error')}"
     return text, "r" if errors else "d"
 
 
@@ -3676,6 +3567,13 @@ def _disk_phrase(disk, temperatures):
         broken = disk.get("gone") or (status and status != "ONLINE")
         phrase.append((f" ({', '.join(faults)})", "r" if broken else "y"))
     return phrase
+
+
+def _service_phrases(service):
+    """A NAS service's state, red when it does not run while shares need it, and how many shares it has."""
+    count, state = service.get("shares") or 0, service.get("state") or "unknown"
+    style = "g" if state == "RUNNING" else "r" if count else "d"
+    return [[(state.lower(), style)], [(screen.plural(count, "share"), "")]]
 
 
 def _mounted_by(clients, unexpected):
@@ -3743,7 +3641,7 @@ def _nas_lines(model):
         phrases = [[(speed, "")] for speed in link.get("speeds") or []]
         if link.get("mtu") not in (None, 1500):
             phrases.append([(f"MTU {link['mtu']}", "")])
-        ports = f"{link['up']} of {link['ports']} port{'s' if link['ports'] != 1 else ''} up"
+        ports = f"{link['up']} of {screen.plural(link['ports'], 'port')} up"
         lines += _phrases("Network", [*phrases, [(ports, "d" if link["up"] else "r")]])
     pools = found.get("pools") or []
     disks = {}
@@ -3788,27 +3686,11 @@ def _nas_lines(model):
         phrases.append([(short, "b"), (f" {kinds}", ""), outcome])
     if phrases:
         lines += _phrases("Snapshots", phrases)
-    nfs = found.get("nfs") or {}
-    running = nfs.get("state") == "RUNNING"
-    count = nfs.get("shares") or 0
-    lines += _phrases(
-        "NFS",
-        [
-            [((nfs.get("state") or "unknown").lower(), "g" if running else "r" if count else "d")],
-            [(f"{count} share{'s' if count != 1 else ''}", "")],
-            *_mounted_by(nfs.get("clients"), found.get("unexpected_clients") or []),
-        ],
-    )
-    smb = found.get("smb") or {}
+    nfs, smb = found.get("nfs") or {}, found.get("smb") or {}
+    mounted = _mounted_by(nfs.get("clients"), found.get("unexpected_clients") or [])
+    lines += _phrases("NFS", [*_service_phrases(nfs), *mounted])
     if smb.get("shares") or smb.get("state") == "RUNNING":
-        running, count = smb.get("state") == "RUNNING", smb.get("shares") or 0
-        lines += _phrases(
-            "SMB",
-            [
-                [((smb.get("state") or "unknown").lower(), "g" if running else "r" if count else "d")],
-                [(f"{count} share{'s' if count != 1 else ''}", "")],
-            ],
-        )
+        lines += _phrases("SMB", _service_phrases(smb))
     for key, words in BACKUP_WORDS.items():
         backups = _machine_backup_phrases(found.get(key) or [], words)
         if backups:
@@ -3986,9 +3868,8 @@ def blocks(model, color=False, mask=False):
     for name in TYPES:
         if name in types and sections[name]:
             out.append((name, [*sections[name](model), Line()]))
-    nas_errors = ((model.get("nas") or {}).get("errors") or []) if "nas" in types else []
-    router_errors = ((model.get("router") or {}).get("errors") or []) if "router" in types else []
-    errors = _error_lines((prox.get("errors") or []) + (clu.get("errors") or []) + nas_errors + router_errors)
+    read = (prox, clu, model.get("nas") or {}, model.get("router") or {})
+    errors = _error_lines([error for source in read for error in source.get("errors") or []])
     if errors:
         out.append(("errors", errors))
     if model["attention"]:
@@ -3996,9 +3877,9 @@ def blocks(model, color=False, mask=False):
     problems = sum(1 for a in model["attention"] if a["level"] == "problem")
     unread = sum(1 for a in model["attention"] if a["level"] == "unread")
     summary = (
-        f"{unread} source{'s' if unread != 1 else ''} not read"
+        f"{screen.plural(unread, 'source')} not read"
         if unread
-        else f"{problems} problem{'s' if problems != 1 else ''}"
+        else screen.plural(problems, "problem")
         if problems
         else "nothing is wrong"
     )

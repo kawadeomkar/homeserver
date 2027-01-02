@@ -185,7 +185,7 @@ class Progress:
             counts = model["counts"].get(section) or {}
             problems, todo = counts.get("problem", 0), counts.get("todo", 0)
             found = [
-                f"{problems} problem{'s' if problems != 1 else ''}" if problems else "",
+                screen.plural(problems, "problem") if problems else "",
                 f"{todo} to do" if todo else "",
             ]
             text = ", ".join(f for f in found if f) or "nothing to do"

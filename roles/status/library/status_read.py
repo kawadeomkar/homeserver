@@ -89,7 +89,7 @@ options:
     default: {}
   upgrades_host:
     description:
-      - The host the kept answer belongs to, part of its key; empty takes this machine's hostname.
+      - The host the kept answer belongs to, part of its key.
     type: str
     default: ""
   api_cert_files:
@@ -164,7 +164,6 @@ import http.client
 import json
 import os
 import re
-import socket
 import ssl
 import subprocess
 import threading
@@ -434,7 +433,7 @@ def simulate(argv, timeout, state_paths, kept, host):
     if not state_paths:
         return run_one(argv, timeout)
     try:
-        key = upgrades_key(state_paths, host or socket.gethostname(), argv)
+        key = upgrades_key(state_paths, host, argv)
     except Exception:  # noqa: BLE001 - the kept answer is only ever a shortcut
         return run_one(argv, timeout)
     if isinstance(kept, dict) and kept.get("key") == key and isinstance(kept.get("stdout"), str):
