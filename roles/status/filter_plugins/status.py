@@ -205,6 +205,9 @@ TOKEN_PRIVILEGES = (
     ("/storage", "Datastore.Audit"),
 )
 AGENT_PRIVILEGE = ("/vms", "VM.GuestAgent.Audit")
+# Every user's second factors: without it Proxmox answers the token with its own user's alone, and root@pam would look
+# like a user without one (PVE/API2/TFA.pm, list_tfa).
+TFA_PRIVILEGE = ("/access/groups", "Sys.Audit")
 
 
 def missing_privileges(permissions, node, needed=TOKEN_PRIVILEGES):
@@ -227,16 +230,39 @@ def missing_privileges(permissions, node, needed=TOKEN_PRIVILEGES):
 
 
 def token_problem(results, node):
-    """What the Proxmox API token could not read, beyond the host's lists: the guest agent's privilege when its reads
-    were made, and every read refused it (each status_read result's `token`); "" when it read all it was asked."""
+    """What the Proxmox API token could not read, beyond the host's lists: the guest agent's privilege and the one for
+    the second factors, each when its reads were made, and every read refused it (each status_read result's `token`);
+    "" when it read all it was asked."""
     asked_agent = any(name.startswith(("fsinfo-", "osinfo-", "network-")) for name in results)
     permissions, _ = _json(results, "permissions")
-    lacking = missing_privileges(permissions, node, [AGENT_PRIVILEGE]) if asked_agent and permissions else []
+    needed = [AGENT_PRIVILEGE] * asked_agent + [TFA_PRIVILEGE] * ("tfa" in results)
+    lacking = missing_privileges(permissions, node, needed) if permissions else []
     refused = sorted(name for name, result in results.items() if isinstance(result, dict) and result.get("token"))
     parts = [f"it lacks {', '.join(lacking)}"] if lacking else []
     if refused:
         parts.append(f"Proxmox refused it {screen.plural(len(refused), 'read')} ({', '.join(refused)})")
     return f"the Proxmox API token may not read everything: {'; '.join(parts)}" if parts else ""
+
+
+def root_password_ssh(text):
+    """Whether the host's sshd takes root's password, from the settings `sshd -T` prints, a "<name> <value>" a line;
+    None when they were not read. PAM asks for the same password by the keyboard-interactive way too, and
+    `PermitRootLogin` shuts both unless it says yes. What a Match block opens for some clients alone is not in them."""
+    if text is None:
+        return None
+    on = {name for name, _, value in (line.partition(" ") for line in text.lower().splitlines()) if value == "yes"}
+    return "permitrootlogin" in on and bool(on & {"passwordauthentication", "kbdinteractiveauthentication"})
+
+
+def root_second_factor(users):
+    """What root@pam signs in to Proxmox with besides its password, from /access/tfa: "device" for any factor used
+    again and again (an authenticator app, a security key), "recovery" for recovery keys alone, each good for one
+    sign-in, "none", and None when the list was not read. A factor switched off counts for nothing."""
+    if users is None:
+        return None
+    entries = [entry for user in users if user.get("userid") == "root@pam" for entry in user.get("entries") or []]
+    kinds = {entry.get("type") for entry in entries if entry.get("enable", 1)}
+    return "device" if kinds - {"recovery"} else "recovery" if kinds else "none"
 
 
 def running_vms(results):
@@ -279,10 +305,10 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
     `found` is {unread, node, address, results}: why the host could not be read at all (else ""), the node's name, the
     address it was reached at, and
     status_read's results by name (running, permissions, resources, hostname, node, rrd-node, rrd-<vmid>,
-    pending-<vmid>, fsinfo-<vmid>, osinfo-<vmid>, network-<vmid>, content-<storage>, updates, reboot, and for the
-    backups backup-jobs, backup-tasks, backups-<storage>, schedule-<job> and log-<upid>). `vms` is this repo's VMs,
-    each {vmid, name, made_by, start, guest_agent, node, app}: `node` the cluster node it is, `app` {name, url, port}
-    the app it serves (its address from its guest agent when `url` is empty). Every other VM on the host, another
+    pending-<vmid>, fsinfo-<vmid>, osinfo-<vmid>, network-<vmid>, content-<storage>, updates, reboot, sshd, tfa, and
+    for the backups backup-jobs, backup-tasks, backups-<storage>, schedule-<job> and log-<upid>). `vms` is this repo's
+    VMs, each {vmid, name, made_by, start, guest_agent, node, app}: `node` the cluster node it is, `app` {name, url,
+    port} the app it serves (its address from its guest agent when `url` is empty). Every other VM on the host, another
     project's or one made by hand, is shown as Proxmox sees it (others), with its day's history when it runs, and
     never judged. Storages in `budget_storages` show their disk budget. `backup_jobs` is the backup jobs this setup
     has, as roles/proxmox_backup takes them ({id, schedule, storage, vmid, enabled}), checked against the host's.
@@ -409,6 +435,11 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
     if reboot_file:
         result = results.get("reboot") or {}
         reboot = result.get("rc") == 0 if result.get("rc") in (0, 1) else None
+    sshd = _read(results, "sshd", "sshd's settings", errors, _out)
+    # Answered with the token's own user alone, the list says nothing of root@pam: token_problem names the privilege.
+    factors = _read(results, "tfa", "the second factors", errors)
+    if permissions is not None and missing_privileges(permissions, node, [TFA_PRIVILEGE]):
+        factors = None
     backed_up = backups(results, out_vms, backup_jobs, errors)
     return {
         "unread": "",
@@ -423,6 +454,8 @@ def proxmox(found, vms, budget_storages=(), headroom_gib=0, reboot_file="", back
         "upgrades": upgrades(text) if text is not None else None,
         "reboot": reboot,
         "reboot_file": reboot_file,
+        "root_password_ssh": root_password_ssh(sshd),
+        "root_second_factor": root_second_factor(factors),
         "backups": backed_up,
         "errors": errors,
         "token_problem": token_problem(results, node),
@@ -1728,6 +1761,14 @@ def _host_attention(found, commands):
     if found.get("upgrades"):
         text = f"{screen.plural(len(found['upgrades']), 'package upgrade')} wait"
         out.append(_item("todo", "upgrades", text, commands.get("upgrade", "")))
+    if found.get("root_password_ssh"):
+        out.append(_item("todo", "SSH", "the host takes root's password over SSH", commands.get("ssh_password", "")))
+    alone = {
+        "none": "root@pam signs in to Proxmox with its password alone",
+        "recovery": "root@pam's second factor is its recovery keys alone, each good for one sign-in",
+    }.get(found.get("root_second_factor"))
+    if alone:
+        out.append(_item("todo", "two-factor", alone, commands.get("two_factor", "")))
     return out
 
 
@@ -2737,12 +2778,12 @@ def report(found, setup=None, types=(), read_at="", admin=(), commands=None, now
     status_merge puts the hosts' together; a source without findings was never read. `types` narrows the sections;
     empty means every one. `admin` is the admin pages ({name, url, and tailscale_node for the page the Proxmox host
     serves itself}) to list, `commands` the commands to suggest by purpose (upgrade, proxmox_token, pveproxy, reboot,
-    resume with {names}, talos_upgrade, credentials, allowlist, secrets, nas, nas_release, nas_network, nas_clock,
-    nas_disk_heat, nas_disk_errors, nas_clients, time_machine, time_machine_quota, router, router_privileges,
-    router_update, router_release, router_dhcp, router_backup, backup, backup_target, etcd_snapshot, tailscale,
-    tailscale_login, split_dns, tailnet_policy, tailnet_policy_check, inventory), `now` seconds since the epoch, and
-    `hosts` the reading play's hosts by source, which says why a source the setup has was not read when the inventory
-    has no host for it."""
+    ssh_password, two_factor, resume with {names}, talos_upgrade, credentials, allowlist, secrets, nas, nas_release,
+    nas_network, nas_clock, nas_disk_heat, nas_disk_errors, nas_clients, time_machine, time_machine_quota, router,
+    router_privileges, router_update, router_release, router_dhcp, router_backup, backup, backup_target, etcd_snapshot,
+    tailscale, tailscale_login, split_dns, tailnet_policy, tailnet_policy_check, inventory), `now` seconds since the
+    epoch, and `hosts` the reading play's hosts by source, which says why a source the setup has was not read when the
+    inventory has no host for it."""
     shown, setup, commands = types_shown(types), dict(setup or {}), dict(commands or {})
     needed = sources(types)
     found = found or {}

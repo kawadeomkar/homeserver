@@ -100,6 +100,13 @@ READS = {
     # Commands on the Proxmox host. {node} is its name, {vmid} each VM on it, {running} each one that runs, and
     # {storage} each storage it has active.
     "proxmox": [
+        # An authenticator app's entry has a description, a switched-off one says so, and a user locked out of its
+        # factors has until when.
+        read(
+            "/access/tfa",
+            ["status"],
+            optional=["[].entries[].description", "[].entries[].enable", "[].tfa-locked-until", "[].totp-locked"],
+        ),
         read("/storage", ["proxmox_storage", "proxmox_backup", "proxmox_vm"]),
         read(
             "/cluster/resources", ["status"], enums={"[].status": ["running", "stopped", "online", "available", "ok"]}

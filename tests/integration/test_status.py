@@ -768,6 +768,31 @@ def test_the_host_is_read_through_its_api_with_the_token(tree, tmp_path, pve_api
     assert pve_api["secret"] not in out + err + report
 
 
+def test_a_host_as_proxmox_installs_it_has_its_sign_in_to_do(tree, tmp_path):
+    """Proxmox's installer leaves SSH taking root's password and root@pam without a second factor: both are things to
+    do, with the runbook that settles them, in the VMs' section as in every section, and no problem."""
+    state = tmp_path / "pve.json"
+    seed(state, sshd={}, tfa=[])
+    expected = [
+        ("SSH", "todo", "the host takes root's password over SSH", "SSH by key alone"),
+        (
+            "two-factor",
+            "todo",
+            "root@pam signs in to Proxmox with its password alone",
+            "an authenticator app for root@pam",
+        ),
+    ]
+    for sections in (["vms"], []):
+        rc, out, err = just_status(tree, state, *sections)
+        assert rc == 0, out + err
+        said = [a for a in report_of(tree)["attention"] if a["subject"] in ("SSH", "two-factor")]
+        assert [(a["subject"], a["level"], a["text"], a["command"]) for a in said] == [
+            (subject, level, text, f"{command} (scripts/runbooks/tailscale.md, section 3)")
+            for subject, level, text, command in expected
+        ]
+        assert report_of(tree)["proxmox"]["errors"] == [], out
+
+
 def test_a_token_missing_or_refused_leaves_the_host_unread(tree, tmp_path, pve_api):
     """Without the token, or with one Proxmox refuses, the host could not be read, and the report says how to make
     it; with a missing one, nothing is asked at all."""

@@ -69,7 +69,8 @@ first one carrying only its time, as for a VM started since; `/nodes/<node>/stat
 kernel, the uptime and the root filesystem besides the memory; and `qm guest cmd <id> get-fsinfo` and `get-osinfo`
 for a running VM, from the state's `guest_fsinfo` and `guest_osinfo` by VMID, which answer as Talos's agent does
 otherwise: no filesystem, and no OS name. The state file is replaced whole on every save, so that commands run at
-the same time, as just status runs them, never read one half written.
+the same time, as just status runs them, never read one half written. `sshd -T` and `pvesh get /access/tfa`, each
+user's second factors, follow the same host on 2027-01-02, from the state's `sshd` and `tfa`.
 
 apt-get reads the deb822 .sources files in $FAKE_PVE_SOURCES_DIR, the directory the role is given. `update`
 fails with 401 Unauthorized, as the real one does, when an enterprise.proxmox.com repository is still
@@ -132,6 +133,15 @@ DEBIAN = {"prometheus-node-exporter": "1.9.0-1"}
 UNITS = {"prometheus-node-exporter": "prometheus-node-exporter.service"}
 
 
+def tfa_entry(kind, **more):
+    """One of a user's second factors as Proxmox VE 9.2 lists it: never its secret, and a description for every kind but
+    the recovery keys. `enable` appears only when it is switched off (0)."""
+    described = {} if kind == "recovery" else {"description": "a phone"}
+    return {"id": "recovery" if kind == "recovery" else f"{kind}-1", "type": kind, "created": 1767225600} | (
+        described | more
+    )
+
+
 def fresh_state():
     return {
         "storage": [
@@ -150,6 +160,9 @@ def fresh_state():
         "inactive": [],
         "packages": json.loads(json.dumps(PACKAGES)),
         "apt_get_runs": 0,
+        # As this setup wants a host: SSH by key alone, and an authenticator app beside the recovery keys.
+        "sshd": {"PermitRootLogin": "without-password", "PasswordAuthentication": "no"},
+        "tfa": [{"userid": "root@pam", "entries": [tfa_entry("totp"), tfa_entry("recovery")]}],
     }
 
 
@@ -1128,7 +1141,12 @@ def get_task_status(state, node, upid, opts):
     return {"upid": upid, "type": "download", **task}
 
 
+def get_tfa(state, opts):
+    return state["tfa"]
+
+
 ROUTES = [
+    (re.compile(r"/access/tfa"), {"get": get_tfa}),
     (re.compile(r"/storage"), {"get": get_storage}),
     (re.compile(r"/cluster/resources"), {"get": get_cluster_resources}),
     (re.compile(r"/nodes/([^/]+)/rrddata"), {"get": get_node_rrddata}),
@@ -1361,6 +1379,26 @@ def systemctl(state, args):
     state["mutations"] += 1
 
 
+def sshd(state, args):
+    """`sshd -T`, every setting in force as OpenSSH 10.0 prints it, one "<name in small letters> <value>" a line: the
+    state's `sshd` over what Proxmox's installer leaves, which takes root's password."""
+    if args != ["-T"]:
+        fail(f"fake sshd: unsupported {args}")
+    defaults = {
+        "Port": "22",
+        "UsePAM": "yes",
+        "PermitRootLogin": "yes",
+        "PubkeyAuthentication": "yes",
+        "PasswordAuthentication": "yes",
+        "KbdInteractiveAuthentication": "no",
+        "X11Forwarding": "yes",
+        "Ciphers": "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com",
+        "Subsystem": "sftp /usr/lib/openssh/sftp-server",
+    }
+    for name, value in (defaults | state["sshd"]).items():
+        print(name.lower(), value)
+
+
 def hostname(state, args):
     if args != ["-s"]:
         fail(f"fake hostname: unsupported {args}")
@@ -1377,6 +1415,7 @@ def main():
             "qm": qm,
             "pvenode": pvenode,
             "hostname": hostname,
+            "sshd": sshd,
             "systemctl": systemctl,
             "apt-get": apt_get,
             "dpkg-query": dpkg_query,

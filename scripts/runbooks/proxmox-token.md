@@ -59,7 +59,7 @@ the token may not read something.
 
 | Privilege | Who needs it, for what |
 | --- | --- |
-| `Sys.Audit` | `just status`: the node's status and history, the backup jobs, the vzdump runs and their logs (another user's tasks need it on the node), and the node's figures in `/cluster/resources` |
+| `Sys.Audit` | `just status`: the node's status and history, the backup jobs, the vzdump runs and their logs (another user's tasks need it on the node), the node's figures in `/cluster/resources`, and which second factors `root@pam` has, by kind (on `/access/groups`) |
 | `VM.Audit` | `just status`: every VM's state, history and pending changes; `/cluster/resources` leaves out a VM the token lacks it for |
 | `VM.GuestAgent.Audit` | `just status`: Home Assistant's filesystems, OS and address, from its guest agent (Proxmox VE 9 moved these reads from `VM.Monitor`) |
 | `Datastore.Audit` | `just status`: each storage's use; `/cluster/resources` leaves out a storage the token lacks it for |

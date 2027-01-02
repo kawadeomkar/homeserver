@@ -102,6 +102,8 @@ status_commands:
     the project's Proxmox API token, made on the host (scripts/runbooks/proxmox-token.md), its secret in the vault as
     vault_proxmox_token_secret (just vault)
   reboot: reboot it at a quiet time
+  ssh_password: SSH by key alone (scripts/runbooks/tailscale.md, section 3)
+  two_factor: an authenticator app for root@pam (scripts/runbooks/tailscale.md, section 3)
   resume: just resume --only {names}
   talos_upgrade: just talos-upgrade --check, then just talos-upgrade
   credentials: just deploy kubernetes, which renews them

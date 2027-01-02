@@ -45,6 +45,7 @@ AMTOOL = ["--", "amtool", "alert", "query", "-o", "json", "--alertmanager.url=ht
         ["pvesh", "get", "/nodes/pve/storage/local-lvm/content", *JSON],
         ["pvesh", "get", "/nodes/pve/storage/homeserver-backup/content", "--content", "backup", *JSON],
         ["apt-get", "-q", "-s", "dist-upgrade"],
+        ["sshd", "-T"],
         *(
             [*KUBECTL, "get", kind, "-A", "-o", "json"]
             for kind in (
@@ -190,6 +191,11 @@ def test_reads_are_allowed(argv):
         ["tailscale", "up"],
         ["tailscale", "set", "--accept-dns=false"],
         ["git", "fetch", "https://github.com/example/homeserver.git", "refs/heads/main"],
+        # sshd's settings alone, never another file's, a key's or a server of its own.
+        ["sshd"],
+        ["sshd", "-T", "-f", "/root/sshd_config"],
+        ["sshd", "-G"],
+        ["pvesh", "get", "/access/tfa", *JSON],
         # Root's reads that the API with the token replaced: refused, so no later edit slips back to them.
         ["pvesh", "get", "/cluster/resources", *JSON],
         ["pvesh", "get", "/nodes/pve/status", *JSON],

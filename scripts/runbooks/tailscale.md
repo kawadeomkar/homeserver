@@ -145,10 +145,25 @@ In the admin console's DNS settings, add a nameserver: the router's LAN address,
 Unbound on the router then answers with the same wildcard record as at home. The queries reach it masqueraded to the
 Proxmox host's address, which its default access list already allows. Leave MagicDNS as it is.
 
-## 3. Two-factor authentication on Proxmox
+## 3. Signing in to the Proxmox host
 
-The Proxmox web UI is now one hop from every device the policy admits. Turn on two-factor authentication for
-`root@pam`: Datacenter → Permissions → Two Factor.
+Its web UI and its SSH are now one hop from every device the policy admits, and a fresh install takes root's password
+for both. `just status` lists what is left of this section as things to do.
+
+- **Two-factor for `root@pam`**, in the web UI, which shows the app its QR code: Datacenter → Permissions → Two
+  Factor → Add → TOTP. Add recovery keys too and keep them in the password manager; alone they are not enough, since
+  each works once. SSH is not affected.
+- **SSH by key alone.** Ansible's key must work already, which the first line checks before the second shuts the
+  password out. The third prints `permitrootlogin without-password`; `ssh -o PubkeyAuthentication=no <host>` may still
+  ask for the password, and refuses the right one too:
+
+  ```bash
+  ssh -o PasswordAuthentication=no <host> true && echo the key works
+  ssh <host> 'echo "PermitRootLogin prohibit-password" > /etc/ssh/sshd_config.d/10-root-by-key.conf && sshd -t && systemctl reload ssh'
+  ssh <host> 'sshd -T | grep -i permitrootlogin'
+  ```
+
+  A file in `sshd_config.d` wins over `sshd_config`, where the installer writes `PermitRootLogin yes`.
 
 ## 4. The auth key
 

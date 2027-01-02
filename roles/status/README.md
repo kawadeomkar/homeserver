@@ -13,8 +13,9 @@ Two entry points:
     and, where its guest agent reports them, its filesystems, OS and address), every other VM as Proxmox sees it (state,
     uptime, CPU now and over the last day, memory, its boot disk's size: another project's, or made by hand, drawn with
     a diamond for its dot and never a problem), each storage's use, the disk budget of `status_budget_storages`, the
-    upgrades apt would make (its last answer kept while nothing it depends on changes, below) and whether an upgrade
-    asked for a reboot, and the backups: each of `status_backup_jobs` against the host's job of that id (there, enabled,
+    upgrades apt would make (its last answer kept while nothing it depends on changes, below), whether an upgrade
+    asked for a reboot, whether its sshd takes root's password and root@pam signs in with more than a password (below),
+    and the backups: each of `status_backup_jobs` against the host's job of that id (there, enabled,
     writing to its storage, covering its VMs, and when it runs next), each VM's newest backup on its job's storage, and,
     from the logs of the newest runs that failed, which VMs failed and why. It reads in two steps. First, at once, the
     node's name (`hostname -s`, as Proxmox names its node), which the API's paths need, and when the VMs are shown which
@@ -168,7 +169,7 @@ exact forms on its read list (`READS` in `library/status_read.py`, each argument
 is never enough, since most tools also write or return secrets. The list: `pvesh get` of a storage's content and of
 its backups alone, the two lists Proxmox gives no read-only token (every other Proxmox read is the API's, below, and
 root's `pvesh` and `qm guest` forms of them are refused, so no later edit slips back to them), `apt-get -q -s
-dist-upgrade` (a simulation), `hostname -s`, `test -e`, `ls` of a directory named `qemu-server` alone (file names,
+dist-upgrade` (a simulation), `sshd -T` (the settings in its files, which hold no key), `hostname -s`, `test -e`, `ls` of a directory named `qemu-server` alone (file names,
 never a file's contents); `kubectl get` of nodes, pods, services, ingresses, persistentvolumes, kustomizations,
 helmreleases, fluxinstances, certificates and deployments (with `--show-managed-fields`), of one ConfigMap, and
 `--raw` of a node's kubelet statistics alone, `kubectl exec` of `amtool alert query` in Alertmanager's container
@@ -197,6 +198,19 @@ exists (`pveproxy-ssl.pem` where one is installed, else `pve-ssl.pem`), compared
 goes stale when Proxmox issues the certificate again and no CA is trusted. The token is made by hand, with a role of
 read privileges alone; `scripts/runbooks/proxmox-token.md` says which and why, and why **a storage's VM disks and its
 backups** stay `pvesh` reads, as root, in the same pass: Proxmox lists them only to a token that may change them.
+
+**How root signs in to the host**, which no role sets and a new host starts without: a thing to do each, with
+`scripts/runbooks/tailscale.md`'s section 3, never a problem.
+
+- SSH takes root's password: `PermitRootLogin yes`, which Proxmox's installer writes, with either way sshd has to ask
+  for one, since PAM's keyboard-interactive way asks for the same password. `sshd -T` prints the settings as sshd reads
+  them, `sshd_config.d` included, and leaves out what a `Match` block opens for some clients alone. It reads the files,
+  so a change no one has reloaded sshd for counts already, and a password shut out by `AuthenticationMethods` alone
+  still counts as taken.
+- `root@pam` has no second factor in Proxmox, or its recovery keys alone, each of which works once: when they run out
+  the web UI is shut, so an authenticator app or a security key is asked for beside them. Proxmox lists each factor's
+  kind, never its secret, and to a token without `Sys.Audit` on `/access/groups` its own user's alone: the answer is
+  then not judged, and the token's privilege is the problem (`PVE/API2/TFA.pm`).
 
 **What the token may not do is said, never mistaken for the host.** `status_read` marks a read that failed because of
 the token with `token` (missing: none, or not a token's shape, refused before anything is sent and never quoted, since
@@ -494,7 +508,7 @@ its mount in `status_cluster_volumes`.
 | `status_probe_apps` | `true` | Whether each host's play asks the addresses of the apps it found from this machine |
 | `status_probe_timeout` | `5` | Seconds each lookup and request may take |
 | `status_admin` | `[]` | report: the admin pages it lists, each `{name, url}`; `tailscale_node: true` marks the page the Proxmox host serves itself |
-| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `router`, `router_privileges`, `router_update`, `router_release`, `router_dhcp`, `router_backup`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`, `tailnet_policy`, `tailnet_policy_check`, `inventory`) |
+| `status_commands` | `{}` | report: the commands it suggests, by purpose (`upgrade`, `proxmox_token`, `pveproxy`, `reboot`, `ssh_password`, `two_factor`, `resume` with `{names}`, `talos_upgrade`, `credentials`, `allowlist`, `secrets`, `nas`, `nas_release`, `nas_network`, `nas_clock`, `nas_disk_heat`, `nas_disk_errors`, `nas_clients`, `time_machine`, `time_machine_quota`, `windows_backup`, `windows_backup_quota`, `router`, `router_privileges`, `router_update`, `router_release`, `router_dhcp`, `router_backup`, `backup`, `backup_target`, `etcd_snapshot`, `tailscale`, `tailscale_login`, `split_dns`, `tailnet_policy`, `tailnet_policy_check`, `inventory`) |
 
 ## In this repository
 
@@ -637,7 +651,10 @@ Without the filter, the sections are shown at the end, and the callback says so 
   a running one a thing to do; no backup, one older than the running revision, or one the router's history no longer
   holds (the restore or the acceptance); a source the inventory has no host for, each of the four, said so; a read that
   failed among the reads that failed; the setup line naming it; and
-  `test_just_status_shows_the_router_as_just_status_router_does`, the union rule for its section.
+  `test_just_status_shows_the_router_as_just_status_router_does`, the union rule for its section. Root's sign-in: each
+  pair of sshd's settings that takes its password or does not (`test_whether_sshd_takes_roots_password`), each kind of
+  second factor, one switched off and another user's (`test_root_pams_second_factor`), and neither judged when it was
+  not read (`test_a_sign_in_not_read_is_never_judged`).
 - `tests/unit/test_opnsense_status.py`: roles/opnsense's `opnsense_status`, against a scripted API built from
   `fake_opnsense.py`'s answers: the uptime in another language than English, the load, the last check's time read in
   the router's offset (5 h 45 m too), the updates counted by distinct name or by set, a failed check, the memory and
