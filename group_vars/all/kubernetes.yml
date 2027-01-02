@@ -94,7 +94,7 @@ kubernetes_power_order: >-
      + kubernetes_nodes | selectattr('role', 'equalto', 'controlplane') | map(attribute='vmid') | list }}
 
 # The app groups, each a namespace that the Flux Kustomization apps-<group> applies, in the order Homepage lists them
-# (group_vars/kubernetes/flux.yml). tests/policy/test_k8s.py checks them against k8s/clusters/*/apps.yaml.
+# (group_vars/kubernetes/flux.yml). tests/policy/test_k8s.py checks them against k8s/clusters/apps.yaml.
 kubernetes_app_groups: [media, nextcloud, photoprism, frigate, homepage]
 # The groups this host runs, in that order: every one, unless local.yml's kubernetes_apps names some. An empty list
 # runs the platform alone. A name that is no group is left out here and refused by kubernetes_settings_error.
