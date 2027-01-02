@@ -19,8 +19,9 @@ audit of the tree before the cluster was built.
       root. Then point `haos_url` at `homeassistant.lan.internal` if you want the name
 - [ ] A servers VLAN for the NAS, the Proxmox host and the nodes, which the IoT and Wi-Fi devices cannot reach: NFS
       with sec=sys trusts addresses, and the nightly VM backups on the NAS hold the cluster's keys and etcd
-      (CLAUDE.md, Landmines). Then narrow `kubernetes_ingress_allowed_range` to the clients' VLAN, and let the clients'
-      VLAN reach the NAS on tcp/445 for Time Machine and the PCs' backups: Bonjour stops at the VLAN's edge, so a Mac
+      (CLAUDE.md, Landmines). Then narrow `kubernetes_ingress_allowed_range` to the clients' VLAN, with the range of
+      every VLAN as `kubernetes_egress_denied_range` (`scripts/runbooks/first-run.md`), and let the clients' VLAN
+      reach the NAS on tcp/445 for Time Machine and the PCs' backups: Bonjour stops at the VLAN's edge, so a Mac
       then adds its disk by address (`smb://tm-<name>@<nas>/tm-<name>`), or the router repeats mDNS; a PC's Veeam job
       names the share by address or name already
 

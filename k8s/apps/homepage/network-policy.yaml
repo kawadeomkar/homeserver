@@ -1,10 +1,13 @@
 ---
 # Who may reach Homepage, and what it may reach. Talos's Flannel enforces it with kube-network-policies
 # (group_vars/kubernetes/talos.yml); each app namespace has one such policy (tests/policy/test_k8s.py).
-# In: Traefik (the ingress); nothing else in the cluster.
-# Out: anywhere but the NAS (EGRESS_DENIED_ADDRESS), whose NFS exports trust the node's address, which a pod's
-# traffic leaves the node with, and the Proxmox host (PROXMOX_ADDRESS), whose API and SSH answer the LAN; without a
-# NAS both name the host. Every pod in the cluster stays reachable, DNS included.
+# In: Traefik (the ingress), on the web port; nothing else in the cluster.
+# Out: the internet and every pod in the cluster, DNS included. Not the NAS (EGRESS_DENIED_ADDRESS), whose NFS exports
+# trust the node's address, which a pod's traffic leaves the node with, the Proxmox host (PROXMOX_ADDRESS), whose API
+# and SSH answer the LAN, the nodes, whose metrics ask for no login, by their addresses on the LAN or by those they have
+# in the pod network (POD_RANGE: a pod there is let through as a pod, by the rule's first line), or anything else on the
+# LAN (EGRESS_DENIED_RANGE). Without a NAS the first two are the same address, and so is the last while the LAN's range
+# is not set: a repeat is valid.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -20,6 +23,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: traefik
+      ports:
+        - {port: http, protocol: TCP}
   egress:
     - to:
         - namespaceSelector: {}
@@ -28,3 +33,7 @@ spec:
             except:
               - "${EGRESS_DENIED_ADDRESS}/32"
               - "${PROXMOX_ADDRESS}/32"
+              - "${CONTROL_PLANE_ADDRESS}/32"
+              - "${WORKER_ADDRESS}/32"
+              - "${POD_RANGE}"
+              - "${EGRESS_DENIED_RANGE}"

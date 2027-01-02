@@ -16,6 +16,7 @@ would (talos_lab.py's local_settings). Run, on the testing VM only: just test la
 pytest tests/integration/test_talos_lab.py --lab -x -v -s (and --lab-apps media,nextcloud for app groups)
 """
 
+import ipaddress
 import json
 import re
 import sys
@@ -49,6 +50,8 @@ BEHIND = {
 # What a new installation of an app says before its steps in scripts/runbooks/first-run.md, in place of a page: a fresh
 # SABnzbd refuses every host name not on its list, its own Ingress's too. Any other 403 may be Traefik's own refusal.
 BEFORE_FIRST_RUN = {"sabnzbd": ("403", "Hostname verification failed")}
+# Where the cluster's own images come from, by name, so a pod that reaches it has DNS too.
+INTERNET = "ghcr.io"
 BUSYBOX = re.search(
     r"image: (\S+/busybox:\S+@sha256:\w+)",
     (lab_vm.REPO / "k8s/infrastructure/storage/local/directories.yaml").read_text(),
@@ -101,6 +104,62 @@ class Lab:
         assert code in (0, 1), out
         return code == 0, took
 
+    def paths(self, *services):
+        """Where a pod may try to go, as {what: (address, port)}: the Proxmox host and a neighbour on the LAN, whose
+        stand-ins answer everyone, the nodes' metrics (kube-proxy's, which a run without monitoring has too), at the
+        address each node has on the LAN and at its own in the pod network, the Kubernetes API, the internet, and the
+        Services given."""
+        nodes, port = self.network.nodes, talos_lab.METRICS_PORT
+        api = self.station.kube_json("get", "service", "kubernetes", "-n", "default")["spec"]["clusterIP"]
+        # Flannel gives a node the first address of its pods' range, for its VXLAN device, and the bridge its pods are
+        # on the next; a node without a pod on the bridge has the first alone.
+        pods = {
+            node["metadata"]["name"]: ipaddress.ip_network(node["spec"]["podCIDR"])
+            for node in self.station.kube_json("get", "nodes")["items"]
+        }
+        return {
+            "the Proxmox host's metrics": (self.network.proxmox, port),
+            "the LAN": (self.network.gateway, port),
+            "the worker's metrics": (nodes[WORKER], 10249),
+            "the control plane's metrics": (nodes[CONTROLPLANE], 10249),
+            "the worker's metrics, by its pod network": (str(pods[WORKER][1]), 10249),
+            "the control plane's metrics, by its pod network": (str(pods[CONTROLPLANE][0]), 10249),
+            "the Kubernetes API": (api, 443),
+            "the internet": (INTERNET, 443),
+            **{
+                f"{service['metadata']['namespace']}/{service['metadata']['name']}:{port['port']}": (
+                    service["spec"]["clusterIP"],
+                    port["port"],
+                )
+                for service in services
+                for port in service["spec"]["ports"]
+            },
+        }
+
+    def reached_from(self, namespace, paths):
+        """What a pod of `namespace` connects to, each path tried once its policies apply: a pod's first seconds are
+        judged without them (k8s/CLAUDE.md)."""
+        self.probe_pod(namespace)
+        time.sleep(30)
+        seen = {what: self.reaches(namespace, *path) for what, path in paths.items()}
+        self.station.kubectl("delete", "pod", "lab-probe", "-n", namespace)
+        for what, (connected, took) in seen.items():
+            print(f"  {namespace} to {what}: {'connected' if connected else 'dropped'}, after {took:.1f} s")
+            assert connected or took >= 5, f"{what}: refused, not dropped"
+        return {what for what, (connected, _) in seen.items() if connected}
+
+    def namespace(self, name):
+        """The namespace `name`, made if it is not there; one that is being deleted is waited for first."""
+
+        def there():
+            selector = ("--field-selector", f"metadata.name={name}")
+            found = self.station.kube_json("get", "namespaces", *selector)["items"]
+            if not found:
+                self.station.kubectl("create", "namespace", name)
+            return found and found[0]["status"]["phase"] == "Active"
+
+        talos_lab.wait_for(f"namespace {name}", there, 120)
+
     def probe_pod(self, namespace):
         spec = {
             "securityContext": {"runAsNonRoot": True, "runAsUser": 1000, "seccompProfile": {"type": "RuntimeDefault"}},
@@ -120,10 +179,11 @@ class Lab:
             "metadata": {"name": "lab-probe", "namespace": namespace},
             "spec": spec,
         }
-        # A new namespace takes no pod until the controller manager, which a slow host restarts, has given it this.
+        # A new namespace takes no pod until the controller manager has given it this. A slow host restarts that one
+        # again and again, and the kubelet then waits up to five minutes before it starts it once more.
         account = ("get", "serviceaccount", "default", "-n", namespace)
         talos_lab.wait_for(
-            f"default service account in {namespace}", lambda: self.station.kubectl(*account, check=False)[0] == 0, 180
+            f"default service account in {namespace}", lambda: self.station.kubectl(*account, check=False)[0] == 0, 600
         )
         self.station.kubectl("apply", "-f", "-", stdin=json.dumps(pod))
         self.station.kubectl("wait", "--for=condition=Ready", "pod/lab-probe", "-n", namespace, "--timeout=180s")
@@ -258,14 +318,18 @@ def test_t3_networkpolicies_drop_what_no_rule_names(lab):
     lab.station.kubectl("delete", "networkpolicy", "lab-stranger", "-n", "homepage")
     talos_lab.wait_for("refusal without it", lambda: not lab.reaches("lab-stranger", homepage, 3000)[0], 60)
 
-    # Homepage's own policy keeps its pods off the Proxmox host, whose stand-in answers everyone else.
-    port = talos_lab.METRICS_PORT
-    denied, took = lab.reaches("homepage", lab.network.proxmox, port)
-    assert not denied and took >= 5
-    assert lab.reaches("homepage", lab.network.gateway, port)[0]
-    assert lab.reaches("lab-stranger", lab.network.proxmox, port)[0]
-    print(f"T3: Homepage's pods to the Proxmox host: dropped after {took:.1f} s; to its neighbour, connected")
+    # What each fence leaves open, beside a namespace without one, which reaches everything.
     lab.station.kubectl("delete", "pod", "lab-probe", "-n", "homepage")
+    lab.station.kubectl("delete", "pod", "lab-probe", "-n", "lab-stranger")
+    paths = lab.paths()
+    nodes = {what for what in paths if "'s metrics" in what and "Proxmox" not in what} | {"the Kubernetes API"}
+    wanted = {
+        "lab-stranger": set(paths),
+        "homepage": {"the internet"},
+        "traefik": {"the Kubernetes API"},
+        "monitoring": nodes | {"the internet"},
+    }
+    assert {namespace: lab.reached_from(namespace, paths) for namespace in wanted} == wanted
     lab.station.kubectl("delete", "namespace", "lab-stranger")
 
 
@@ -535,16 +599,28 @@ def test_t9_an_app_group_starts_answers_and_is_closed_to_strangers(lab, group):
         # A page, a redirect to one, or a request to log in: the app itself, not Traefik without one (404, 502, 503).
         assert code == 0 and verified == "0" and (new or status[0] in "23" or status == "401"), (host, answer[-500:])
 
-    # Nothing but Traefik, Homepage and the group reaches its Services; Frigate's second one is for the whole LAN.
-    kubectl("create", "namespace", "lab-stranger", check=False)  # there from the group before, if any
-    lab.probe_pod("lab-stranger")
+    # Nothing but the group, Traefik and Homepage reaches its Services, and Homepage the web pages alone, never a
+    # database; Frigate's second Service is for the whole LAN. Out, a group reaches the internet, and Frigate the LAN
+    # too, where its cameras are.
+    # Flux took Homepage out with its namespace, so the one a probe connects from is the lab's own, without the policy
+    # that says what Homepage may reach (T3): the group's own policy is what judges it here.
+    for namespace in ("lab-stranger", "homepage"):
+        lab.namespace(namespace)
     services = [s for s in kube_json("get", "services", "-n", group)["items"] if s["spec"]["type"] == "ClusterIP"]
     assert services
-    for service in services:
-        for port in service["spec"]["ports"]:
-            connected, took = lab.reaches("lab-stranger", service["spec"]["clusterIP"], port["port"])
-            print(f"T9: a stranger to {service['metadata']['name']}:{port['port']}: {connected}, after {took:.1f} s")
-            assert not connected and took >= 5
+    paths = lab.paths(*services)
+    own = {what for what in paths if what.startswith(f"{group}/")}
+    ports = {(s["metadata"]["name"], p["name"]): p["port"] for s in services for p in s["spec"]["ports"]}
+    backends = [
+        path["backend"]["service"] for i in ingresses for rule in i["spec"]["rules"] for path in rule["http"]["paths"]
+    ]
+    web = {f"{group}/{b['name']}:{ports[b['name'], b['port']['name']]}" for b in backends}
+    wanted = {
+        "lab-stranger": set(paths) - own,
+        "homepage": set(paths) - own | web,
+        group: {"the internet"} | ({"the LAN"} if group == "frigate" else own),
+    }
+    assert {namespace: lab.reached_from(namespace, paths) for namespace in wanted} == wanted
     memory = lab.station.talosctl(WORKER, "read", "/proc/meminfo")
     print("T9: the worker's", re.search(r"MemAvailable:.*", memory)[0])
     assert restarts(lab, group) == settled, "a container restarted after its group was ready"

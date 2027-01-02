@@ -17,6 +17,10 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
+    # No question to Traefik's own server whether a newer release exists, its one call to the internet, which
+    # network-policy.yaml drops: releases are bumped here.
+    global:
+      checkNewVersion: false
     # The image by its version and digest (k8s/CLAUDE.md): a chart bump changes both here too. The chart takes the pair
     # in tag, pulls by the digest and reads the version for its own checks.
     image:

@@ -144,9 +144,9 @@ What is easy to break wherever the change is; `docs/` (gitignored) holds the aud
   tailnet clients to the NAS's web UI (a Mac with a `tailnet_address` to its SMB too), but any proxy on the host itself
   connects unseen by the guard. Reload `tailnet-guard.service`; never restart it, which restarts Tailscale.
 - **The nodes' firewall drops what no rule lets in** (`group_vars/kubernetes/talos.yml`), and **NetworkPolicies are
-  enforced** (`k8s/CLAUDE.md`): a new port on a node, or a new path between pods or to the NAS, times out until a rule
-  names it. Try a changed node rule first with `talosctl apply-config --mode try`: one that closes 50000 locks the role
-  out of the node, leaving only its console in Proxmox and a reinstall.
+  enforced** (`k8s/CLAUDE.md`): a new port on a node, or a new path between pods, to the NAS or to the LAN, times out
+  until a rule names it. Try a changed node rule first with `talosctl apply-config --mode try`: one that closes 50000
+  locks the role out of the node, leaving only its console in Proxmox and a reinstall.
 
 ## Conventions
 

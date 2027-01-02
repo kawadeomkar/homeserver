@@ -23,8 +23,10 @@ without a kind, are not objects.
   volume, which would chown the whole volume at every start. No app container limits its CPU or memory, so a spike is
   neither throttled nor OOM-killed: a limit there asks only for a device (the iGPU).
 - No PodDisruptionBudget: with one node for the apps, it would only stop a drain.
-- Every app namespace has a NetworkPolicy over all its pods that limits who reaches them and keeps them from the one
-  hosts they must never reach (EGRESS_DENIED_ADDRESS, the NAS or the Proxmox host without one, and PROXMOX_ADDRESS).
+- Every app namespace has a NetworkPolicy over all its pods that limits who reaches them, Traefik and Homepage on
+  nothing but web ports, and keeps them from the hosts they must never reach (EGRESS_DENIED_ADDRESS, the NAS or the
+  Proxmox host without one, and PROXMOX_ADDRESS), the nodes and, Frigate aside, the LAN (EGRESS_DENIED_RANGE).
+- Nothing of Traefik's or monitoring's reaches those hosts or the LAN either, bar Prometheus the Proxmox host's metrics.
 - No service account outside kube-system and flux-system may read Secrets in every namespace, flux-system's age key
   among them, bar the few listed below; in what the charts render too.
 - Every Secret is SOPS-encrypted.
@@ -1029,15 +1031,22 @@ def test_apps_are_labelled_by_name():
     assert wrong == []
 
 
-# The hosts no app pod may reach: the NAS (the Proxmox host without one), and the Proxmox host.
-DENIED_EGRESS = ("${EGRESS_DENIED_ADDRESS}/32", "${PROXMOX_ADDRESS}/32")
+# What no pod of an app may reach: the NAS (the Proxmox host without one), the Proxmox host, the nodes and the LAN.
+DENIED_HOSTS = {"${EGRESS_DENIED_ADDRESS}/32", "${PROXMOX_ADDRESS}/32"}
+NODES = {"${CONTROL_PLANE_ADDRESS}/32", "${WORKER_ADDRESS}/32"}
+# Each node has addresses in the pod network too, where no pod is behind them; a pod is let through as a pod.
+DENIED_NODES = NODES | {"${POD_RANGE}"}
+DENIED_LAN = {"${EGRESS_DENIED_RANGE}"}
+# Its cameras are on the LAN, at addresses the repository does not know.
+LAN_APPS = {"frigate"}
 
 
 def test_app_namespaces_are_fenced():
     """Each app namespace has a NetworkPolicy over every pod in it, for traffic in and out: in, its ingress rules name
-    who may connect (an app namespace never takes the whole cluster); out, any address wide enough to cover the NAS
-    and the Proxmox host leaves both out: the NAS's NFS exports trust the node's address, which pods' traffic leaves
-    with, and the host's API and SSH answer the LAN."""
+    who may connect (an app namespace never takes the whole cluster); out, the one range of addresses is every address
+    but the NAS, the Proxmox host, the nodes and the LAN: the NAS's NFS exports trust the node's address, which pods'
+    traffic leaves with, the host's API and SSH answer the LAN, the nodes' metrics ask for no login, and an app that
+    runs someone else's code must not reach the router or Home Assistant."""
     if not APPS.is_dir():
         pytest.skip("no apps under k8s/apps/ yet")
     app_namespaces = {obj["metadata"]["name"] for path, obj in of_kind("Namespace") if path.is_relative_to("k8s/apps")}
@@ -1047,20 +1056,89 @@ def test_app_namespaces_are_fenced():
         spec = obj["spec"]
         if namespace(obj) not in app_namespaces:
             continue
+        denied = DENIED_HOSTS | DENIED_NODES | (set() if namespace(obj) in LAN_APPS else DENIED_LAN)
         if spec.get("podSelector") == {} and {"Ingress", "Egress"} <= set(spec.get("policyTypes") or []):
             fenced.add(namespace(obj))
         for rule in spec.get("ingress") or []:
             if not rule.get("from"):
                 wrong.append(f"{label(obj)}: an ingress rule without from admits every pod and address")
+            # A range of addresses admits pods in it too; Frigate's is for its streams, which the whole LAN watches.
+            if namespace(obj) not in LAN_APPS and any("ipBlock" in peer for peer in rule.get("from") or []):
+                wrong.append(f"{label(obj)}: an ingress rule admits a range of addresses, the pods in it included")
         for rule in spec.get("egress") or []:
             for peer in rule.get("to") or [{}]:
-                block = peer.get("ipBlock")
-                if peer == {} or (
-                    block and not set(DENIED_EGRESS) <= set(block.get("except") or []) and block["cidr"].endswith("/0")
-                ):
-                    wrong.append(f"{label(obj)}: egress reaches {' or '.join(DENIED_EGRESS)}")
+                block = peer.get("ipBlock") or {"cidr": "0.0.0.0/0", "except": denied if peer else ()}
+                open_to = denied - set(block.get("except") or [])
+                if open_to or block["cidr"] != "0.0.0.0/0":
+                    wrong.append(f"{label(obj)}: egress to {block['cidr']} reaches {sorted(open_to) or 'one of them'}")
     assert sorted(app_namespaces - fenced) == [], "these app namespaces have no NetworkPolicy over all their pods"
     assert wrong == []
+
+
+def test_traefik_and_homepage_reach_web_ports_alone():
+    """Homepage has no login and answers the LAN, so it reaches what its tiles ask, each app's web page, and never a
+    database or an API without one; Traefik the same. Each policy admits the two, and on exactly the ports the
+    namespace's Ingresses lead to, each by the name a container behind its Service gives it."""
+    services = {(namespace(obj), obj["metadata"]["name"]): obj["spec"] for _, obj in of_kind("Service")}
+    templates = [(namespace(obj), obj["spec"]["template"]) for _, obj in of_kind("Deployment")]
+    web, wrong = {}, []
+    for path, obj in of_kind("Ingress"):
+        for rule in obj["spec"]["rules"] if path.is_relative_to("k8s/apps") else []:
+            for backend in (p["backend"]["service"] for p in rule["http"]["paths"]):
+                service = services[namespace(obj), backend["name"]]
+                port = next(
+                    p for p in service["ports"] if backend["port"] in ({"name": p.get("name")}, {"number": p["port"]})
+                )
+                web.setdefault(namespace(obj), set()).add(port["targetPort"])
+                names = {
+                    given.get("name")
+                    for where, pod in templates
+                    if where == namespace(obj) and service["selector"].items() <= pod["metadata"]["labels"].items()
+                    for container in pod["spec"]["containers"]
+                    for given in container.get("ports") or []
+                }
+                if port["targetPort"] not in names:
+                    wrong.append(f"Service {namespace(obj)}/{backend['name']}: no container names {port['targetPort']}")
+    assert len(web) >= 5, "the apps' Ingresses were not found"
+    admitted = {}
+    for _, obj in of_kind("NetworkPolicy"):
+        for rule in obj["spec"].get("ingress") or [] if namespace(obj) in web else []:
+            for peer in rule["from"]:
+                if "namespaceSelector" in peer:
+                    source = peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+                    given = {port.get("port") for port in rule.get("ports") or [{}]}
+                    admitted.setdefault((namespace(obj), source), set()).update(given)
+    wanted = {(app, source): ports for app, ports in web.items() for source in {"traefik", "homepage"} - {app}}
+    assert wrong == [] and admitted == wanted
+
+
+def test_traefik_and_monitoring_are_kept_off_the_lan():
+    """Traefik parses what every device sends it before its allowlist refuses one, and Grafana answers the LAN, so each
+    has a policy for what all its pods may reach: Traefik the pods it routes to and the Kubernetes API; monitoring the
+    pods, the nodes and the internet, never the NAS or the LAN beyond the nodes, and the Proxmox host for Prometheus and
+    its node exporter's port alone."""
+    out = {}
+    for _, obj in of_kind("NetworkPolicy"):
+        spec = obj["spec"]
+        if namespace(obj) not in ("traefik", "monitoring") or "Egress" not in spec["policyTypes"]:
+            continue
+        reached = out.setdefault((obj["metadata"]["name"], str(spec["podSelector"].get("matchLabels"))), set())
+        for rule in spec["egress"]:
+            ports = ",".join(f"{port['port']}/{port['protocol']}" for port in rule.get("ports") or []) or "any"
+            for peer in rule.get("to") or [{}]:
+                block = peer.get("ipBlock") or {"cidr": "every pod" if peer == {"namespaceSelector": {}} else str(peer)}
+                reached.add((block["cidr"], ports, *sorted(block.get("except") or [])))
+    assert out == {
+        ("traefik", "None"): {("every pod", "any"), ("${CONTROL_PLANE_ADDRESS}/32", "6443/TCP")},
+        ("monitoring-egress", "None"): {
+            ("every pod", "any"),
+            ("0.0.0.0/0", "any", *sorted(DENIED_HOSTS | DENIED_LAN)),
+            *((node, "any") for node in NODES),
+        },
+        ("prometheus-host-metrics", "{'app.kubernetes.io/name': 'prometheus'}"): {
+            ("${PROXMOX_ADDRESS}/32", "9100/TCP")
+        },
+    }
 
 
 def test_network_policies_are_enforced():

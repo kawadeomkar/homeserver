@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fake_kubectl  # noqa: E402
 import fake_pve  # noqa: E402
+import fake_talos  # noqa: E402
 import fake_truenas  # noqa: E402
 
 RECAP = re.compile(r"^(\S+)\s+:\s+ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)", re.MULTILINE)
@@ -2881,6 +2882,8 @@ def flux_vars(tmp_path, operator_releases, nas=True, **more):
         "flux_bootstrap_operator_url": operator_releases,
         "flux_bootstrap_operator_sha256": hashlib.sha256(operator_release("v0.61.0")).hexdigest(),
         "flux_bootstrap_operator_digest": OPERATOR_DIGEST,
+        # What roles/talos learns from talosctl before this role runs.
+        "talos_pod_subnets": [fake_talos.FAKE_POD_SUBNET],
     }
     if not nas:
         sizes = {"cores": 4, "memory_mib": 12288, "system_disk_gib": 32, "data_disk_gib": 50, "media_disk_gib": 100}
@@ -2959,6 +2962,8 @@ def test_flux_bootstrap(tmp_path, operator_releases, nas):
         assert {k: settings[k] for k in media} == media and "NAS_ADDRESS" not in settings
         assert settings["EGRESS_DENIED_ADDRESS"] == PROXMOX_ADDRESS
     assert settings["PROXMOX_ADDRESS"] == PROXMOX_ADDRESS
+    assert settings["POD_RANGE"] == fake_talos.FAKE_POD_SUBNET
+    assert [settings["CONTROL_PLANE_ADDRESS"], settings["WORKER_ADDRESS"]] == list(NODE_ADDRESSES.values())
     secret = objects["Secret/flux-system/sops-age"]["data"]["age.agekey"]
     assert AGE_KEY in base64.b64decode(secret).decode()
 

@@ -133,6 +133,17 @@ kubernetes_ephemeral_disks_gib: >-
   {%- endfor -%}
   {{ out | sum }}
 
+# What no app but Frigate may connect to, and nothing of monitoring's, besides the NAS, the Proxmox host and the nodes:
+# one IPv4 range, the LAN's. null, the range Traefik serves (kubernetes_ingress_allowed_range), so the apps are kept off
+# the LAN from the moment the LAN can reach them. Another one, such as a range that covers every VLAN, or "" for none
+# goes in local.yml, read after this file so its value wins; just init never asks for it (scripts/runbooks/first-run.md,
+# "Opening the LAN").
+kubernetes_egress_denied_range: null
+# The same with null worked out: EGRESS_DENIED_RANGE (group_vars/kubernetes/flux.yml).
+kubernetes_egress_denied: >-
+  {{ (kubernetes_ingress_allowed_range | default('', true) if kubernetes_egress_denied_range is none
+      else kubernetes_egress_denied_range) | string | trim }}
+
 # Problems with the Kubernetes section of local.yml, one message each, naming the variable to change; the messages say
 # what is refused. Every playbook that reads kubernetes_present, the NAS's and the Proxmox host's too, asserts that the
 # list is empty before its roles.
@@ -296,9 +307,44 @@ kubernetes_settings_error: >-
   {%-     endif -%}
   {%-   endif -%}
   {%-   set allowed = kubernetes_ingress_allowed_range | default('', true) | string | trim -%}
-  {%-   if allowed and allowed is not match('^' ~ octet ~ '(\\.' ~ octet ~ '){3}/([0-2]?\\d|3[0-2])$') -%}
+  {%-   set cidr = '^' ~ octet ~ '(\\.' ~ octet ~ '){3}/([0-2]?\\d|3[0-2])$' -%}
+  {%-   if allowed and allowed is not match(cidr) -%}
   {%-     set _ = out.append("kubernetes_ingress_allowed_range must be one IPv4 range in CIDR form, such as your LAN's "
                              ~ '192.0.2.0/24: the clients Traefik serves.') -%}
+  {%-   endif -%}
+  {#-   The range the apps are kept off goes into NetworkPolicies, where Kubernetes takes one only by its first address
+        and without leading zeros; one wider than /8 would take much of the internet from the apps too. The clients'
+        range stands in for it only while it holds the Proxmox host and the nodes: one narrowed to a device or a VLAN
+        would open the rest of the LAN to the apps without a word. A clients' range that is none is refused above, not
+        twice. -#}
+  {%-   set own = kubernetes_egress_denied_range is not none -%}
+  {%-   set denied = kubernetes_egress_denied -%}
+  {%-   if denied is match(cidr) -%}
+  {%-     set prefix = denied.split('/')[1] | int -%}
+  {%-     set size = 2 ** (32 - prefix) -%}
+  {%-     set numbers, left_out = [], [] -%}
+  {%-     for ip in [denied.split('/')[0], pve] + node_ips if ip is match(ipv4) -%}
+  {%-       set octets = ip.split('.') | map('int') | list -%}
+  {%-       set _ = numbers.append(((octets[0] * 256 + octets[1]) * 256 + octets[2]) * 256 + octets[3]) -%}
+  {%-       if numbers[-1] // size != numbers[0] // size -%}{%- set _ = left_out.append(ip) -%}{%- endif -%}
+  {%-     endfor -%}
+  {%-     set plain = denied.split('/')[0].split('.') | map('int') | join('.') ~ '/' ~ prefix -%}
+  {%-     if prefix < 8 or numbers[0] % size or denied != plain -%}
+  {%-       set _ = out.append("The apps' NetworkPolicies cannot keep them off " ~ denied ~ ', which is '
+                               ~ ('kubernetes_egress_denied_range' if own
+                                  else 'kubernetes_ingress_allowed_range, while kubernetes_egress_denied_range is not set')
+                               ~ ": set kubernetes_egress_denied_range to your LAN's range, by its first address, such as "
+                               ~ '192.0.2.0/24, /8 or narrower, or to "" to let them reach the LAN.') -%}
+  {%-     elif left_out and not own -%}
+  {%-       set _ = out.append('kubernetes_ingress_allowed_range, ' ~ denied ~ ', leaves out ' ~ left_out | join(', ')
+                               ~ ', the Proxmox host or a node, so it is not your whole LAN, and the apps, which are kept '
+                               ~ 'off the same range, could reach the rest: set kubernetes_egress_denied_range to your '
+                               ~ "LAN's range, by its first address, such as 192.0.2.0/24, or to "
+                               ~ '"" to let them reach the LAN.') -%}
+  {%-     endif -%}
+  {%-   elif denied and own -%}
+  {%-     set _ = out.append('kubernetes_egress_denied_range must be one IPv4 range in CIDR form, such as your LAN\'s '
+                             ~ '192.0.2.0/24, the addresses the apps are kept off, or "" to let them reach the LAN.') -%}
   {%-   endif -%}
   {%-   if kubernetes_api_sans | default([], true) is string -%}
   {%-     set _ = out.append('kubernetes_api_sans must be a list of names, not a string.') -%}
