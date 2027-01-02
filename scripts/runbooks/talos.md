@@ -87,9 +87,9 @@ manager, since `roles/talos` renders from the bundle and refuses credentials of 
 That covers credentials copied off the machine. A lost workstation holds the bundle itself, every key of the
 cluster (etcd's encryption key and the service account key among them), which no rotation replaces: rebuild the
 cluster with a new bundle (`talosctl gen secrets`, then the first build above), and treat the age key, `.vault_pass`, the
-TrueNAS API key and the Proxmox host's SSH key as lost too: make a new age key and Secrets
-(`k8s/README-secrets.md`), re-key the vault, make a new API key through the role, and remove the old SSH key from
-the host.
+TrueNAS API key and the Proxmox host's SSH key as lost too: rotate the age key with every Secret
+(`k8s/README-secrets.md`, "Rotating the age key"), re-key the vault, make a new API key through the role, and remove
+the old SSH key from the host.
 
 ## Configuration changes
 
