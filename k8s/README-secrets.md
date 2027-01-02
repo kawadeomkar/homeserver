@@ -103,3 +103,109 @@ whole Flux Kustomization, every app of the group, and nothing else.
   `{FRIGATE_<NAME>}` in camera inputs and go2rtc streams from these variables. `FRIGATE_RTSP_PASSWORD` guards the
   restreams `frigate-rtsp` publishes on the LAN (`rtsp://admin:<password>@<LB_FRIGATE_IP>:8554/<camera>`): without
   it, any device on the network could watch every camera, so Frigate does not start until it is set.
+
+## Rotating the age key
+
+For when someone else may have read the key: its file, its copy, or the cluster's `flux-system/sops-age`, which the
+VM backups hold too. The old ciphertext stays in this public repository's history, where the old key opens it for
+good, so a new key alone closes nothing: every value is made anew, the CA's among them.
+
+1. **A new key, the old one kept beside it until step 7.** Put the public half it prints in `.sops.yaml`, in place of
+   the old one, and the new file in the password manager.
+
+   ```bash
+   cd ~/.config/sops/age && mv homeserver.agekey homeserver-old.agekey
+   age-keygen -o homeserver.agekey && chmod 600 homeserver.agekey && age-keygen -y homeserver.agekey
+   ```
+
+2. **Every Secret made anew, and a new CA** (`scripts/runbooks/tls.md`, "Making a new CA"): `git ls-files
+   'k8s/**/*.sops.yaml'` lists the files. Never by `sops updatekeys`, nor by `sops <file>` alone: both keep the data key
+   the file's values are encrypted with, which the old age key opens in the git history, so the new values would be as
+   readable as the old. `tests/policy/test_k8s.py` fails while a file names the old key, and cannot see that.
+
+   The databases' and PhotoPrism's are made by the commands above, and FileBrowser's by:
+
+   ```bash
+   file=k8s/apps/media/filebrowser.sops.yaml
+   kubectl create secret generic filebrowser -n media --dry-run=client -o yaml \
+     --from-literal=FILEBROWSER_ADMIN_PASSWORD="$(openssl rand -base64 24)" \
+     --from-literal=FILEBROWSER_JWT_TOKEN_SECRET="$(openssl rand -base64 48)" \
+     | kubectl label --local -f - app.kubernetes.io/name=filebrowser -o yaml \
+     | sops --encrypt --input-type yaml --output-type yaml --filename-override "$file" /dev/stdin > "$file"
+   ```
+
+   Frigate's keeps its hosts and names: this encrypts it under a new data key, and then `sops` opens it for the new
+   passwords, each in base64 (`openssl rand -hex 16 | tr -d '\n' | base64` makes one). Only choose the cameras' and the
+   MQTT broker's here; the devices get them in step 6.
+
+   ```bash
+   file=k8s/apps/frigate/frigate.sops.yaml
+   git show HEAD:"$file" | SOPS_AGE_KEY_FILE=~/.config/sops/age/homeserver-old.agekey \
+       sops -d --input-type yaml --output-type yaml /dev/stdin \
+     | sops --encrypt --input-type yaml --output-type yaml --filename-override "$file" /dev/stdin > "$file"
+   sops "$file"
+   ```
+
+3. **Merge, then `just deploy kubernetes` at once**, which replaces `sops-age`. Between the two Flux cannot decrypt: it
+   reports those Kustomizations as not ready and leaves what runs alone. It tries again within ten minutes; go on once
+   `kubectl get kustomizations -n flux-system` shows every one ready at the merge's commit.
+4. **The databases' passwords.** MariaDB reads its Secret only when it first makes its data directory, and Nextcloud
+   keeps the password in its own configuration, so each is told. In bash; no password reaches the screen:
+
+   ```bash
+   new() { kubectl get secret -n "$1" "$2" -o jsonpath="{.data.$3}" | base64 -d; }   # a value of the new Secret
+   alter() { printf "ALTER USER '%s'@'%s' IDENTIFIED BY '%s';\n" "$1" "$2" "$(new "$3" "$3-db" "$4")"; }
+
+   { new nextcloud nextcloud-db MYSQL_PASSWORD; echo; } | kubectl exec -i -n nextcloud deploy/nextcloud -- \
+     sh -c 'read -r password; occ config:system:set dbpassword --value="$password"'
+   { alter nextcloud % nextcloud MYSQL_PASSWORD; alter root % nextcloud MYSQL_ROOT_PASSWORD; } \
+     | kubectl exec -i -n nextcloud deploy/nextcloud-db -- mariadb -uroot
+
+   { alter photoprism % photoprism MYSQL_PASSWORD; alter root % photoprism MYSQL_ROOT_PASSWORD
+     alter root localhost photoprism MYSQL_ROOT_PASSWORD; } \
+     | kubectl exec -i -n photoprism deploy/photoprism-db -- \
+       sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mariadb -uroot'
+   ```
+
+   Inside its own pod, Nextcloud's database lets root in without a password, as its image sets it up. PhotoPrism's asks
+   for the old one, which the pod still has in its environment from when it started. "Access denied" on a second run
+   means that the first one worked. On the first it means that the pod has restarted since step 3: read the old one with
+   the old key, then, and give it in place of `$MYSQL_ROOT_PASSWORD`:
+
+   ```bash
+   git show <commit before the rotation>:k8s/apps/photoprism/photoprism-db.sops.yaml \
+     | SOPS_AGE_KEY_FILE=~/.config/sops/age/homeserver-old.agekey \
+       sops -d --input-type yaml --output-type yaml --extract '["data"]["MYSQL_ROOT_PASSWORD"]' /dev/stdin | base64 -d
+   ```
+
+5. **Restart what reads its Secret as it starts**, then PhotoPrism's admin password, which its Secret gives only to a
+   new library: type the new Secret's (read it as above). FileBrowser takes its admin password anew at every start, and
+   its new token secret signs everyone out.
+
+   ```bash
+   kubectl rollout restart -n nextcloud deploy/nextcloud-db deploy/nextcloud
+   kubectl rollout restart -n media deploy/filebrowser
+   kubectl rollout restart -n photoprism deploy/photoprism-db deploy/photoprism
+   kubectl rollout status -n photoprism deploy/photoprism-db && kubectl rollout status -n photoprism deploy/photoprism \
+     && kubectl exec -it -n photoprism deploy/photoprism -- photoprism passwd admin
+   ```
+
+6. **The cameras and the MQTT broker**: set the new passwords on the devices, then at once `kubectl rollout restart -n
+   frigate deploy/frigate`, which has the old ones until then and records nothing from a device that has changed.
+   Whatever plays Frigate's restreams needs `FRIGATE_RTSP_PASSWORD`'s new value.
+7. **The new CA on every device, and the old one off it**: whoever holds the old CA's key can still sign any name under
+   the domain for a device that trusts it. cert-manager signs nothing anew for a changed CA, so first delete the
+   certificate; both lines after it must print the same fingerprint before a device gets the new CA
+   (`scripts/runbooks/tls.md`):
+
+   ```bash
+   kubectl delete secret -n traefik wildcard-tls && sleep 30
+   kubectl get secret -n traefik wildcard-tls -o jsonpath='{.data.ca\.crt}' | base64 -d \
+     | openssl x509 -noout -fingerprint -sha256
+   sops -d --extract '["data"]["tls.crt"]' k8s/infrastructure/tls/homeserver-ca.sops.yaml | base64 -d \
+     | openssl x509 -noout -fingerprint -sha256
+   ```
+
+8. **The old key**: delete `homeserver-old.agekey`, and its copy in the password manager once the last VM backup from
+   before the rotation is gone, four weeks with this repo's backup job. A worker restored from one has the databases'
+   old passwords, so steps 4 and 5 are done again, PhotoPrism's with the old root password.

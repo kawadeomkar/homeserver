@@ -8,7 +8,8 @@ configuration and the database are on local volumes.
 
 1. The database's Secret, `nextcloud/nextcloud-db`, is committed (`nextcloud-db.sops.yaml`). A fork makes its own
    before the first start (`k8s/README-secrets.md`). Never make it anew once MariaDB has started: MariaDB keeps
-   the passwords it first started with, and Nextcloud would then hold the other.
+   the passwords it first started with, and Nextcloud would then hold the other. To change them, tell both
+   (`k8s/README-secrets.md`, "Rotating the age key", step 4).
 2. Through a port forward, before the LAN can reach it (`scripts/runbooks/first-run.md`:
    `kubectl -n nextcloud port-forward svc/nextcloud 8080:80`, then http://localhost:8080), run the setup wizard: an
    admin account of your choosing, and the database **MySQL/MariaDB** with the user, password and database name
