@@ -86,72 +86,31 @@ talos_firewall_nodes_and_pods: >-
   {%- for subnet in talos_pod_subnets | default([]) -%}{%- set _ = out.append({'subnet': subnet}) -%}{%- endfor -%}
   {{ out }}
 talos_firewall_controlplane: [{subnet: "{{ kubernetes_node_addresses[kubernetes_controlplane.name] | trim }}/32"}]
-talos_patches_firewall_common:
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkDefaultActionConfig
-    ingress: block
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: talos-api
-    portSelector: {ports: [50000], protocol: tcp}
-    ingress: {{ talos_firewall_anywhere | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: kubelet
-    portSelector: {ports: [10250], protocol: tcp}
-    ingress: {{ talos_firewall_nodes_and_pods | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: node-metrics
-    portSelector: {ports: [9100, 10249], protocol: tcp}
-    ingress: {{ talos_firewall_nodes_and_pods | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: flannel-vxlan
-    portSelector: {ports: [4789], protocol: udp}
-    ingress: {{ talos_firewall_nodes | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: metallb-memberlist-tcp
-    portSelector: {ports: [7946], protocol: tcp}
-    ingress: {{ talos_firewall_nodes | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: metallb-memberlist-udp
-    portSelector: {ports: [7946], protocol: udp}
-    ingress: {{ talos_firewall_nodes | to_json }}
-talos_patches_firewall_controlplane:
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: kubernetes-api
-    portSelector: {ports: [6443], protocol: tcp}
-    ingress: {{ talos_firewall_anywhere | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: trustd
-    portSelector: {ports: [50001], protocol: tcp}
-    ingress: {{ talos_firewall_nodes | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: etcd
-    portSelector: {ports: [2379-2380], protocol: tcp}
-    ingress: {{ talos_firewall_controlplane | to_json }}
-  - |
-    apiVersion: v1alpha1
-    kind: NetworkRuleConfig
-    name: controlplane-metrics
+# Every node's rules, then the control plane's own, each a NetworkRuleConfig.
+talos_firewall_rules_common:
+  - {name: talos-api, portSelector: {ports: [50000], protocol: tcp}, ingress: "{{ talos_firewall_anywhere }}"}
+  - {name: kubelet, portSelector: {ports: [10250], protocol: tcp}, ingress: "{{ talos_firewall_nodes_and_pods }}"}
+  - {name: node-metrics, portSelector: {ports: [9100, 10249], protocol: tcp}, ingress: "{{ talos_firewall_nodes_and_pods }}"}
+  - {name: flannel-vxlan, portSelector: {ports: [4789], protocol: udp}, ingress: "{{ talos_firewall_nodes }}"}
+  - {name: metallb-memberlist-tcp, portSelector: {ports: [7946], protocol: tcp}, ingress: "{{ talos_firewall_nodes }}"}
+  - {name: metallb-memberlist-udp, portSelector: {ports: [7946], protocol: udp}, ingress: "{{ talos_firewall_nodes }}"}
+talos_firewall_rules_controlplane:
+  - {name: kubernetes-api, portSelector: {ports: [6443], protocol: tcp}, ingress: "{{ talos_firewall_anywhere }}"}
+  - {name: trustd, portSelector: {ports: [50001], protocol: tcp}, ingress: "{{ talos_firewall_nodes }}"}
+  - {name: etcd, portSelector: {ports: [2379-2380], protocol: tcp}, ingress: "{{ talos_firewall_controlplane }}"}
+  - name: controlplane-metrics
     portSelector: {ports: [2381, 10257, 10259], protocol: tcp}
-    ingress: {{ talos_firewall_nodes_and_pods | to_json }}
+    ingress: "{{ talos_firewall_nodes_and_pods }}"
+talos_firewall_rule: {apiVersion: v1alpha1, kind: NetworkRuleConfig}
+talos_patch_firewall_block: |
+  apiVersion: v1alpha1
+  kind: NetworkDefaultActionConfig
+  ingress: block
+talos_patches_firewall_common: >-
+  {{ [talos_patch_firewall_block]
+     + talos_firewall_rules_common | map('combine', talos_firewall_rule) | map('to_json') | list }}
+talos_patches_firewall_controlplane: >-
+  {{ talos_firewall_rules_controlplane | map('combine', talos_firewall_rule) | map('to_json') | list }}
 # The control plane's components serve their metrics beyond localhost, for kube-prometheus-stack. Set before the
 # first build: etcd reads its settings only when it starts, so a later change waits for a restart of etcd by hand.
 # Flannel runs with its network policy agent. The control plane keeps Talos's taint and the label that keeps load

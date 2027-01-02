@@ -301,11 +301,7 @@
     # ---------------------------------------------------------------------------------- health and access ---
     - name: Wait for the cluster to be healthy
       ansible.builtin.command:
-        argv: >-
-          {{ ['talosctl', '--talosconfig', talos_workspace ~ '/talosconfig', '-e', talos_controlplane.address,
-              '-n', talos_controlplane.address, 'health', '--wait-timeout', talos_health_timeout,
-              '--control-plane-nodes', talos_controlplane.address]
-             + (['--worker-nodes', talos_workers | map(attribute='address') | join(',')] if talos_workers else []) }}
+        argv: "{{ talos_health }}"
       changed_when: false
       when: not ansible_check_mode
 
@@ -357,18 +353,7 @@
 
     - name: Fetch a kubeconfig, or renew one that expires soon
       ansible.builtin.command:
-        argv:
-          - talosctl
-          - --talosconfig
-          - "{{ talos_workspace }}/talosconfig"
-          - -e
-          - "{{ talos_controlplane.address }}"
-          - -n
-          - "{{ talos_controlplane.address }}"
-          - kubeconfig
-          - "{{ talos_config_dir }}/kubeconfig"
-          - --merge=false
-          - --force
+        argv: [talosctl, --talosconfig, "{{ talos_workspace }}/talosconfig", kubeconfig, "{{ talos_config_dir }}/kubeconfig", --merge=false, --force]
       changed_when: true
       when: not talos_kubeconfig_file.stat.exists or talos_kubeconfig_cert.rc != 0
 

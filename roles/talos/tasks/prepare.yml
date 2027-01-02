@@ -191,9 +191,15 @@
   changed_when: false
   check_mode: false
 
+# The talosconfig made there below names the control plane as its endpoint and node, so a command for the control
+# plane alone gives neither -e nor -n.
 - name: prepare | Use it
   ansible.builtin.set_fact:
     talos_workspace: "{{ talos_scratch.path }}"
+    talos_health: >-
+      {{ ['talosctl', '--talosconfig', talos_scratch.path ~ '/talosconfig', 'health',
+          '--wait-timeout', talos_health_timeout, '--control-plane-nodes', talos_controlplane.address]
+         + (['--worker-nodes', talos_workers | map(attribute='address') | join(',')] if talos_workers else []) }}
 
 # A run is removed by its own block's always, which an interrupted run (Ctrl-C, a lost terminal) never reaches,
 # leaving a copy of the secrets bundle behind. Any such directory a day old is an earlier run's: removed here.

@@ -13,17 +13,7 @@
 
 - name: snapshot | Take an etcd snapshot
   ansible.builtin.command:
-    argv:
-      - talosctl
-      - --talosconfig
-      - "{{ talos_workspace }}/talosconfig"
-      - -e
-      - "{{ talos_controlplane.address }}"
-      - -n
-      - "{{ talos_controlplane.address }}"
-      - etcd
-      - snapshot
-      - "{{ talos_snapshot_file }}"
+    argv: [talosctl, --talosconfig, "{{ talos_workspace }}/talosconfig", etcd, snapshot, "{{ talos_snapshot_file }}"]
   changed_when: true
 
 - name: snapshot | Look at the snapshot

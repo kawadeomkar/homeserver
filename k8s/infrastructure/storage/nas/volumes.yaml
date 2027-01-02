@@ -20,10 +20,10 @@ spec:
     name: media
   csi:
     driver: nfs.csi.k8s.io
-    volumeHandle: "${NAS_ADDRESS}#${MEDIA_DATASET}##"
+    volumeHandle: "${NAS_ADDRESS}#/mnt/${NAS_POOL_EPHEMERAL}/jellyfin##"
     volumeAttributes:
       server: "${NAS_ADDRESS}"
-      share: "${MEDIA_DATASET}"
+      share: "/mnt/${NAS_POOL_EPHEMERAL}/jellyfin"
 ---
 apiVersion: v1
 kind: PersistentVolume

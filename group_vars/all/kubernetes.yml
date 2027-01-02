@@ -485,10 +485,10 @@ kubernetes_settings_error: >-
 
 # The NAS datasets the cluster mounts, with a NAS and a cluster only. Read by the NAS play, which creates,
 # exports and snapshots them. Flux's volumes name the same paths themselves (/mnt/${NAS_POOL_*}/<name> in
-# k8s/infrastructure/storage/nas/volumes.yaml, MEDIA_DATASET in group_vars/kubernetes/flux.yml), so a dataset
-# renamed here is renamed there too; tests/policy/test_k8s.py checks that the two agree. No owner or mode
-# here: each app's pod makes its mount point uid 1000 itself, through the shares' maproot root. A dataset
-# that is not managed exists already and is only exported: its properties and ACLs are left as they are.
+# k8s/infrastructure/storage/nas/volumes.yaml), so a dataset renamed here is renamed there too;
+# tests/policy/test_k8s.py checks that the two agree. No owner or mode here: each app's pod makes its mount
+# point uid 1000 itself, through the shares' maproot root. A dataset that is not managed exists already and is
+# only exported: its properties and ACLs are left as they are.
 kubernetes_nas_datasets:
   # Nextcloud's files and PhotoPrism's originals and imports: data that cannot be re-created, on the redundant
   # pool, with snapshots.

@@ -12,8 +12,6 @@
       - talosctl
       - --talosconfig
       - "{{ talos_workspace }}/talosconfig"
-      - -e
-      - "{{ talos_controlplane.address }}"
       - -n
       - "{{ item.address }}"
       - upgrade
@@ -25,10 +23,6 @@
 
 - name: upgrade-node | Wait for the cluster to be healthy before the next node
   ansible.builtin.command:
-    argv: >-
-      {{ ['talosctl', '--talosconfig', talos_workspace ~ '/talosconfig', '-e', talos_controlplane.address,
-          '-n', talos_controlplane.address, 'health', '--wait-timeout', talos_health_timeout,
-          '--control-plane-nodes', talos_controlplane.address]
-         + (['--worker-nodes', talos_workers | map(attribute='address') | join(',')] if talos_workers else []) }}
+    argv: "{{ talos_health }}"
   changed_when: false
   when: not ansible_check_mode
