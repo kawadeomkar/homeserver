@@ -12,9 +12,10 @@ from the workstation, and the host's variables are `group_vars/all/`'s and `grou
   to another version (`just check kubernetes` never upgrades); it reports what the pins wait for.
 - **`upgrade`** (`just talos-upgrade`, `talos-upgrade.yml`; `tasks_from: upgrade`): the only way a running node
   moves to new pins. An etcd snapshot, then each node whose Talos version or schematic differs from the pins, the
-  control plane first, one at a time (`upgrade-node.yml`: `talosctl upgrade`, which drains the node first, no
-  PodDisruptionBudget blocking it here, and waits for it to come back, then a wait for the cluster's health, so a
-  node that comes back broken stops the run with the rest of the cluster still up), then Kubernetes with `talosctl
+  control plane first, one at a time (`upgrade-node.yml`: `talosctl upgrade`, which drains the node first, for eleven
+  minutes at most since Flux's helm-controller and Prometheus may take ten to stop, no PodDisruptionBudget blocking
+  it here, and waits for it to come back, then a wait for the cluster's health, so a node that comes back broken
+  stops the run with the rest of the cluster still up), then Kubernetes with `talosctl
   upgrade-k8s`, which pre-pulls the images and updates each node's configuration and the bootstrap manifests
   (kube-proxy's, CoreDNS's) that a configuration change alone would not, then the cluster's health. The snapshot is
   taken only when something moves. It refuses a cluster that is not all up: every node configured and the
