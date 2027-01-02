@@ -250,6 +250,7 @@ kubernetes_media_on_data_volume: true
 kubernetes_apps: [homepage]
 kubernetes_talos_config_dir: ~/.talos/homeserver-test
 sops_age_key_file: ~/.config/sops/age/homeserver-test.agekey
+sops_age_recipients: [<its public half>]
 ```
 
 That is about 8 GiB of memory and 53 GiB of disk on the installer's storage, which the disk budget counts with the
@@ -263,14 +264,15 @@ vault of its own; see `README.md`). It is thrown away with the test cluster.
 
 Give it an age key of its own as well (`age-keygen -o ~/.config/sops/age/homeserver-test.agekey`, mode 0600), named
 by `sops_age_key_file` above: left out, the setting means the home cluster's key, which Flux would copy into the test
-cluster. The repository's Secrets are encrypted for the home key alone (`.sops.yaml` has one recipient), so the test
+cluster. `sops_age_recipients` is its public half (`age-keygen -y <file>`): `just deploy kubernetes` refuses a key
+that neither it nor `.sops.yaml` names. The repository's Secrets are encrypted for the home key alone, so the test
 cluster cannot decrypt them, and a Flux Kustomization that holds one applies nothing there: `infra-tls`, the cluster's
 CA, so Traefik serves its own certificate, which browsers warn about, and every group of apps with a Secret. Nothing
-else waits for them, but `just deploy kubernetes` waits for every Flux Kustomization as its last step, so there it ends in
-failure every time, after 10 minutes, naming one that cannot decrypt: the cluster is built and the rest runs. That is
-the price of keeping the home key out of a cluster that is thrown away. To test them, and for a run that passes,
-encrypt their Secrets anew for the test key on the validation branch the test cluster syncs (`.sops.yaml` naming the
-test key there too), and never merge that branch.
+else waits for them, but `just deploy kubernetes` waits for every Flux Kustomization as its last step, so there it
+ends in failure every time, after 10 minutes, naming one that cannot decrypt: the cluster is built and the rest runs.
+That is the price of keeping the home key out of a cluster that is thrown away. To test them, and for a run that
+passes, encrypt their Secrets anew for the test key on the validation branch the test cluster syncs (`.sops.yaml`
+naming the test key there), and never merge that branch.
 
 Never set `proxmox_vm_allow_overcommit` on a host whose thin pool other VMs share: a full pool gives them all I/O
 errors. Once Flux is up, Homepage is the one app that starts there, since every other group holds a Secret

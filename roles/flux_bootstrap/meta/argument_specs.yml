@@ -9,7 +9,8 @@ argument_specs:
         key removed from the settings disappears.
       - Flux 2.9 and later fail a manifest naming a setting that does not exist (strict substitution, on by
         default), instead of giving it an empty string.
-      - Refuses an age key file that holds anything but one key, or that others can read.
+      - Refuses an age key file that holds anything but one key, that others can read, or whose key the repository's
+        Secrets are not encrypted for.
       - Installs only an install.yaml of the pinned SHA-256, with the operator's image pinned by digest, and gives
         the FluxInstance an exact Flux release and a manifests artifact pinned by digest, so nothing it installs can
         change unreviewed.
@@ -52,6 +53,13 @@ argument_specs:
         type: str
         default: ""
         description: The age private key file that becomes the Secret flux-system/sops-age. One key, mode 0600.
+      flux_bootstrap_age_recipients:
+        type: list
+        elements: str
+        default: []
+        description: >-
+          The age public keys (age1...) the repository's Secrets are encrypted for. A key file of none of them is
+          refused, which takes age-keygen on the controller. Empty asks nothing of the key.
       flux_bootstrap_wait_timeout:
         type: str
         default: 10m

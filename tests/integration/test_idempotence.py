@@ -2886,6 +2886,7 @@ def flux_vars(tmp_path, operator_releases, nas=True, **more):
         "fake_talos_state": str(tmp_path / "talos.json"),
         "talos_config_dir": str(config_dir),
         "sops_age_key_file": str(key),
+        "flux_bootstrap_age_recipients": ["age1test"],
         "flux_bootstrap_wait_timeout": "0s",
         "truenas_static_address": "127.0.0.10/24" if nas else "",
         "kubernetes_node_addresses": NODE_ADDRESSES,
@@ -3097,8 +3098,9 @@ def test_flux_bootstrap_leaves_groups_out(tmp_path, operator_releases):
 
 @pytest.mark.cluster
 def test_flux_bootstrap_refuses_a_shared_key_and_reports_a_stuck_operator(tmp_path, operator_releases):
-    """An age key file holding two keys, one others can read, or none, is refused before anything is applied. An
-    operator that never becomes available fails the run."""
+    """An age key file holding two keys, one others can read, or none, is refused before anything is applied. So are a
+    key the repository's Secrets are not encrypted for and one age-keygen cannot read. An operator that never becomes
+    available fails the run."""
     extra, env = flux_vars(tmp_path, operator_releases), talos_env(tmp_path)
     state = Path(extra["fake_talos_state"])
     (Path(extra["talos_config_dir"]) / "kubeconfig").write_text("apiVersion: v1\n")
@@ -3110,9 +3112,17 @@ def test_flux_bootstrap_refuses_a_shared_key_and_reports_a_stuck_operator(tmp_pa
         rc, _, out = run("flux.yml", extra, check=True, env=env)
         assert rc != 0 and "must exist, be readable by you alone (mode 0600), and hold exactly one" in out, out[-3000:]
         assert AGE_KEY not in out
-    assert read(state)["mutations"] == 0
-    key.write_text(f"{AGE_KEY}\n")
     key.chmod(0o600)
+    for content, said in (
+        (f"# public key: age1other\n{AGE_KEY}\n", f"{key} is the key of age1other, and the Secrets Flux decrypts are"),
+        (f"{AGE_KEY}\n", f"age-keygen -y could not read {key}"),
+    ):
+        key.write_text(content)
+        for check in (True, False):
+            rc, _, out = run("flux.yml", extra, check=check, env=env)
+            assert rc != 0 and said in out and AGE_KEY not in out, out[-3000:]
+    assert read(state)["mutations"] == 0
+    key.write_text(f"# public key: age1test\n{AGE_KEY}\n")
 
     s = read(state)
     s["operator_never_available"] = True

@@ -652,6 +652,17 @@ def test_secrets_are_sops_encrypted():
     assert plaintext == [], "encrypt it with SOPS (k8s/README-secrets.md)"
 
 
+def test_secrets_are_encrypted_for_the_recipients_of_sops_yaml():
+    """roles/flux_bootstrap gives the cluster a key .sops.yaml names, so it could not open a Secret left encrypted for
+    another, as those a fork starts with are, and any that a rotation misses."""
+    rules = yaml.safe_load((ROOT / ".sops.yaml").read_text())["creation_rules"]
+    wanted = sorted({key.strip() for rule in rules for key in rule["age"].split(",")})
+    found = {
+        path: sorted(k["recipient"] for k in obj["sops"]["age"]) for path, obj in of_kind("Secret") if "sops" in obj
+    }
+    assert found and {path: keys for path, keys in found.items() if keys != wanted} == {}
+
+
 def test_linuxserver_tags_are_immutable():
     if not APPS.is_dir():
         pytest.skip("no apps under k8s/apps/ yet")

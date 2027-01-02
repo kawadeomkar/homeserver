@@ -248,8 +248,9 @@ cut short. A link of your own, such as `.vault_pass` to a password file kept els
 on using it. The setups directory is never inside the checkout, where git would offer a setup's password to a commit.
 Switching never changes the checkout's branch: what else differs between machines is named in each setup's
 `local.yml`, the branch Flux deploys (`flux_sync_ref`), the cluster's credentials directory
-(`kubernetes_talos_config_dir`) and its age key (`sops_age_key_file`). The setups directory holds the only copy of
-each setup's vault: keep a copy of it in your password manager.
+(`kubernetes_talos_config_dir`) and its age key (`sops_age_key_file`, and its public half in `sops_age_recipients` when
+it is not the one in `.sops.yaml`). The setups directory holds the only copy of each setup's vault: keep a copy of it in
+your password manager.
 
 Until 2026-10-20 the vault was committed, as `group_vars/all/vault.yml`, and the commits from then keep that
 ciphertext. A checkout from before then moves its vault once, before pulling (the `update-index` line only matters

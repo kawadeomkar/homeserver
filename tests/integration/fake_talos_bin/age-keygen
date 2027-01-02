@@ -1,0 +1,5 @@
+#!/bin/sh
+# age-keygen -y <file>: the key's public half, which a file age-keygen wrote also names in a comment. The real one works it
+# out from the key, which no test has, and exits 1 with nothing on stdout for a file it cannot read.
+[ "$1" = -y ] && grep -q '^# public key: age1' "$2" || { echo "age-keygen: error: malformed secret key" >&2; exit 1; }
+sed -n 's/^# public key: //p' "$2"

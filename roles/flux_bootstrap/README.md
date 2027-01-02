@@ -9,7 +9,10 @@ nothing.
   Secret, its rendering and their diffs stay out of the output (`no_log`). The file must hold exactly one
   `AGE-SECRET-KEY-` line and nothing but comments, mode 0600, since the whole file goes into the cluster: never a
   keyring shared with other projects, such as sops's `keys.txt`. The role reads only counts of its lines, never the
-  key, and the refusal says to make one for the cluster alone with `age-keygen -o <file>`.
+  key, and the refusal says to make one for the cluster alone with `age-keygen -o <file>`. A key whose public half
+  (`age-keygen -y`) is none of `flux_bootstrap_age_recipients` is refused too, in a dry run as well: Flux would take it,
+  and then fail every Kustomization that holds a Secret. It is another cluster's key, or a fork's whose `.sops.yaml`
+  still encrypts its Secrets for this repository's owner.
 - **`flux-system/cluster-settings`**: a ConfigMap of `flux_bootstrap_settings`, which Flux Kustomizations
   substitute into their manifests (`postBuild.substituteFrom`). Strings only: Flux substitutes text. A key removed
   here disappears. It is labelled `reconcile.fluxcd.io/watch: Enabled`, so a change reconciles each Kustomization
@@ -78,6 +81,7 @@ and prunes it on upgrades.
 | `flux_bootstrap_instance` | `{}` | `version` (an exact Flux release, `2.9.6`), `artifact` (`oci://...@sha256:...`), `url` (https), `ref`, `path` |
 | `flux_bootstrap_settings` | `{}` | The `cluster-settings` ConfigMap's keys and values, all strings |
 | `flux_bootstrap_age_key_file` | `""` | The age key file; one key, mode 0600 |
+| `flux_bootstrap_age_recipients` | `[]` | The public keys the repository's Secrets are encrypted for; a key file of none of them is refused, with `age-keygen` on the controller. Empty asks nothing |
 | `flux_bootstrap_wait_timeout` | `10m` | How long a real run waits for the operator, the FluxInstance and the Kustomizations |
 | `flux_bootstrap_sync_exclude` | `[]` | The Flux Kustomizations the sync leaves out |
 | `flux_bootstrap_allow_path_change` | `false` | Let a run move the FluxInstance to another path, deleting what the old one applied |
@@ -98,7 +102,10 @@ kubeconfig it reads, `talos_config_dir`'s `kubeconfig` (`~/.talos/homeserver`, o
   the synced branch owns the cluster. The path is `k8s/clusters/nas` with a NAS and `k8s/clusters/local`
   without, so it changes only with the setup: the path refusal is what stops a `local.yml` rewritten for the other
   setup from pruning this one's apps and volumes.
-- The age key file is `local.yml`'s `sops_age_key_file`, by default `~/.config/sops/age/homeserver.agekey`.
+- The age key file is `local.yml`'s `sops_age_key_file`, by default `~/.config/sops/age/homeserver.agekey`, and its
+  public half must be a recipient of the checkout's `.sops.yaml`, or one of `local.yml`'s `sops_age_recipients`, which
+  a cluster that syncs another branch with a key of its own sets: the checkout's `.sops.yaml` says nothing of that
+  branch. `tests/policy/test_k8s.py` keeps every `*.sops.yaml` encrypted for exactly `.sops.yaml`'s.
 - `flux_bootstrap_sync_exclude` is the Flux Kustomization `apps-<group>` of each group of `kubernetes_app_groups`
   that `local.yml`'s `kubernetes_apps` does not name (`kubernetes_apps_enabled`, `group_vars/all/kubernetes.yml`).
   With every group there is no patch at all.
@@ -137,7 +144,8 @@ Flux release, the setup's own path and settings), a second run and a dry run tha
 in a dry run and a real one with nothing applied, then each allowed, a changed and a removed setting, an operator
 bump refused while its `install.yaml` is not the pinned one and installed once it is, groups left out (a held
 Deployment staying at zero) and brought back, an age key file with two keys, one others can read and one with
-none, an operator that never becomes available and a Kustomization that is not ready. No run's output may hold the
+none, one the repository's Secrets are not encrypted for, one `age-keygen` cannot read, an operator that never becomes
+available and a Kustomization that is not ready. No run's output may hold the
 age key, plain or base64.
 
 The fake never fetches anything: its `-f` takes standard input or a file. The operator's `install.yaml` comes from a
@@ -160,7 +168,8 @@ feature gate.
   this role after `roles/talos` against a real cluster (T1): the real operator installs, and Flux applies
   `k8s/clusters/local` from the commit under test, served by a git server on the testing VM, until every Kustomization
   and HelmRelease is ready and Homepage answers over HTTPS under the cluster's CA (T2), with the groups left out gone.
-  The lab replaces the one SOPS file the platform reads with its own CA under its own age key, and gives the
+  The lab replaces the one SOPS file the platform reads with its own CA under its own age key, which it names in
+  `flux_bootstrap_age_recipients` and a real `age-keygen` reads, and gives the
   FluxInstance the git server's certificate (`spec.sync.pullSecret`) under another field manager than the role's.
   Only the fakes cover the refusal of another path, an operator upgrade, and a group taken away from a running cluster.
 
