@@ -40,13 +40,14 @@
 # the upgrades apt would make, from the lists as last refreshed (a simulation, which is quick, where the API's own
 # list takes four seconds), answered from the last answer while dpkg's status and journal, the lists and apt's
 # configuration are as they were (status_upgrades_state_paths), a key of their files' metadata; whether an upgrade
-# asked for a reboot; and the backups: the host's jobs (each with its next run), the latest backup runs, running ones
-# among them, and when each job's schedule fires next, twice, which gives its period without reading the calendar
-# format here. With them, the token's own privileges, which say whether it may read all of that: a token that may not
-# is reported, never taken for an empty host. All of them through Proxmox's API with the token (status_read's api),
-# each a few milliseconds where pvesh starts Proxmox's Perl API afresh, but two: a storage's disks (each budgeted
-# storage's) and its backups (each of this setup's jobs' storages), which Proxmox lists only to a token that may
-# change them (VM.Config.Disk, VM.Backup), so they stay pvesh's, as root, in the same pass.
+# asked for a reboot; whether sshd takes root's password and root@pam has a second factor; and the backups: the host's
+# jobs (each with its next run), the latest backup runs, running ones among them, and when each job's schedule fires
+# next, twice, which gives its period without reading the calendar format here. With them, the token's own privileges,
+# which say whether it may read all of that: a token that may not is reported, never taken for an empty host. All of
+# them through Proxmox's API with the token (status_read's api), each a few milliseconds where pvesh starts Proxmox's
+# Perl API afresh, but two: a storage's disks (each budgeted storage's) and its backups (each of this setup's jobs'
+# storages), which Proxmox lists only to a token that may change them (VM.Config.Disk, VM.Backup), so they stay
+# pvesh's, as root, in the same pass.
 - name: proxmox | Read the host, its storages and its VMs, at once
   status_read:
     commands: "{{ _commands }}"
@@ -74,7 +75,8 @@
     _api: >-
       {%- set c = {'permissions': ['/access/permissions'], 'resources': ['/cluster/resources']} -%}
       {%- if 'vms' in _types -%}
-      {%-   set _ = c.update({'node': [_node ~ '/status'], 'rrd-node': [_node ~ '/rrddata'] + _day}) -%}
+      {%-   set _ = c.update({'node': [_node ~ '/status'], 'rrd-node': [_node ~ '/rrddata'] + _day,
+                            'tfa': ['/access/tfa']}) -%}
       {%-   for vmid in (status_vms | map(attribute='vmid') | map('int') | list + _running) | unique -%}
       {%-     set _ = c.update({'rrd-' ~ vmid: [_node ~ '/qemu/' ~ vmid ~ '/rrddata'] + _day}) -%}
       {%-   endfor -%}
@@ -101,7 +103,7 @@
     _commands: >-
       {%- set c = {} -%}
       {%- if 'vms' in _types -%}
-      {%-   set _ = c.update({'updates': ['apt-get', '-q', '-s', 'dist-upgrade']}) -%}
+      {%-   set _ = c.update({'updates': ['apt-get', '-q', '-s', 'dist-upgrade'], 'sshd': ['sshd', '-T']}) -%}
       {%-   if status_reboot_required_file | length > 0 -%}
       {%-     set _ = c.update({'reboot': ['test', '-e', status_reboot_required_file]}) -%}
       {%-   endif -%}

@@ -200,10 +200,11 @@ GIT_REF = r"refs/(heads|tags)/[A-Za-z0-9._/-]+"
 # Every command this module runs, as one regular expression per argument. Nothing here writes, and nothing returns
 # a secret: ls only of the VMs' run directory; pvesh only for the two listings Proxmox gives no read-only token, a
 # storage's VM disks and its backups (every other Proxmox read is the API's, below, with the token, so root's pvesh
-# and qm guest reads are refused here: a later edit cannot slip back to them); apt-get only simulating; kubectl only
-# listing kinds that hold no secret (the Deployments with the times each field was set), one ConfigMap, a node's
-# kubelet statistics and Alertmanager's alerts; talosctl only the etcd service's state (talosctl get could read the
-# machine configuration, every key of the cluster); and git only the commit a branch points at.
+# and qm guest reads are refused here: a later edit cannot slip back to them); apt-get only simulating; sshd only
+# printing its settings, which hold no key; kubectl only listing kinds that hold no secret (the Deployments with the
+# times each field was set), one ConfigMap, a node's kubelet statistics and Alertmanager's alerts; talosctl only the
+# etcd service's state (talosctl get could read the machine configuration, every key of the cluster); and git only the
+# commit a branch points at.
 READS = [
     ["hostname", "-s"],
     ["test", "-e", PATH],
@@ -211,6 +212,7 @@ READS = [
     ["pvesh", "get", f"/nodes/{NODE}/storage/{STORAGE}/content", *JSON],
     ["pvesh", "get", f"/nodes/{NODE}/storage/{STORAGE}/content", "--content", "backup", *JSON],
     ["apt-get", "-q", "-s", "dist-upgrade"],
+    ["sshd", "-T"],
     [*KUBECTL, "get", KINDS, "-A", "-o", "json"],
     [*KUBECTL, "get", "deployments", "-A", "-o", "json", "--show-managed-fields"],
     [*KUBECTL, "get", "configmap", K8S_NAME, "-n", K8S_NAME, "-o", "json"],
@@ -240,10 +242,12 @@ _READS = [[re.compile(part) for part in form] for form in READS]
 
 # Every read of Proxmox's API this module makes, as one regular expression per part: the path, then its query's
 # key=value pairs. GETs alone, and nothing that returns a secret: the node and its VMs, their history and pending
-# changes, the guest agent's three reads, the backup jobs, their runs and a run's log, when a schedule next fires, and
-# the token's own privileges, which say whether it may read all of that.
+# changes, the guest agent's three reads, the backup jobs, their runs and a run's log, when a schedule next fires,
+# each user's second factors, by kind alone (never a factor's secret), and the token's own privileges, which say whether
+# it may read all of that.
 API_READS = [
     ["/access/permissions"],
+    ["/access/tfa"],
     ["/cluster/resources"],
     [f"/nodes/{NODE}/status"],
     [f"/nodes/{NODE}/rrddata", "timeframe=day", "cf=AVERAGE"],

@@ -123,6 +123,8 @@ report no change, and `pvesm status` on the host should show every NFS storage a
    for a key already installed, so a second run adds the key again. The controller keeps one key per machine,
    with a `Host` block in `~/.ssh/config` naming the key and `IdentitiesOnly yes`, so Ansible, which connects
    by address, offers the right one.
+   Once the key works, shut root's password out of SSH again and add root's second factor: both were on the old boot
+   drive, and `just status` lists them until then ([tailscale.md](tailscale.md), "Signing in to the Proxmox host").
 3. **If the network card was replaced**, set its MAC as `proxmox_mac` and run `just deploy router`. The bridge carries
    the card's MAC.
 4. **If the host passed its iGPU to the cluster** (`kubernetes_gpu_mapping` in `local.yml`), redo the host's part of

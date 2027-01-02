@@ -154,7 +154,7 @@ The NAS was reinstalled on TrueNAS Community Edition and is configured only thro
       - the tailnet's policy first: `tailscale_login` in `local.yml`, `just check tailnet`, and the file it writes
         pasted into the admin console in place of the allow-all policy, its tests passing;
       - with routes, split DNS;
-      - two-factor for `root@pam`;
+      - two-factor for `root@pam`, and SSH by key alone;
       - a one-off tagged key in the vault, and `tailscale_enabled` (and, for the subnet router,
         `tailscale_advertise_routes`) in `local.yml`;
       - `just check proxmox` and `just deploy proxmox` from home;

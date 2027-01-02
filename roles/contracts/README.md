@@ -15,7 +15,7 @@ It is run by the owner (`scripts/runbooks/contracts.md` says when); no test and 
 | System | Reached | Reads | Its fake |
 |---|---|---|---|
 | `nas` | its JSON-RPC API, as `roles/truenas` reaches it | query, config and status methods | `fake_truenas.py` |
-| `proxmox` | root SSH, then `pvesh get` and `qm guest cmd` | the storages, jobs, tasks, node and VMs; three guest agent reads | `fake_pve.py` |
+| `proxmox` | root SSH, then `pvesh get` and `qm guest cmd` | the storages, jobs, tasks, node and VMs, and the kinds of second factor each user has; three guest agent reads | `fake_pve.py` |
 | `router` | its API, as `roles/opnsense` reaches it | GETs | `fake_opnsense.py` |
 | `tailnet` | Tailscale's API, from this machine | the policy and the settings, with a `policy_file:read` token | `fake_tailscale_api.py` |
 | `cluster` | `talosctl` on each node | `get` of three resources that hold no key | `fake_talos.py` |

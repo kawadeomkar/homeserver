@@ -447,6 +447,85 @@ def test_no_reboot_flag():
     assert fs.proxmox({"unread": "", "node": "pve", "results": results()}, VMS, [], 0, "")["reboot"] is None
 
 
+def sshd_settings(root="without-password", password="no", keyboard="no"):
+    """sshd -T's lines that matter here, as OpenSSH 10.0 printed them on a Proxmox VE 9.2 host on 2027-01-02, among
+    others whose values are not yes or no."""
+    return ok(
+        f"port 22\nusepam yes\npermitrootlogin {root}\npubkeyauthentication yes\npasswordauthentication {password}\n"
+        f"kbdinteractiveauthentication {keyboard}\nx11forwarding yes\nauthenticationmethods any\n"
+        "hostkey /etc/ssh/ssh_host_ed25519_key\nhostkey /etc/ssh/ssh_host_rsa_key\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("settings", "taken"),
+    [
+        # As Proxmox's installer leaves it.
+        ({"root": "yes", "password": "yes"}, True),
+        # PAM asks for the same password by the other way.
+        ({"root": "yes", "keyboard": "yes"}, True),
+        ({"root": "yes"}, False),
+        # Another account's password may still do, never root's.
+        ({"root": "without-password", "password": "yes", "keyboard": "yes"}, False),
+        ({"root": "no", "password": "yes"}, False),
+        ({}, False),
+    ],
+)
+def test_whether_sshd_takes_roots_password(settings, taken):
+    host = found(sshd=sshd_settings(**settings))
+    assert host["root_password_ssh"] is taken and host["errors"] == []
+    model = fs.report({"proxmox": host}, commands={"ssh_password": "by key"})
+    items = [a for a in model["attention"] if a["subject"] == "SSH"]
+    said = {"level": "todo", "text": "the host takes root's password over SSH", "command": "by key"}
+    assert [{key: item[key] for key in said} for item in items] == [said] * taken
+
+
+TOTP = {"id": "totp-1", "type": "totp", "description": "a phone", "created": NOW - 86400}
+RECOVERY = {"id": "recovery", "type": "recovery", "created": NOW - 86400}
+
+
+@pytest.mark.parametrize(
+    ("users", "kind", "text"),
+    [
+        ([{"userid": "root@pam", "entries": [TOTP, RECOVERY]}], "device", ""),
+        ([{"userid": "root@pam", "entries": [{"id": "key", "type": "webauthn", "created": NOW}]}], "device", ""),
+        (
+            [{"userid": "root@pam", "entries": [RECOVERY]}],
+            "recovery",
+            "root@pam's second factor is its recovery keys alone, each good for one sign-in",
+        ),
+        # A factor switched off is none, and nor is another user's.
+        ([{"userid": "root@pam", "entries": [TOTP | {"enable": 0}, RECOVERY]}], "recovery", "its recovery keys alone"),
+        ([{"userid": "root@pam", "entries": []}], "none", "root@pam signs in to Proxmox with its password alone"),
+        ([{"userid": "someone@pve", "entries": [TOTP]}], "none", "with its password alone"),
+        ([], "none", "with its password alone"),
+    ],
+)
+def test_root_pams_second_factor(users, kind, text):
+    host = found(tfa=ok(users), permissions=ok({"/": AUDITOR}))
+    assert host["root_second_factor"] == kind and host["errors"] == []
+    model = fs.report({"proxmox": host}, commands={"two_factor": "an app"})
+    items = [a for a in model["attention"] if a["subject"] == "two-factor"]
+    assert len(items) == bool(text)
+    assert all(text in item["text"] and (item["level"], item["command"]) == ("todo", "an app") for item in items)
+
+
+def test_a_sign_in_not_read_is_never_judged():
+    """A read that failed is named among the reads that failed, and one the token may not make in full, which Proxmox
+    answers with the token's own user alone, is the token's problem: neither says that root@pam has no second factor."""
+    host = found(sshd=failed("sshd: no hostkeys available"), tfa=failed("timed out"))
+    assert (host["root_password_ssh"], host["root_second_factor"]) == (None, None)
+    assert host["errors"] == ["sshd's settings: sshd: no hostkeys available", "the second factors: timed out"]
+    narrow = ok({"/": AUDITOR, "/access/groups": {}})
+    host = found(permissions=narrow, tfa=ok([]))
+    assert host["root_second_factor"] is None
+    assert host["token_problem"].endswith("may not read everything: it lacks Sys.Audit on /access/groups")
+    subjects = {item["subject"] for item in fs.report({"proxmox": host})["attention"]}
+    assert "API token" in subjects and not subjects & {"SSH", "two-factor"}
+    # Not asked for, for a section not shown, nothing is said.
+    assert found(permissions=narrow)["token_problem"] == "" and found()["root_second_factor"] is None
+
+
 def test_a_guest_address_past_its_bridges():
     assert fs.guest_address(HAOS_NETWORK) == "192.0.2.32"
     assert fs.guest_address(HAOS_NETWORK[:3]) == "" and fs.guest_address(None) == ""
