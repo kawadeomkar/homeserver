@@ -245,8 +245,8 @@ class TestJobs:
 
     def test_a_job_is_polled_until_it_succeeds(self, nas, clock):
         self.job_nas(nas, "RUNNING", "RUNNING", "SUCCESS", result=True)
-        assert client().job("pool.import_pool", {}, poll=3) is True
-        assert clock.slept == [3, 3]
+        assert client().job("pool.import_pool", {}) is True
+        assert clock.slept == [2, 2]
 
     @pytest.mark.parametrize("state", ["FAILED", "ABORTED"])
     def test_a_failed_job_raises_its_error(self, nas, state):
@@ -261,7 +261,7 @@ class TestJobs:
     def test_a_job_that_outlives_its_timeout_fails(self, nas):
         self.job_nas(nas, "RUNNING")
         with pytest.raises(api.TrueNASError, match=re.escape("job 7 still RUNNING after 10s")):
-            client().job("pool.import_pool", {}, timeout=10)
+            client(job_timeout=10).job("pool.import_pool", {})
 
     def test_a_job_that_disappears_fails(self, nas):
         nas({"auth.login_with_api_key": True, "pool.import_pool": 7, "core.get_jobs": [[]]})

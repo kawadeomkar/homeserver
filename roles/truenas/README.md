@@ -311,9 +311,9 @@ vault's password (`vault_timemachine_passwords`), its directory owned by that lo
 stripped, and a Time Machine share `tm-<name>` with `auto_snapshot` (Samba snapshots the dataset a minute after a
 completed backup, but not within 15 minutes of its last, and deletes them after a week when the Mac next connects, as
 long as more than three newer remain) and a volume id derived from the Mac's name, so a rebuilt NAS announces the volume
-the Mac knows. With a Mac or a PC (below), `group_vars/nas/smb.yml` hands the SMB stage both features' logins, passwords,
-owners and shares together, and what they share: SMB requires transport encryption and has the Apple extensions on,
-SMB1, NTLMv1, multichannel and the master-browser election off, and its auxiliary parameters and admin group pinned to
+the Mac knows. With a Mac or a PC (below), `group_vars/nas/smb.yml` makes every machine's login, password and directory
+owner, and hands the SMB stage both features' shares with what they have in common: SMB requires transport encryption
+and has the Apple extensions on, SMB1, NTLMv1, multichannel and the master-browser election off, and its auxiliary parameters and admin group pinned to
 TrueNAS's defaults, since either set by hand would undo the rest; each share refuses the Proxmox host's address, which
 every tailnet client reaches the LAN as, but the share of a Mac given a `tailnet_address`, which backs up over the
 tailnet and arrives as that address, and whose SMB the Proxmox host's tailnet guard opens to that Mac alone

@@ -14,7 +14,6 @@
     api_login_wait: "{{ truenas_api_login_wait }}"
     # Each address once: a NAS that is down is a line of the report, not a minute's wait.
     api_connect_wait: 0
-    importable: false
     status: true
     veeam_shares: "{{ truenas_status_veeam_shares }}"
   register: truenas_status

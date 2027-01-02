@@ -3453,5 +3453,5 @@ def test_the_nas_is_read_with_truenas_info_alone():
     tasks = list(tasks_in(yaml.safe_load((ROOT / "roles" / "truenas" / "tasks" / "status.yml").read_text())))
     assert [sorted(set(t) - TASK_KEYWORDS) for t in tasks] == [["truenas_info"]]
     args = tasks[0]["truenas_info"]
-    assert args["status"] is True and args["importable"] is False and args["api_connect_wait"] == 0
+    assert args["status"] is True and args["api_connect_wait"] == 0
     assert tasks[0]["register"] == "truenas_status" and tasks[0]["failed_when"] is False

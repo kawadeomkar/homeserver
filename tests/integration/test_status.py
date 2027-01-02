@@ -1364,7 +1364,6 @@ NAS_READS = {
     "pool.query",
     "pool.dataset.query",
     "service.query",
-    "systemdataset.config",
     "sharing.nfs.query",
     "sharing.smb.query",
     "pool.scrub.query",

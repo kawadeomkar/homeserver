@@ -297,6 +297,7 @@ class ScriptedAPI:
         ],
         "service.query": [{"service": "nfs", "enable": True, "state": "RUNNING"}],
         "systemdataset.config": {"pool": "boot-pool", "pool_set": True},
+        "pool.import_find": [],
         "sharing.nfs.query": [],
         "sharing.smb.query": [
             {
@@ -402,6 +403,8 @@ class ScriptedAPI:
             self.timeouts[method] = timeout
         return self.ANSWERS[method]
 
+    job = call
+
 
 class StatusAPI(ScriptedAPI):
     """ScriptedAPI, with what just status also reads of two answers the role reads as well: the NAS's clock in
@@ -433,7 +436,7 @@ class StatusAPI(ScriptedAPI):
 def test_status_reports_the_nas_health_in_the_same_login():
     api = StatusAPI()
     before = time.time()
-    result = info.gather(api, importable=False, status=True)
+    result = info.gather(api, status=True)
     after = time.time()
     # This machine's clock when the NAS read its own, which the report compares: during the read.
     read_at = datetime.fromisoformat(result["status"].pop("read_at")).timestamp()
@@ -599,7 +602,7 @@ def test_each_time_machine_backup_is_its_own_datasets_newest():
     snapshots, a time ahead of now or past what datetime holds ignored; none for a disabled share; and a share whose
     dataset is missing says so, without sizes."""
     api = MacsAPI()
-    result = info.gather(api, importable=False, status=True)
+    result = info.gather(api, status=True)
     laptop, desk, old, gone = (f"persistent/timemachine/{mac}" for mac in ("laptop", "desk", "old", "gone"))
     assert [params for method, params in api.sent if method == "pool.snapshot.query"] == [
         ([["dataset", "in", [laptop, desk]]], {"select": ["name"]})
@@ -660,7 +663,7 @@ def test_no_snapshot_is_read_without_an_enabled_time_machine_share_on_a_dataset(
     """TrueNAS takes an empty list of datasets for every pool, so no read is made with none to ask for."""
     api = ScriptedAPI()
     api.ANSWERS = ScriptedAPI.ANSWERS | {"sharing.smb.query": shares}
-    result = info.gather(api, importable=False, status=True)
+    result = info.gather(api, status=True)
     assert "pool.snapshot.query" not in api.calls
     assert [b["last_backup"] for b in result["status"]["time_machine"]] == [None] * len(shares)
 
@@ -764,7 +767,7 @@ def test_each_pcs_newest_backup_file_is_read():
     Last, each call within 10 s; a disabled share and a missing dataset not read, a name the NAS has no share of
     absent."""
     api = PCsAPI()
-    status = info.gather(api, importable=False, status=True, veeam_shares=PCS)["status"]
+    status = info.gather(api, status=True, veeam_shares=PCS)["status"]
     select = {"select": ["name", "type"]}
     assert [params for method, params in api.sent if method == "filesystem.listdir"] == [
         (PC_DIR, [], select),
@@ -815,7 +818,7 @@ def test_a_share_without_backup_files_has_none():
     """A PC that has never backed up: its share read, and no time."""
     api = PCsAPI()
     api.LISTINGS = {PC_DIR: [("disk.VHDX", "FILE"), ("Job DESKTOP.vbm", "FILE")]}
-    status = info.gather(api, importable=False, status=True, veeam_shares=["wb-desktop"])["status"]
+    status = info.gather(api, status=True, veeam_shares=["wb-desktop"])["status"]
     assert [(b["read"], b["last_backup"]) for b in status["veeam_backups"]] == [(True, None)]
     assert "filesystem.stat" not in api.calls
 
@@ -823,7 +826,7 @@ def test_a_share_without_backup_files_has_none():
 @pytest.mark.parametrize("names", [[], ["wb-office"], ["wb-gone"], ["wb-unknown"]], ids=str)
 def test_no_file_is_read_without_an_enabled_pc_share_on_a_dataset(names):
     api = PCsAPI()
-    status = info.gather(api, importable=False, status=True, veeam_shares=names)["status"]
+    status = info.gather(api, status=True, veeam_shares=names)["status"]
     assert not {"filesystem.listdir", "filesystem.stat"} & set(api.calls)
     assert [b["read"] for b in status["veeam_backups"]] == [False] * len(set(names) - {"wb-unknown"})
 
@@ -842,8 +845,8 @@ def test_a_pcs_files_that_cannot_be_read_leave_the_rest_whole(refused, slow, why
     """The first call that fails ends that share's read, says why, and asks nothing more of it: its sizes stay, its
     time is not given, and the rest of the NAS is read all the same."""
     api = PCsAPI(refused, slow)
-    status = info.gather(api, importable=False, status=True, veeam_shares=PCS)["status"]
-    whole = info.gather(PCsAPI(), importable=False, status=True, veeam_shares=PCS)["status"]
+    status = info.gather(api, status=True, veeam_shares=PCS)["status"]
+    whole = info.gather(PCsAPI(), status=True, veeam_shares=PCS)["status"]
     assert status["unread"] == {"veeam_backups": why}
     listings = ["filesystem.listdir"] if "filesystem.listdir" in refused + slow else ["filesystem.listdir"] * 2
     asked = listings + (["filesystem.stat"] if "filesystem.stat" in refused + slow else [])
@@ -862,14 +865,14 @@ def test_a_null_answer_from_a_pcs_files_is_said(method):
             answer = super().call(name, *params, timeout=timeout)
             return None if name == method else answer
 
-    status = info.gather(Null(), importable=False, status=True, veeam_shares=["wb-desktop"])["status"]
+    status = info.gather(Null(), status=True, veeam_shares=["wb-desktop"])["status"]
     assert status["unread"] == {"veeam_backups": f"{method}: TrueNAS answered null"}
     assert status["veeam_backups"][0]["read"] is False
 
 
 def test_without_status_nothing_more_is_asked():
     api = ScriptedAPI()
-    result = info.gather(api, importable=False, veeam_shares=["files"])
+    result = info.gather(api, veeam_shares=["files"])
     assert "status" not in result
     status_reads = {"alert.list", "pool.snapshottask.query", "pool.snapshot.query", "pool.scrub.query"}
     status_reads |= {"disk.temperatures", "nfs.get_nfs3_clients", "nfs.get_nfs4_clients"}
@@ -939,7 +942,7 @@ def test_no_alert_keeps_a_disks_serial_or_model():
     """TrueNAS's alerts quote disks' serials and models: each comes out by the disk's device name, its alert's own
     wording whole, a gone disk's by the name TrueNAS last knew there; the NAS's serial and a model alone are left out.
     An alert's args are never returned."""
-    status = info.gather(AlertsAPI(), importable=False, status=True)["status"]
+    status = info.gather(AlertsAPI(), status=True)["status"]
     assert [a["text"] for a in status["alerts"]] == [
         "Disk /dev/sda critical temperature threshold is 70 degrees celsius and the current temp is 72 degrees celsius",
         "nvme1n1 failed a SMART selftest.",
@@ -965,7 +968,7 @@ def test_a_serial_is_matched_whole(text, expected):
 
 
 def test_each_interface_with_its_type_mtu_and_speed_and_never_its_mac():
-    result = info.gather(StatusAPI(), importable=False, status=True)
+    result = info.gather(StatusAPI(), status=True)
     assert result["interfaces"] == [
         {
             "name": "eno1",
@@ -1052,8 +1055,8 @@ def test_a_read_that_fails_on_its_own_leaves_its_part_out(refused, temperatures,
     """The temperatures or the NFS clients refused: that part null, why in unread, and the NAS read all the same, the
     rest of what it says whole."""
     api = RefusingAPI(*refused)
-    status = info.gather(api, importable=False, status=True)["status"]
-    whole = info.gather(ScriptedAPI(), importable=False, status=True)["status"]
+    status = info.gather(api, status=True)["status"]
+    whole = info.gather(ScriptedAPI(), status=True)["status"]
     assert (status["temperatures"] is not None, status["nfs_clients"] is not None) == (temperatures, clients)
     assert status["unread"] == unread
     assert [m for m in api.calls if m.startswith(("disk.temperatures", "nfs."))] == asked
@@ -1063,7 +1066,7 @@ def test_a_read_that_fails_on_its_own_leaves_its_part_out(refused, temperatures,
 
 def test_a_read_that_times_out_leaves_its_part_out():
     """disk.temperatures not answering within its 10 s: the temperatures left out, why said, the rest whole."""
-    status = info.gather(TimingOutAPI("disk.temperatures"), importable=False, status=True)["status"]
+    status = info.gather(TimingOutAPI("disk.temperatures"), status=True)["status"]
     assert status["temperatures"] is None and status["nfs_clients"] is not None
     assert status["unread"] == {"temperatures": "disk.temperatures: connection to 192.0.2.10 failed: timed out"}
 
@@ -1079,7 +1082,7 @@ def test_a_read_that_times_out_leaves_its_part_out():
 def test_a_null_answer_is_said_among_the_reads_that_failed(method, part):
     """A read that answers null leaves its part out as one that fails does, and says so, never a part left out with no
     word of why."""
-    status = info.gather(NullAPI(method), importable=False, status=True)["status"]
+    status = info.gather(NullAPI(method), status=True)["status"]
     assert status[part] is None
     assert status["unread"] == {part: f"{method}: TrueNAS answered null"}
 
@@ -1185,7 +1188,6 @@ class TestUpdateTogether:
             "sharing.smb",
             {"name": "tm-laptop"},
             data,
-            "present",
             update_together=self.TOGETHER,
         )
         assert action == "update" and before["options"]["hostsdeny"] == ["192.0.2.20"]
