@@ -90,6 +90,33 @@
           cluster alone with age-keygen -o <file> (scripts/runbooks/talos.md), never sops's shared keys.txt.
         quiet: true
 
+    # Flux would take any key, and then fail every Kustomization that holds a Secret. Only the public half is read, which
+    # .sops.yaml publishes anyway.
+    - name: Read the age key's public half
+      ansible.builtin.command:
+        argv: [age-keygen, -y, "{{ flux_bootstrap_age_key_file }}"]
+      register: flux_bootstrap_age_public
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when: flux_bootstrap_age_recipients | length > 0
+
+    - name: Refuse an age key the repository's Secrets are not encrypted for
+      ansible.builtin.assert:
+        that: _public | length > 0 and _public in flux_bootstrap_age_recipients
+        fail_msg: >-
+          {{ flux_bootstrap_age_key_file ~ ' is the key of ' ~ _public ~ ', and the Secrets Flux decrypts are encrypted '
+             ~ 'for ' ~ flux_bootstrap_age_recipients | join(', ') ~ ' (.sops.yaml): it would open none of them. Restore '
+             ~ "the cluster's own key from your password manager. A fork puts its key's public half in .sops.yaml and makes "
+             ~ 'every Secret anew (k8s/README-secrets.md); a cluster that syncs another branch names it in local.yml, '
+             ~ 'sops_age_recipients: [' ~ _public ~ '].' if _public else
+             'age-keygen -y could not read ' ~ flux_bootstrap_age_key_file ~ ', so whose Secrets it opens is not known: '
+             ~ 'install age (brew install age), or restore the key if the file is damaged.' }}
+        quiet: true
+      when: flux_bootstrap_age_recipients | length > 0
+      vars:
+        _public: "{{ flux_bootstrap_age_public.stdout | default('', true) | trim }}"
+
     - name: Look for the kubeconfig
       ansible.builtin.stat:
         path: "{{ flux_bootstrap_kubeconfig }}"

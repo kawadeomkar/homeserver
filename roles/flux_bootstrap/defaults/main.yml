@@ -20,6 +20,9 @@ flux_bootstrap_settings: {}
 # The age private key that decrypts the repository's SOPS secrets: a file holding that key alone, mode 0600. It
 # becomes the Secret flux-system/sops-age. Never printed.
 flux_bootstrap_age_key_file: ""
+# The age public keys (age1...) the repository's Secrets are encrypted for: a key file of none of them is refused, which
+# takes age-keygen on the controller. Empty asks nothing of the key.
+flux_bootstrap_age_recipients: []
 # How long a real run waits for the operator, the FluxInstance and Flux's Kustomizations to be ready.
 flux_bootstrap_wait_timeout: 10m
 # The Flux Kustomizations (in flux-system) the FluxInstance's sync leaves out of what the repository holds, which

@@ -80,7 +80,7 @@ def blank_nas_local_yml():
 
 
 def example_tree(tmp_path, local_yml=None):
-    """The roles, group_vars, playbooks and the filters every report draws with (filter_plugins) copied into
+    """The roles, group_vars, playbooks, the filters every report draws with (filter_plugins) and .sops.yaml copied into
     tmp_path, with local.yml.example or `local_yml` as local.yml, no vault (at its path now or its old one), and an
     ansible.cfg that names no vault password file."""
     for name in ["roles", "group_vars", "filter_plugins"]:
@@ -92,6 +92,7 @@ def example_tree(tmp_path, local_yml=None):
     for playbook in ROOT.glob("*.yml"):
         shutil.copy(playbook, tmp_path)
     shutil.copy(ROOT / "inventory.example", tmp_path)
+    shutil.copy(ROOT / ".sops.yaml", tmp_path)
     local = tmp_path / "group_vars" / "all" / "local.yml"
     if local_yml is None:
         shutil.copy(ROOT / "group_vars" / "all" / "local.yml.example", local)

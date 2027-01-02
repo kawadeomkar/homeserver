@@ -21,7 +21,7 @@ Description: Hand a Kubernetes cluster to Flux, through the Flux Operator
 **Description**: 
 - Runs on the controller with kubectl. Installs or upgrades the Flux Operator, and keeps the Secret flux-system/sops-age (the age key), the ConfigMap flux-system/cluster-settings and the FluxInstance flux as configured, each compared with a server-side diff and applied server-side under one field manager, so a key removed from the settings disappears.
 - Flux 2.9 and later fail a manifest naming a setting that does not exist (strict substitution, on by default), instead of giving it an empty string.
-- Refuses an age key file that holds anything but one key, or that others can read.
+- Refuses an age key file that holds anything but one key, that others can read, or whose key the repository's Secrets are not encrypted for.
 - Installs only an install.yaml of the pinned SHA-256, with the operator's image pinned by digest, and gives the FluxInstance an exact Flux release and a manifests artifact pinned by digest, so nothing it installs can change unreviewed.
 - The defaults do nothing.
 
@@ -109,6 +109,16 @@ Description: Hand a Kubernetes cluster to Flux, through the Flux Operator
   
   
 
+  - **flux_bootstrap_age_recipients**
+    - **Required**: false
+    - **Type**: list
+    - **Default**: []
+  
+    - **Description**: The age public keys (age1...) the repository's Secrets are encrypted for. A key file of none of them is refused, which takes age-keygen on the controller. Empty asks nothing of the key.
+  
+  
+  
+
   - **flux_bootstrap_wait_timeout**
     - **Required**: false
     - **Type**: str
@@ -162,9 +172,10 @@ Description: Hand a Kubernetes cluster to Flux, through the Flux Operator
 | [flux_bootstrap_instance](defaults/main.yml#L16)   | dict | `{}` |    
 | [flux_bootstrap_settings](defaults/main.yml#L19)   | dict | `{}` |    
 | [flux_bootstrap_age_key_file](defaults/main.yml#L22)   | str |  |    
-| [flux_bootstrap_wait_timeout](defaults/main.yml#L24)   | str | `10m` |    
-| [flux_bootstrap_sync_exclude](defaults/main.yml#L28)   | list | `[]` |    
-| [flux_bootstrap_allow_path_change](defaults/main.yml#L31)   | bool | `False` |    
+| [flux_bootstrap_age_recipients](defaults/main.yml#L25)   | list | `[]` |    
+| [flux_bootstrap_wait_timeout](defaults/main.yml#L27)   | str | `10m` |    
+| [flux_bootstrap_sync_exclude](defaults/main.yml#L31)   | list | `[]` |    
+| [flux_bootstrap_allow_path_change](defaults/main.yml#L34)   | bool | `False` |    
 
 
 
@@ -182,6 +193,8 @@ Description: Hand a Kubernetes cluster to Flux, through the Flux Operator
 | Look at the age key file | ansible.builtin.stat | False |  |
 | Count the keys and other lines in it | ansible.builtin.command | True |  |
 | Refuse an age key file that is not one key, or that others can read | ansible.builtin.assert | False |  |
+| Read the age key's public half | ansible.builtin.command | True |  |
+| Refuse an age key the repository's Secrets are not encrypted for | ansible.builtin.assert | True |  |
 | Look for the kubeconfig | ansible.builtin.stat | False |  |
 | Refuse to run without a kubeconfig | ansible.builtin.assert | False |  |
 | Read the Flux Operator | ansible.builtin.command | True |  |
@@ -241,13 +254,15 @@ classDef rescue stroke:#665352,stroke-width:2px;
   Hand_the_cluster_to_Flux1_block_start_0-->|Task| Look_at_the_age_key_file0[look at the age key file]:::task
   Look_at_the_age_key_file0-->|Task| Count_the_keys_and_other_lines_in_it1[count the keys and other lines in it<br>When: **flux bootstrap age key stat exists**]:::task
   Count_the_keys_and_other_lines_in_it1-->|Task| Refuse_an_age_key_file_that_is_not_one_key__or_that_others_can_read2[refuse an age key file that is not one key  or<br>that others can read]:::task
-  Refuse_an_age_key_file_that_is_not_one_key__or_that_others_can_read2-->|Task| Look_for_the_kubeconfig3[look for the kubeconfig]:::task
-  Look_for_the_kubeconfig3-->|Task| Refuse_to_run_without_a_kubeconfig4[refuse to run without a kubeconfig]:::task
-  Refuse_to_run_without_a_kubeconfig4-->|Task| Read_the_Flux_Operator5[read the flux operator<br>When: **flux bootstrap kubeconfig file stat exists**]:::task
-  Read_the_Flux_Operator5-->|Task| Say_what_would_be_installed6[say what would be installed<br>When: **ansible check mode and  flux bootstrap operator is<br>skipped or flux bootstrap operator rc    0**]:::task
-  Say_what_would_be_installed6-->|Import task| Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_7[/keep the operator  the age key  the settings and<br>the fluxinstance as configured<br>When: **flux bootstrap operator is not skipped and  flux<br>bootstrap operator rc    0 or not ansible check<br>mode**<br>import_task: objects yml/]:::importTasks
-  Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_7-.->|End of Block| Hand_the_cluster_to_Flux1_block_start_0
-  Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_7-->End
+  Refuse_an_age_key_file_that_is_not_one_key__or_that_others_can_read2-->|Task| Read_the_age_key_s_public_half3[read the age key s public half<br>When: **flux bootstrap age recipients   length   0**]:::task
+  Read_the_age_key_s_public_half3-->|Task| Refuse_an_age_key_the_repository_s_Secrets_are_not_encrypted_for4[refuse an age key the repository s secrets are not<br>encrypted for<br>When: **flux bootstrap age recipients   length   0**]:::task
+  Refuse_an_age_key_the_repository_s_Secrets_are_not_encrypted_for4-->|Task| Look_for_the_kubeconfig5[look for the kubeconfig]:::task
+  Look_for_the_kubeconfig5-->|Task| Refuse_to_run_without_a_kubeconfig6[refuse to run without a kubeconfig]:::task
+  Refuse_to_run_without_a_kubeconfig6-->|Task| Read_the_Flux_Operator7[read the flux operator<br>When: **flux bootstrap kubeconfig file stat exists**]:::task
+  Read_the_Flux_Operator7-->|Task| Say_what_would_be_installed8[say what would be installed<br>When: **ansible check mode and  flux bootstrap operator is<br>skipped or flux bootstrap operator rc    0**]:::task
+  Say_what_would_be_installed8-->|Import task| Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_9[/keep the operator  the age key  the settings and<br>the fluxinstance as configured<br>When: **flux bootstrap operator is not skipped and  flux<br>bootstrap operator rc    0 or not ansible check<br>mode**<br>import_task: objects yml/]:::importTasks
+  Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_9-.->|End of Block| Hand_the_cluster_to_Flux1_block_start_0
+  Keep_the_operator__the_age_key__the_settings_and_the_FluxInstance_as_configured_objects_yml_9-->End
 ```
 
 

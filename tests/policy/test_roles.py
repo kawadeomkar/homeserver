@@ -2056,6 +2056,19 @@ def test_the_apps_are_kept_off_the_range_traefik_serves(tmp_path, given, denied)
     assert settings["EGRESS_DENIED_RANGE"] == denied
 
 
+def test_the_age_key_must_be_one_sops_yaml_names(tmp_path):
+    """Every recipient of every rule, several in one rule too, as sops writes them, and none from a comma left at the
+    end, which a key nobody could read would match; or local.yml's own list, for a cluster that syncs another branch."""
+    tree = example_tree(tmp_path)
+    rules = [{"path_regex": "a", "age": "age1one, age1two,"}, {"path_regex": "b", "age": "age1one"}]
+    (tree / ".sops.yaml").write_text(yaml.safe_dump({"creation_rules": rules}))
+    given = ("--playbook-dir", str(tree), *CLUSTER_ARGS)
+    assert resolve_on(tree, "homeserver-k8s", "flux_bootstrap_age_recipients", *given) == ["age1one", "age1two"]
+    with (tree / "group_vars/all/local.yml").open("a") as local:
+        local.write("\nsops_age_recipients: [age1lab]\n")
+    assert resolve_on(tree, "homeserver-k8s", "flux_bootstrap_age_recipients", *given) == ["age1lab"]
+
+
 @pytest.mark.parametrize("playbook", ["site.yml", "truenas.yml", "proxmox.yml"])
 def test_example_left_unchanged_is_refused(tmp_path, playbook):
     """local.yml.example copied as it is: its <mac> and <you> placeholders stop every playbook before any role

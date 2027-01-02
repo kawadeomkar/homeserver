@@ -282,6 +282,7 @@ class Workstation:
         sh("talosctl", "gen", "secrets", "-o", self.config / "secrets.yaml")
         sh("age-keygen", "-o", self.age_key)
         self.age_key.chmod(0o600)
+        self.recipient = sh("age-keygen", "-y", self.age_key).strip()
         self.inventory.write_text(
             f"[kubernetes]\nhomeserver-k8s ansible_connection=local ansible_python_interpreter={sys.executable}\n"
         )
@@ -305,6 +306,8 @@ class Workstation:
             "kubernetes_talos_config_dir": str(self.config),
             "kubernetes_apps": ["homepage"],
             "sops_age_key_file": str(self.age_key),
+            # Not .sops.yaml's, which names the owner's: the lab encrypts its own Secrets (Repository.seal).
+            "flux_bootstrap_age_recipients": [self.recipient],
             "flux_sync_url": self.flux_url,
         }
 
@@ -451,9 +454,8 @@ class Repository:
         tracked = yaml.safe_load((self.tree / path).read_text())
         tracked.pop("sops")
         tracked["data"] = {key: base64.b64encode(value.encode()).decode() for key, value in values.items()}
-        recipient = sh("age-keygen", "-y", self.station.age_key).strip()
         sealed = self.station.run(
-            *("sops", "--config", "/dev/null", "--encrypt", "--age", recipient),
+            *("sops", "--config", "/dev/null", "--encrypt", "--age", self.station.recipient),
             *(
                 "--encrypted-regex",
                 "^(data|stringData)$",

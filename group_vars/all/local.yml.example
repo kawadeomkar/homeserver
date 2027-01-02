@@ -210,7 +210,8 @@ flux_sync_url: https://github.com/<you>/homeserver.git
 # kubernetes_talos_config_dir: ~/.talos/homeserver
 # The age key Flux decrypts the cluster's Secrets with, a file of its own, mode
 # 0600 (k8s/README-secrets.md). A test host's copy names its own key, never the
-# home cluster's (scripts/runbooks/talos.md).
+# home cluster's, and its public half in sops_age_recipients
+# (scripts/runbooks/talos.md).
 # sops_age_key_file: ~/.config/sops/age/homeserver.agekey
 # The apps answer at <app>.<domain>, through a wildcard DNS record for
 # *.<domain> at kubernetes_lb_traefik_ip, which just deploy router keeps on

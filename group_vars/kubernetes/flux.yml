@@ -22,6 +22,13 @@ flux_bootstrap_instance:
   path: "k8s/clusters/{{ 'nas' if nas_present else 'local' }}"
 # This cluster's own key, in a file of its own: the whole file goes into the cluster.
 flux_bootstrap_age_key_file: "{{ sops_age_key_file | default('~/.config/sops/age/homeserver.agekey', true) | expanduser }}"
+# Whom the synced branch's Secrets are encrypted for: this checkout's .sops.yaml's recipients, or sops_age_recipients, a
+# list in local.yml, for a cluster that syncs another branch with a key of its own. Another cluster's key, or a fork's
+# while .sops.yaml still names this repository's owner, is refused before it goes into the cluster.
+flux_bootstrap_age_recipients: >-
+  {{ sops_age_recipients | default((lookup('ansible.builtin.file', playbook_dir ~ '/.sops.yaml') | from_yaml)
+                                   .creation_rules | map(attribute='age') | map('split', ',') | flatten | map('trim')
+                                   | select | unique | list, true) }}
 
 # The settings every Flux Kustomization substitutes (${NAME}): strings only. Addresses come from local.yml and never
 # appear in a manifest. With a NAS, its address, pools and the media dataset; without one, where the media and

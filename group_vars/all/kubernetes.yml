@@ -133,6 +133,11 @@ kubernetes_ephemeral_disks_gib: >-
   {%- endfor -%}
   {{ out | sum }}
 
+# The public halves (age1...) of the keys the synced branch's Secrets are encrypted for, when .sops.yaml here does not
+# name them: a cluster that syncs another branch, with a key of its own, sets them in local.yml, read after this file so
+# its value wins, and never asked by just init (scripts/runbooks/talos.md). Empty, they are .sops.yaml's.
+sops_age_recipients: []
+
 # What no app but Frigate may connect to, and nothing of monitoring's, besides the NAS, the Proxmox host and the nodes:
 # one IPv4 range, the LAN's. null, the range Traefik serves (kubernetes_ingress_allowed_range), so the apps are kept off
 # the LAN from the moment the LAN can reach them. Another one, such as a range that covers every VLAN, or "" for none

@@ -26,7 +26,9 @@ export SOPS_AGE_KEY_FILE=~/.config/sops/age/homeserver.agekey   # in the shell p
 ```
 
 **A fork encrypts for its own key**: replace `.sops.yaml`'s recipient with yours, and make every Secret anew; this
-repository's files decrypt only with its owner's key.
+repository's files decrypt only with its owner's key. Do it before the first Secret of your own: one made while
+`.sops.yaml` names the owner can be read by the owner, and by you no more. `just deploy kubernetes` refuses a key that
+neither `.sops.yaml` nor `local.yml`'s `sops_age_recipients` names.
 
 ## Making a Secret
 
