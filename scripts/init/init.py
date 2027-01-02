@@ -391,7 +391,7 @@ class Init:
     def needed(self, s: cfg.Setting) -> str:
         if s.required_without_nas and not self.on("nas"):
             return "required"
-        if s.kind in cfg.PASSWORDS and not self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
+        if s.kind == "machine_passwords" and not self.active(s.after):
             return "optional"  # every Mac or PC retired: its login is closed and wants no password
         return s.need
 
@@ -529,7 +529,7 @@ class Init:
             if not self.vault.is_open:
                 self.console.say(f"  Skipped: the vault {self.vault_problem()}.")
                 return
-            if s.kind in cfg.PASSWORDS:
+            if s.kind == "machine_passwords":
                 self.ask_passwords(s)
                 return
             self.apply(s, self.ask_value(s, self.current(s), None, lambda t: cfg.parse(s, t)))
@@ -584,8 +584,8 @@ class Init:
     def ask_node_map(self, s: cfg.Setting) -> None:
         now = self.current(s) if isinstance(self.current(s), dict) else {}
         kind = "ipv4" if s.kind == "node_map_ipv4" else "mac"
-        out = {k: v for k, v in now.items() if k not in s.fields}  # a node the cluster lacks: left for its check
-        for node in s.fields:
+        out = {k: v for k, v in now.items() if k not in cfg.NODES}  # a node the cluster lacks: left for its check
+        for node in cfg.NODES:
             value = now.get(node)
             suggestion = None
             if kind == "mac" and not has_value(value):
@@ -696,7 +696,7 @@ class Init:
         one's not asked; no suggestion is shown, since a password the screen showed is one the scrollback keeps."""
         now = self.current(s) if isinstance(self.current(s), dict) else {}
         out = dict(now)
-        for name in self.active(cfg.MACHINES[cfg.PASSWORDS[s.kind]].key):
+        for name in self.active(s.after):
             answer = self.ask_value(s, now.get(name), None, cfg.PARSERS["smb_password"], part=name)
             if answer is CLEAR:
                 out.pop(name, None)
