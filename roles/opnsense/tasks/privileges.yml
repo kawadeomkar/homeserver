@@ -33,10 +33,7 @@
                                                               and not opnsense_restored | default(false) | bool),
                                     ('nat', 'opnsense_nat', opnsense_tailscale_direct | bool
                                                             and opnsense_tailscale_address | length > 0
-                                                            and not opnsense_restored | default(false) | bool
-                                                            and opnsense_state.release | length > 0
-                                                            and opnsense_state.release
-                                                                is version(opnsense_nat_min_version, '>='))] -%}
+                                                            and not opnsense_restored | default(false) | bool)] -%}
       {%-   set reached = ['all', 'opnsense_privileges', tag] | intersect(ansible_run_tags) | length > 0 -%}
       {%-   if asked and reached and tag not in ansible_skip_tags -%}
       {%-     set _ = out.append(stage) -%}

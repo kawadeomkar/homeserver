@@ -112,6 +112,7 @@ from ansible.module_utils.opnsense_api import (
     api_argument_spec,
     newest_revision,
     open_client,
+    saved,
     service_status,
 )
 from ansible.module_utils.opnsense_record import RecordError, forget, load, write
@@ -152,15 +153,6 @@ def router_domains(api):
     found.append(config.findtext("./dnsmasq/dhcp/domain") or "")
     found += [element.findtext("domain") or "" for element in config.findall("./dnsmasq/dhcp_ranges")]
     return [domain for domain in found if domain]
-
-
-def saved(answer, what):
-    """An add or set answer: the result, or an error naming the router's validations."""
-    if answer.get("result") != "saved":
-        problems = answer.get("validations") or {}
-        said = "; ".join(f"{field}: {message}" for field, message in sorted(problems.items())) or str(answer)
-        raise OPNsenseError(f"the router refused {what}: {said}")
-    return answer
 
 
 def apply(api, wait):

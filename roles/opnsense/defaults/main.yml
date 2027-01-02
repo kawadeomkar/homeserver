@@ -17,8 +17,9 @@ opnsense_validate_certs: false
 opnsense_api_cert_sha256: ""
 # Seconds to wait for the connection and for each answer.
 opnsense_api_timeout: 60
-# The oldest release the role runs against. 26.7.2 is the first with FreeBSD-SA-26:52's WireGuard fix, and 26.7 the
-# series whose API the role was written against. An older router fails the run, in a dry run too.
+# The oldest release the role runs against. 26.7.2 is the first with FreeBSD-SA-26:52's WireGuard fix and the first
+# whose source NAT has Endpoint Independent, which the NAT stage needs, and 26.7 the series whose API the role was
+# written against. An older router fails the run, in a dry run too.
 opnsense_min_version: "26.7.2"
 # The release series the role was tested on. On another, the stages that write (the DNS records, the DHCP, the NAT)
 # refuse, in a dry run too, since an API that changed between series could break the LAN; the backups still run.
@@ -85,8 +86,6 @@ opnsense_tailscale_address: ""
 opnsense_tailscale_port: 41641
 # The WAN interface the rule translates on, as OPNsense names it.
 opnsense_wan_interface: wan
-# The first release whose source NAT has Endpoint Independent. An older router keeps no rule, and the run says so.
-opnsense_nat_min_version: "26.7.2"
 # For one run, -e opnsense_nat_load_manual_rules=true: set Hybrid from Automatic though the router holds other enabled
 # manual source NAT rules, which Hybrid loads too. Without it the run names them and refuses.
 opnsense_nat_load_manual_rules: false

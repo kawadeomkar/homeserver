@@ -42,10 +42,6 @@ options:
     description: The backup's password. Required unless O(fingerprint_only).
     type: str
     default: ""
-  reboot:
-    description: Reboot the router once the configuration is restored, as OPNsense recommends.
-    type: bool
-    default: true
   fingerprint_only:
     description: Only read and return the certificate's fingerprint.
     type: bool
@@ -119,9 +115,9 @@ import xml.etree.ElementTree as ET
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.opnsense_api import (
     OPNsenseError,
-    OPNsenseWeb,
     alerts,
     connection_argument_spec,
+    open_web,
     peer_fingerprint,
 )
 from ansible.module_utils.opnsense_crypt import CryptError, decrypt, headers, is_encrypted
@@ -140,7 +136,6 @@ def main():
         gui_password=dict(type="str", default="", no_log=True),
         backup_file=dict(type="path"),
         backup_password=dict(type="str", default="", no_log=True),
-        reboot=dict(type="bool", default=True),
         fingerprint_only=dict(type="bool", default=False),
         router_plugins=dict(type="list", elements="str", default=[]),
         owner=dict(type="str", default="homeserver"),
@@ -148,11 +143,10 @@ def main():
     )
     module = AnsibleModule(argument_spec=spec, supports_check_mode=True)
     params = module.params
-    host, port = params["api_host"], params["api_port"]
-    if not host:
+    if not params["api_host"]:
         module.fail_json(msg="no router address given")
     try:
-        fingerprint = peer_fingerprint(host, port, params["api_timeout"])
+        fingerprint = peer_fingerprint(params["api_host"], params["api_port"], params["api_timeout"])
     except OPNsenseError as exc:
         module.fail_json(msg=str(exc), fingerprint="")
     result = dict(
@@ -241,14 +235,7 @@ def main():
         )
 
     try:
-        web = OPNsenseWeb(
-            host,
-            port,
-            validate_certs=params["validate_certs"],
-            cert_sha256=params["api_cert_sha256"],
-            timeout=params["api_timeout"],
-        )
-        web.login(params["gui_user"], params["gui_password"], PAGE)
+        web = open_web(module)
         _, token = web.page(PAGE)
         if module.check_mode:
             result["would_restore"] = True
@@ -260,9 +247,8 @@ def main():
             "decrypt_password": params["backup_password"],
             "keepconsole": "on",
             "flush_history": "on",
+            "rebootafterrestore": "on",  # as OPNsense recommends
         }
-        if params["reboot"]:
-            fields["rebootafterrestore"] = "on"
         page = web.post_form(PAGE, fields, {"conffile": (name, text.encode())})
     except OPNsenseError as exc:
         module.fail_json(msg=str(exc), **result)
@@ -275,7 +261,7 @@ def main():
         module.fail_json(msg="the router did not say the configuration was restored: " + " ".join(said), **result)
     result["restored"] = True
     result["interface_mismatch"] = any(MISMATCH in line for line in said)
-    result["rebooting"] = params["reboot"] and not result["interface_mismatch"]
+    result["rebooting"] = not result["interface_mismatch"]
     module.exit_json(changed=True, **result)
 
 

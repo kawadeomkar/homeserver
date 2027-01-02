@@ -16,6 +16,7 @@ import hashlib
 import html
 import http.client
 import json
+import os
 import re
 import secrets
 import ssl
@@ -369,10 +370,10 @@ class OPNsenseWeb(OPNsenseConnection):
         return self.api("POST", path, body)
 
 
-def open_client(module):
-    """An API client from the module's connection options. Raises OPNsenseError."""
+def open_client(module, kind=OPNsenseClient):
+    """An API client (a kind of OPNsenseClient) from the module's connection options. Raises OPNsenseError."""
     params = module.params
-    return OPNsenseClient(
+    return kind(
         params["api_host"],
         params["api_key"],
         params["api_secret"],
@@ -383,7 +384,7 @@ def open_client(module):
     )
 
 
-def open_web(module, path="/diag_backup.php"):
+def open_web(module):
     """A web UI session logged in as the module's gui_user with its gui_password, which may call the API too. Raises
     OPNsenseError; the password goes only to the server the certificate pin names."""
     params = module.params
@@ -396,8 +397,23 @@ def open_web(module, path="/diag_backup.php"):
         cert_sha256=params["api_cert_sha256"],
         timeout=params["api_timeout"],
     )
-    web.login(params.get("gui_user") or "root", params["gui_password"], path)
+    web.login(params.get("gui_user") or "root", params["gui_password"], "/diag_backup.php")
     return web
+
+
+def saved(answer, what):
+    """A write's answer, or an error naming the router's validations."""
+    if answer.get("result") != "saved":
+        problems = answer.get("validations") or {}
+        said = "; ".join(f"{field}: {message}" for field, message in sorted(problems.items())) or str(answer)
+        raise OPNsenseError(f"the router refused {what}: {said}")
+    return answer
+
+
+def selected(options):
+    """The keys an option field marks selected ({key: {value, selected}})."""
+    options = options if isinstance(options, dict) else {}
+    return [k for k, option in options.items() if isinstance(option, dict) and str(option.get("selected")) == "1"]
 
 
 def newest_revision(api):
@@ -408,6 +424,27 @@ def newest_revision(api):
     if newest is None:
         raise OPNsenseError("the router lists no configuration revision (api/core/backup/backups/this)")
     return newest["id"], api.download(f"/api/core/backup/download/this/{newest['id']}")
+
+
+# A backup is named after its revision's history id: config-<microtime>.xml, with _<nanoseconds> when two saves shared a
+# microsecond (OPNsense/Core/Config.php's backup()). filter_plugins/opnsense.py, which cannot import this, keeps a copy.
+BACKUP_ID = re.compile(r"^config-(\d+)(?:\.(\d+))?(?:_(\d+))?\.xml$")
+
+
+def order(backup_id):
+    """A backup's place in time, from its id, or None for a name that is not one."""
+    match = BACKUP_ID.match(backup_id)
+    if not match:
+        return None
+    seconds, fraction, nanoseconds = match.groups()
+    return (float(f"{seconds}.{fraction or 0}"), int(nanoseconds or -1))
+
+
+def stored(backup_dir):
+    """The ids of the backups in `backup_dir`, oldest first."""
+    if not os.path.isdir(backup_dir):
+        return []
+    return sorted((name for name in os.listdir(backup_dir) if order(name) is not None), key=order)
 
 
 # What the firmware scripts write to the log firmware/upgradestatus reads (scripts/firmware/config.sh): a job's
@@ -473,8 +510,3 @@ def service_status(api, path, want, timeout=30, poll=2, sleep=time.sleep, clock=
         if status == want or clock() >= deadline:
             return status
         sleep(poll)
-
-
-def pick(source, keys):
-    """The subset of ``source`` named by ``keys``, so a module never returns a whole object."""
-    return {key: source.get(key) for key in keys if isinstance(source, dict) and key in source}
