@@ -181,6 +181,16 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
   
   
 
+  - **proxmox_tailscale_keyring_sha256**
+    - **Required**: false
+    - **Type**: str
+    - **Default**: 
+  
+    - **Description**: The SHA-256 (hex) the signing key must have when the role downloads it, which it does once. Empty checks nothing.
+  
+  
+  
+
   - **proxmox_tailscale_sources_dir**
     - **Required**: false
     - **Type**: str
@@ -355,10 +365,11 @@ Description: Join a Proxmox VE node to a tailnet, and with routes make it the LA
 | [proxmox_tailscale_suite](defaults/main.yml#L40)   | str |  |    
 | [proxmox_tailscale_repository](defaults/main.yml#L42)   | str | `https://pkgs.tailscale.com/stable/debian` |    
 | [proxmox_tailscale_keyring](defaults/main.yml#L44)   | str | `/usr/share/keyrings/tailscale-archive-keyring.gpg` |    
-| [proxmox_tailscale_sources_dir](defaults/main.yml#L46)   | str | `/etc/apt/sources.list.d` |    
-| [proxmox_tailscale_sysctl_file](defaults/main.yml#L48)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
-| [proxmox_tailscale_guard_file](defaults/main.yml#L50)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
-| [proxmox_tailscale_systemd_dir](defaults/main.yml#L52)   | str | `/etc/systemd/system` |    
+| [proxmox_tailscale_keyring_sha256](defaults/main.yml#L46)   | str |  |    
+| [proxmox_tailscale_sources_dir](defaults/main.yml#L48)   | str | `/etc/apt/sources.list.d` |    
+| [proxmox_tailscale_sysctl_file](defaults/main.yml#L50)   | str | `/etc/sysctl.d/99-tailscale.conf` |    
+| [proxmox_tailscale_guard_file](defaults/main.yml#L52)   | str | `/etc/nftables.d/tailnet-guard.nft` |    
+| [proxmox_tailscale_systemd_dir](defaults/main.yml#L54)   | str | `/etc/systemd/system` |    
 
 
 ### Vars

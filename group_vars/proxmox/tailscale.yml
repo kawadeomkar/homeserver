@@ -33,6 +33,10 @@ proxmox_tailscale_settings:
   accept-dns: false
   ssh: false
   auto-update: false
+# Tailscale's signing key as pkgs.tailscale.com served it on 2027-01-02, the same file for every Debian release and the
+# one its tailscale-archive-keyring package installs. Should Tailscale replace it, a new host's first run stops at the
+# download (scripts/runbooks/dependency-bumps.md).
+proxmox_tailscale_keyring_sha256: 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
 # The role only installs Tailscale. proxmox_apt's upgrade (group_vars/proxmox/apt.yml), earlier in the same run,
 # upgrades it with every other package, so `just deploy proxmox` stays the one moment anything on the host is
 # upgraded, and that role's switch is the only one.

@@ -1,6 +1,7 @@
 ---
 # Tailscale's own Debian repository and its packages. The signing key is downloaded once, as Tailscale's
-# instructions do; the tailscale-archive-keyring package then owns the same file and brings a new key through apt.
+# instructions do, and checked against the pinned SHA-256; the tailscale-archive-keyring package then owns the same file
+# and brings a new key through apt.
 # Upgrades come through apt, with proxmox_tailscale_upgrade or with an upgrade of the whole node, never through
 # Tailscale's updater, which on Debian runs apt on its own schedule and works only with a tailscale.list file.
 
@@ -30,11 +31,13 @@
   register: proxmox_tailscale_keyring_file
 
 # Only when the file is missing: from the first install on, the keyring package keeps it. get_url's force: false
-# alone still asks the repository on every run, and a dry run reported that as a change (seen 2026-10-27).
+# alone still asks the repository on every run, and a dry run reported that as a change (seen 2026-10-27). Whoever
+# serves another key here signs every package apt then installs as root, so one of another checksum is never written.
 - name: install | Download Tailscale's signing key, once
   ansible.builtin.get_url:
     url: "{{ proxmox_tailscale_repository }}/{{ proxmox_tailscale_release }}.noarmor.gpg"
     dest: "{{ proxmox_tailscale_keyring }}"
+    checksum: "{{ 'sha256:' ~ proxmox_tailscale_keyring_sha256 if proxmox_tailscale_keyring_sha256 else omit }}"
     mode: "0644"
     force: false
   when: not proxmox_tailscale_keyring_file.stat.exists

@@ -13,8 +13,10 @@ the node runs Tailscale behind a forwarding guard of its own. With only its defa
 In order, on every run:
 
 1. **Tailscale's repository.** Its signing key is downloaded once from Tailscale's repository, as Tailscale's
-   instructions do, and only while the file is missing. The `tailscale-archive-keyring` package then owns the same file
-   and brings a new key through apt. The repository is written as a deb822 `tailscale.sources` file, for the node's
+   instructions do, and only while the file is missing. One whose SHA-256 is not `proxmox_tailscale_keyring_sha256` is
+   refused before it is written: its holder would sign every package apt then installs as root. The
+   `tailscale-archive-keyring` package then owns the same file and brings a new key through apt, which the role no longer
+   compares. The repository is written as a deb822 `tailscale.sources` file, for the node's
    Debian release.
 2. **The packages.** `tailscale`, `tailscale-archive-keyring` and `nftables` are installed and, with
    `proxmox_tailscale_upgrade`, upgraded, through `apt-get install`. Without it, an upgrade of the whole node, such as
@@ -165,6 +167,7 @@ chain drops by default, and the tailnet's traffic to the node and Tailscale's ow
 | `proxmox_tailscale_suite` | `""` | The Debian release for Tailscale's repository; empty reads it from the node's `/etc/os-release` |
 | `proxmox_tailscale_repository` | `https://pkgs.tailscale.com/stable/debian` | Tailscale's Debian repository, which also serves its signing key |
 | `proxmox_tailscale_keyring` | `/usr/share/keyrings/tailscale-archive-keyring.gpg` | Where the signing key goes |
+| `proxmox_tailscale_keyring_sha256` | `""` | The SHA-256 it must have when the role downloads it; empty checks nothing |
 | `proxmox_tailscale_sources_dir` | `/etc/apt/sources.list.d` | Where apt keeps its deb822 files |
 | `proxmox_tailscale_sysctl_file` | `/etc/sysctl.d/99-tailscale.conf` | The file that turns on IPv4 forwarding at boot |
 | `proxmox_tailscale_guard_file` | `/etc/nftables.d/tailnet-guard.nft` | The guard's table |

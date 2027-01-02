@@ -4,8 +4,9 @@ From a fresh Proxmox host: a dry run changes nothing and says what it would do; 
 loads the guard, turns on forwarding and logs the node in, in that order; a second run and a dry run after it change
 nothing; drift is corrected by one run and left alone by the next. Also: a node stopped by hand is brought back up
 without a key, a stopped tailscaled is started again after the guard, a logged-out node without a key is refused,
-the key never reaches an argument list or Ansible's output, an upgrade is installed only when asked for (this repo
-leaves it to proxmox_apt), the guard protects every address the NAS is given with a NAS and nothing without one, is
+the key never reaches an argument list or Ansible's output, a signing key that is not the pinned one is refused, an
+upgrade is installed only when asked for (this repo leaves it to proxmox_apt), the guard protects every address the
+NAS is given with a NAS and nothing without one, is
 reloaded and never restarted, conflicts with Debian's nftables service and refuses it enabled or running, and a
 tailscaled without the interface the guard filters is refused before it logs in, and a Mac that backs up over the
 tailnet reaches the NAS's SMB alone, until it is retired. The node advertises the LAN one bit wider than local.yml
@@ -17,6 +18,7 @@ addresses.
 Run: just test idempotence
 """
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -41,6 +43,8 @@ BOOTSTRAP = "192.0.2.50"
 MAC_TAILNET = ".".join(["100", "64", "0", "30"])
 # Built from pieces so this file holds nothing gitleaks would take for a key.
 AUTH_KEY = "-".join(["tskey", "auth", "kTEST" + "CNTRL", "notarealkeynotarealkey"])
+# What the fake repository serves as Tailscale's signing key.
+SIGNING_KEY = b"not a real key\n"
 
 
 def tailscale_vars(tmp_path, nas=True, **more):
@@ -49,7 +53,7 @@ def tailscale_vars(tmp_path, nas=True, **more):
     repository = tmp_path / "repository"
     for name in ["repository", "keyrings", "sources", "sysctl.d", "nftables.d", "systemd", "default"]:
         (tmp_path / name).mkdir()
-    (repository / "trixie.noarmor.gpg").write_bytes(b"not a real key\n")
+    (repository / "trixie.noarmor.gpg").write_bytes(SIGNING_KEY)
     state = tmp_path / "tailscale.json"
     fresh = fake_tailscale.fresh_state()
     fresh["auth_key"] = AUTH_KEY
@@ -61,6 +65,7 @@ def tailscale_vars(tmp_path, nas=True, **more):
         "proxmox_tailscale_suite": "trixie",
         "proxmox_tailscale_repository": repository.as_uri(),
         "proxmox_tailscale_keyring": str(tmp_path / "keyrings" / "tailscale-archive-keyring.gpg"),
+        "proxmox_tailscale_keyring_sha256": hashlib.sha256(SIGNING_KEY).hexdigest(),
         "proxmox_tailscale_sources_dir": str(tmp_path / "sources"),
         "proxmox_tailscale_sysctl_file": str(tmp_path / "sysctl.d" / "99-tailscale.conf"),
         "proxmox_tailscale_guard_file": str(tmp_path / "nftables.d" / "tailnet-guard.nft"),
@@ -186,6 +191,15 @@ def test_tailscale_role_never_fetches_the_signing_key_again(tmp_path):
     for check in (True, False):
         expect(run(PLAYBOOK, extra, check=check), "homeserver", changed=0, note="a new key in the repository")
     assert keyring.read_bytes() == first, "the signing key was fetched again"
+
+
+def test_tailscale_role_refuses_another_signing_key(tmp_path):
+    """A key that is not the pinned one stops the run before it is written, and before apt is given the repository."""
+    extra = tailscale_vars(tmp_path)
+    (tmp_path / "repository" / "trixie.noarmor.gpg").write_bytes(b"another key\n")
+    rc, _, out = run(PLAYBOOK, extra)
+    assert rc != 0 and "did not match" in out, out[-3000:]
+    assert list((tmp_path / "keyrings").iterdir()) == [] and list((tmp_path / "sources").iterdir()) == []
 
 
 def test_tailscale_role_corrects_drift(tmp_path):
