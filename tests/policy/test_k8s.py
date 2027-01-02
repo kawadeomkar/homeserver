@@ -518,7 +518,9 @@ def test_nas_volumes_mount_the_datasets_the_nas_exports(tmp_path):
     for path in files_of(flux_kustomizations()["nas"]["infra-storage"][0]):
         for obj in yaml.safe_load_all(substitute((ROOT / path).read_text(), values)):
             if isinstance(obj, dict) and obj.get("kind") == "PersistentVolume":
-                shares.add(obj["spec"]["csi"]["volumeAttributes"]["share"])
+                csi = obj["spec"]["csi"]
+                shares.add(csi["volumeAttributes"]["share"])
+                assert csi["volumeHandle"] == "{server}#{share}##".format(**csi["volumeAttributes"])
     assert shares == {f"{root}/{name}" for name in datasets}, (shares, datasets)
     assert all(name.split("/")[0] in ("tank", "scratch") for name in datasets), datasets
 

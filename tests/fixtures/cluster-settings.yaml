@@ -24,7 +24,6 @@ nas:
   NAS_ADDRESS: 192.0.2.10
   NAS_POOL_PERSISTENT: persistent
   NAS_POOL_EPHEMERAL: ephemeral
-  MEDIA_DATASET: /mnt/ephemeral/jellyfin
 local:
   DOMAIN: homeserver.internal
   GPU_I915: "0"

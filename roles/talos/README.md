@@ -271,9 +271,9 @@ selects; `roles/proxmox_vm` gives its VM `hostpci0`. On a running cluster the la
 
 ### The nodes' firewall
 
-The nodes' ingress firewall drops whatever no rule lets in, so a new port on a node needs a rule. It is
-`talos_patches_firewall_common` and `talos_patches_firewall_controlplane`: a `NetworkDefaultActionConfig` that
-blocks, and a `NetworkRuleConfig` for each port let in.
+The nodes' ingress firewall drops whatever no rule lets in, so a new port on a node needs a rule: a line of
+`talos_firewall_rules_common` (every node) or `talos_firewall_rules_controlplane`, each made a `NetworkRuleConfig`,
+after the `NetworkDefaultActionConfig` that blocks.
 
 | Rule | Port | On | From |
 |---|---|---|---|

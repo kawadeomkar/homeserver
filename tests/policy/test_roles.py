@@ -531,17 +531,26 @@ def test_talos_nodes_resolve_on_the_kubernetes_host(tmp_path, local_yml, nodes):
     assert "$patch: delete" not in found["cp"] and "KubeNodeConfig" not in found["cp"]
     # Without its policy agent, Flannel would let every NetworkPolicy through unenforced.
     assert "kind: KubeFlannelCNIConfig\nkubeNetworkPoliciesEnabled: true" in found["cp"]
-    # The firewall: the two APIs open, the rest to the nodes (and the pod network), etcd to the control plane alone.
+    # The firewall, each rule's ports and sources: the two APIs open, the rest to the nodes (and the pod network), etcd
+    # to the control plane alone. Written out here too, since a wrong line can close a node to the workstation.
     docs = [yaml.safe_load(patch) for patch in found["patches"]]
     rules = {doc["name"]: doc for doc in docs if doc.get("kind") == "NetworkRuleConfig"}
     assert {"apiVersion": "v1alpha1", "kind": "NetworkDefaultActionConfig", "ingress": "block"} in docs
     nodes_32 = [{"subnet": f"192.0.2.{30 + i}/32"} for i in range(len(nodes))]
     pods = {"subnet": CLUSTER_VARS["talos_pod_subnets"][0]}
     anywhere = [{"subnet": "0.0.0.0/0"}, {"subnet": "::/0"}]
-    assert rules["talos-api"]["ingress"] == rules["kubernetes-api"]["ingress"] == anywhere
-    assert rules["kubelet"]["ingress"] == rules["node-metrics"]["ingress"] == [*nodes_32, pods]
-    assert rules["flannel-vxlan"]["ingress"] == rules["trustd"]["ingress"] == nodes_32
-    assert rules["etcd"]["ingress"] == [{"subnet": "192.0.2.30/32"}]
+    assert {name: (*rule["portSelector"].values(), rule["ingress"]) for name, rule in rules.items()} == {
+        "talos-api": ([50000], "tcp", anywhere),
+        "kubelet": ([10250], "tcp", [*nodes_32, pods]),
+        "node-metrics": ([9100, 10249], "tcp", [*nodes_32, pods]),
+        "flannel-vxlan": ([4789], "udp", nodes_32),
+        "metallb-memberlist-tcp": ([7946], "tcp", nodes_32),
+        "metallb-memberlist-udp": ([7946], "udp", nodes_32),
+        "kubernetes-api": ([6443], "tcp", anywhere),
+        "trustd": ([50001], "tcp", nodes_32),
+        "etcd": (["2379-2380"], "tcp", [{"subnet": "192.0.2.30/32"}]),
+        "controlplane-metrics": ([2381, 10257, 10259], "tcp", [*nodes_32, pods]),
+    }
 
 
 MEDIA_ON_THE_DATA_VOLUME = (
@@ -593,7 +602,7 @@ def test_flux_settings_resolve_on_the_kubernetes_host(tmp_path, local_yml, path,
         "EGRESS_DENIED_RANGE",
     }
     common |= {"PROMETHEUS_RETENTION", "PROMETHEUS_RETENTION_SIZE"}
-    storage = {"NAS_ADDRESS", "NAS_POOL_PERSISTENT", "NAS_POOL_EPHEMERAL", "MEDIA_DATASET"}
+    storage = {"NAS_ADDRESS", "NAS_POOL_PERSISTENT", "NAS_POOL_EPHEMERAL"}
     assert set(settings) == common | (storage if media is None else {"MEDIA_LOCAL_PATH", "FRIGATE_LOCAL_PATH"})
     # Nobody until local.yml names the range: a new cluster's apps are set up through port forwards first.
     assert settings["INGRESS_ALLOWED_RANGE"] == "127.0.0.1/32"
@@ -607,7 +616,7 @@ def test_flux_settings_resolve_on_the_kubernetes_host(tmp_path, local_yml, path,
     # No range of the LAN's is given: the setting then repeats the address above, which a policy may.
     assert settings["EGRESS_DENIED_RANGE"] == settings["EGRESS_DENIED_ADDRESS"] + "/32"
     if media is None:
-        assert settings["NAS_ADDRESS"] == "192.0.2.10" and settings["MEDIA_DATASET"] == "/mnt/ephemeral/jellyfin"
+        assert settings["NAS_ADDRESS"] == "192.0.2.10" and settings["NAS_POOL_EPHEMERAL"] == "ephemeral"
         assert (settings["PROMETHEUS_RETENTION"], settings["PROMETHEUS_RETENTION_SIZE"]) == ("15d", "15GB")
     else:
         assert (settings["PROMETHEUS_RETENTION"], settings["PROMETHEUS_RETENTION_SIZE"]) == ("7d", "5GB")

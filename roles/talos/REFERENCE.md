@@ -860,7 +860,6 @@ Description: Install Talos Linux on nodes in maintenance mode, keep their config
 
 | Name | Module | Has Conditions |
 | ---- | ------ | -------------- |
-| bootstrap ¦ Look for the record of an earlier bootstrap | ansible.builtin.stat | False |
 | bootstrap ¦ Read etcd's state on the control plane | ansible.builtin.command | True |
 | bootstrap ¦ Refuse to bootstrap a cluster that was bootstrapped before | ansible.builtin.assert | True |
 | bootstrap ¦ Say the cluster would be bootstrapped | ansible.builtin.debug | True |
@@ -1026,13 +1025,12 @@ classDef importRole stroke:#699ba7,stroke-width:2px;
 classDef includeVars stroke:#8e44ad,stroke-width:2px;
 classDef rescue stroke:#665352,stroke-width:2px;
 
-  Start-->|Task| bootstrap___Look_for_the_record_of_an_earlier_bootstrap0[bootstrap   look for the record of an earlier<br>bootstrap]:::task
-  bootstrap___Look_for_the_record_of_an_earlier_bootstrap0-->|Task| bootstrap___Read_etcd_s_state_on_the_control_plane1[bootstrap   read etcd s state on the control plane<br>When: **talos marker stat exists and talos state talos<br>controlplane name  state     configured  or not<br>ansible check mode**]:::task
-  bootstrap___Read_etcd_s_state_on_the_control_plane1-->|Task| bootstrap___Refuse_to_bootstrap_a_cluster_that_was_bootstrapped_before2[bootstrap   refuse to bootstrap a cluster that was<br>bootstrapped before<br>When: **talos etcd is not skipped**]:::task
-  bootstrap___Refuse_to_bootstrap_a_cluster_that_was_bootstrapped_before2-->|Task| bootstrap___Say_the_cluster_would_be_bootstrapped3[bootstrap   say the cluster would be bootstrapped<br>When: **ansible check mode and not talos marker stat<br>exists or talos allow bootstrap   bool**]:::task
-  bootstrap___Say_the_cluster_would_be_bootstrapped3-->|Task| bootstrap___Bootstrap_etcd_on_the_control_plane4[bootstrap   bootstrap etcd on the control plane<br>When: **not talos marker stat exists or  talos allow<br>bootstrap   bool and talos etcd stdout   default  <br>    talos service state     running**]:::task
-  bootstrap___Bootstrap_etcd_on_the_control_plane4-->|Task| bootstrap___Record_the_bootstrap5[bootstrap   record the bootstrap<br>When: **talos bootstrap is not skipped**]:::task
-  bootstrap___Record_the_bootstrap5-->End
+  Start-->|Task| bootstrap___Read_etcd_s_state_on_the_control_plane0[bootstrap   read etcd s state on the control plane<br>When: **talos bootstrap record stat exists and talos state<br>talos controlplane name  state     configured  or<br>not ansible check mode**]:::task
+  bootstrap___Read_etcd_s_state_on_the_control_plane0-->|Task| bootstrap___Refuse_to_bootstrap_a_cluster_that_was_bootstrapped_before1[bootstrap   refuse to bootstrap a cluster that was<br>bootstrapped before<br>When: **talos etcd is not skipped**]:::task
+  bootstrap___Refuse_to_bootstrap_a_cluster_that_was_bootstrapped_before1-->|Task| bootstrap___Say_the_cluster_would_be_bootstrapped2[bootstrap   say the cluster would be bootstrapped<br>When: **ansible check mode and not talos bootstrap record<br>stat exists or talos allow bootstrap   bool**]:::task
+  bootstrap___Say_the_cluster_would_be_bootstrapped2-->|Task| bootstrap___Bootstrap_etcd_on_the_control_plane3[bootstrap   bootstrap etcd on the control plane<br>When: **not talos bootstrap record stat exists or  talos<br>allow bootstrap   bool and talos etcd stdout  <br>default       talos service state     running**]:::task
+  bootstrap___Bootstrap_etcd_on_the_control_plane3-->|Task| bootstrap___Record_the_bootstrap4[bootstrap   record the bootstrap<br>When: **talos bootstrap is not skipped**]:::task
+  bootstrap___Record_the_bootstrap4-->End
 ```
 
 

@@ -52,12 +52,11 @@
         _nodes: >-
           {%- set out = [] -%}
           {%- for n in talos_state.values() -%}
-          {%-   set u = talos_upgrades | selectattr('name', 'eq', n.name) | list -%}
-          {#-   The image's tag, after its pinned digest is set aside. -#}
-          {%-   set tagged = (u[0].image if u else '').split('@')[0] -%}
-          {%-   set _ = out.append(n.name ~ ': ' ~ (('Talos ' ~ n.tag ~ ' -> ' ~ tagged.split(':')[-1] ~ ', schematic '
-                                                  ~ (n.running_schematic or '?')[:8] ~ ' -> ' ~ tagged.split('/')[-1][:8])
-                                                 if u else 'up to date (Talos ' ~ n.tag ~ ')')) -%}
+          {%-   set _ = out.append(n.name ~ ': ' ~ (('Talos ' ~ n.tag ~ ' -> ' ~ talos_version ~ ', schematic '
+                                                  ~ (n.running_schematic or '?')[:8] ~ ' -> '
+                                                  ~ talos_schematic_ids[n.schematic][:8])
+                                                 if n.name in talos_upgrades | map(attribute='name')
+                                                 else 'up to date (Talos ' ~ n.tag ~ ')')) -%}
           {%- endfor -%}
           {{ out }}
 
@@ -68,10 +67,6 @@
           - talosctl
           - --talosconfig
           - "{{ talos_workspace }}/talosconfig"
-          - -e
-          - "{{ talos_controlplane.address }}"
-          - -n
-          - "{{ talos_controlplane.address }}"
           - upgrade-k8s
           - --to
           - "{{ talos_kubernetes_version }}"
@@ -103,27 +98,13 @@
     # which a plain configuration change would not.
     - name: upgrade | Upgrade Kubernetes
       ansible.builtin.command:
-        argv:
-          - talosctl
-          - --talosconfig
-          - "{{ talos_workspace }}/talosconfig"
-          - -e
-          - "{{ talos_controlplane.address }}"
-          - -n
-          - "{{ talos_controlplane.address }}"
-          - upgrade-k8s
-          - --to
-          - "{{ talos_kubernetes_version }}"
+        argv: [talosctl, --talosconfig, "{{ talos_workspace }}/talosconfig", upgrade-k8s, --to, "{{ talos_kubernetes_version }}"]
       changed_when: true
       when: talos_kubernetes_upgrade
 
     - name: upgrade | Wait for the cluster to be healthy
       ansible.builtin.command:
-        argv: >-
-          {{ ['talosctl', '--talosconfig', talos_workspace ~ '/talosconfig', '-e', talos_controlplane.address,
-              '-n', talos_controlplane.address, 'health', '--wait-timeout', talos_health_timeout,
-              '--control-plane-nodes', talos_controlplane.address]
-             + (['--worker-nodes', talos_workers | map(attribute='address') | join(',')] if talos_workers else []) }}
+        argv: "{{ talos_health }}"
       changed_when: false
       when: not ansible_check_mode and (talos_upgrades | length > 0 or talos_kubernetes_upgrade)
   always:

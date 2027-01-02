@@ -2799,9 +2799,14 @@ def test_talos_upgrade_and_etcd_snapshot(tmp_path, factory):
     write(state, after)
 
     bumped = extra | {"talos_version": TALOS_NEXT, "talos_kubernetes_version": "1.37.2"}
-    result = run("talos_upgrade.yml", bumped, check=True, env=env)
+    # The dry run with the iGPU passed to the worker too, whose schematic then differs from the one it runs.
+    result = run("talos_upgrade.yml", bumped | {"kubernetes_gpu_mapping": "igpu"}, check=True, env=env)
     expect(result, "homeserver-k8s", changed=True, note="talos-upgrade --check")
-    assert f"Talos {TALOS} -> {TALOS_NEXT}" in result[2] and "1.37.1 -> 1.37.2" in result[2], result[2][-3000:]
+    base, gpu = (schematic_id(extensions)[:8] for extensions in SCHEMATICS.values())
+    for name, schematic in (("homeserver-cp-1", base), ("homeserver-worker-1", gpu)):
+        moves = f"{name}: Talos {TALOS} -> {TALOS_NEXT}, schematic {base} -> {schematic}"
+        assert moves in result[2], result[2][-3000:]
+    assert "1.37.1 -> 1.37.2" in result[2], result[2][-3000:]
     assert "no deprecated APIs found" in result[2] and read(state)["mutations"] == after["mutations"]
     assert not read(state).get("pre_pulls"), "the dry run pulled images onto the nodes"
 
@@ -2966,7 +2971,7 @@ def test_flux_bootstrap(tmp_path, operator_releases, nas):
     assert settings["DOMAIN"] == "homeserver.internal" and settings["DATA_NODE"] == "homeserver-worker-1"
     assert all(isinstance(v, str) for v in settings.values())
     if nas:
-        assert settings["NAS_ADDRESS"] == "127.0.0.10" and settings["MEDIA_DATASET"] == "/mnt/ephemeral/jellyfin"
+        assert settings["NAS_ADDRESS"] == "127.0.0.10" and settings["NAS_POOL_EPHEMERAL"] == "ephemeral"
         assert settings["EGRESS_DENIED_ADDRESS"] == "127.0.0.10" and not set(media) & set(settings)
     else:
         assert {k: settings[k] for k in media} == media and "NAS_ADDRESS" not in settings

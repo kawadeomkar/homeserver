@@ -53,8 +53,7 @@ flux_bootstrap_settings: >-
       'HOMEPAGE_SERVICES': (kubernetes_apps_enabled | reject('eq', 'homepage') | list
                             + (['home'] if haos_url | default('', true) else [])) | join(' ')}
      | combine({'NAS_ADDRESS': nas_address, 'NAS_POOL_PERSISTENT': nas_pools.persistent,
-                'NAS_POOL_EPHEMERAL': nas_pools.ephemeral,
-                'MEDIA_DATASET': vm_storage_mount_root ~ '/' ~ nas_pools.ephemeral ~ '/jellyfin'} if nas_present else
+                'NAS_POOL_EPHEMERAL': nas_pools.ephemeral} if nas_present else
                {'MEDIA_LOCAL_PATH': '/var/mnt/media/library' if kubernetes_media_disk
                                     else '/var/mnt/local-path-provisioner/static/media',
                 'FRIGATE_LOCAL_PATH': '/var/mnt/media/frigate' if kubernetes_media_disk

@@ -385,6 +385,10 @@ def cmd_health(state, globals_, args):
     for address in named:
         if state.get("nodes", {}).get(address, {}).get("mode") != "configured":
             fail(f"waiting for {address} to be ready: timed out")
+    # talosctl compares the cluster's nodes with those it is given, and refuses one it was not told of.
+    unnamed = [a for a, node in state.get("nodes", {}).items() if node["mode"] == "configured" and a not in named]
+    if unnamed:
+        fail(f"unexpected nodes with IPs {unnamed}")
     if not state.get("bootstrapped"):
         fail("waiting for etcd to be healthy: timed out")
     print("all checks passed")
