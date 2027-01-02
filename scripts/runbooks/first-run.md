@@ -54,4 +54,18 @@ Then `just deploy kubernetes`, which writes it into the cluster's settings, and
 `https://<app>.<domain>` from then on, once the device trusts the cluster's CA (`scripts/runbooks/tls.md`). Check
 that one app answers from a device in the range and that a request from outside it gets 403. An app added later has
 its own first visit: set it up through a port forward before its Ingress is merged, or narrow the range to your own
-address meanwhile.
+address meanwhile, with your LAN's as `kubernetes_egress_denied_range` (below).
+
+The same range is what the apps themselves are kept off from then on, so that one that runs someone else's code does not
+reach the router, Home Assistant or another device (each group's `network-policy.yaml`). Frigate is the exception, since
+its cameras are on the LAN. The apps still reach the internet and one another, and your devices still reach the apps.
+`kubernetes_egress_denied_range` in `local.yml` names another range, by its first address and /8 or narrower, or none:
+
+```yaml
+# The apps serve one device, or one VLAN of several: the range that holds the whole LAN, or every VLAN. A clients' range
+# that leaves out the Proxmox host or a node is refused until this is set, since the apps would reach the rest
+kubernetes_egress_denied_range: 192.0.2.0/24
+# An app needs a device on the LAN, such as a TV tuner for Jellyfin: none. The NAS, the Proxmox host and the nodes stay
+# closed
+kubernetes_egress_denied_range: ""
+```

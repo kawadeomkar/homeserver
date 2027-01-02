@@ -35,11 +35,14 @@ flux_bootstrap_age_key_file: "{{ sops_age_key_file | default('~/.config/sops/age
 # (GPU_I915 1) and Frigate detects on it; without, they ask for none (a limit of 0 schedules anywhere) and use the CPU.
 # INGRESS_ALLOWED_RANGE is who Traefik serves: local.yml's kubernetes_ingress_allowed_range, set once every app's
 # first-run setup is done, and until then the loopback address, which no client has (scripts/runbooks/first-run.md).
-# EGRESS_DENIED_ADDRESS and PROXMOX_ADDRESS are the hosts no app pod may reach (each app namespace's NetworkPolicy):
-# the NAS, whose NFS exports trust the worker's address, which pods' traffic leaves the node with, and the Proxmox
-# host, whose API and SSH answer the LAN. Without a NAS both are the Proxmox host's (a repeated address is valid).
-# Prometheus, outside the apps' namespaces, also scrapes PROXMOX_ADDRESS for the host's own metrics
-# (roles/proxmox_node_exporter).
+# The NetworkPolicies of the apps, of Traefik and of monitoring say with six settings what their pods may not reach:
+# EGRESS_DENIED_ADDRESS, the NAS, whose NFS exports trust the worker's address, which pods' traffic leaves the node
+# with; PROXMOX_ADDRESS, the Proxmox host, whose API and SSH answer the LAN, and which Prometheus alone scrapes
+# (roles/proxmox_node_exporter); CONTROL_PLANE_ADDRESS and WORKER_ADDRESS, the nodes, whose metrics ask for no login;
+# POD_RANGE, the pod network, where each node has addresses too, which roles/talos asks talosctl for earlier in the play
+# (talos_pod_subnets); and EGRESS_DENIED_RANGE, the rest of the LAN (kubernetes_egress_denied,
+# group_vars/all/kubernetes.yml). Without a NAS the first is the Proxmox host's, and without a range the last is the
+# first's (a repeated address is valid).
 flux_bootstrap_settings: >-
   {{ {'DOMAIN': kubernetes_domain | default(kubernetes_domain_default, true),
       'TZ': kubernetes_timezone,
@@ -62,7 +65,12 @@ flux_bootstrap_settings: >-
                 'PROMETHEUS_RETENTION_SIZE': '15GB' if nas_present else '5GB',
                 'INGRESS_ALLOWED_RANGE': kubernetes_ingress_allowed_range | default('127.0.0.1/32', true) | string | trim,
                 'EGRESS_DENIED_ADDRESS': (nas_address if nas_present else proxmox_address) | string | trim,
-                'PROXMOX_ADDRESS': proxmox_address | string | trim})
+                'PROXMOX_ADDRESS': proxmox_address | string | trim,
+                'CONTROL_PLANE_ADDRESS': kubernetes_node_addresses[kubernetes_controlplane.name] | string | trim,
+                'WORKER_ADDRESS': kubernetes_node_addresses[kubernetes_worker.name] | string | trim,
+                'POD_RANGE': talos_pod_subnets | select('search', '[.]') | first,
+                'EGRESS_DENIED_RANGE': kubernetes_egress_denied
+                                       or (nas_address if nas_present else proxmox_address) | string | trim ~ '/32'})
      | combine({'HAOS_URL': haos_url} if haos_url | default('', true) else {}) }}
 
 # The Flux Kustomizations of the groups this host leaves out, which roles/flux_bootstrap drops from the sync: Flux

@@ -3,6 +3,7 @@
 # Traefik, its ingress. None of them authenticates, so without this any pod could read every metric or silence an
 # alert. The operator and its admission webhook, which the API server calls from a node, and node-exporter, on the
 # host network, are left out. Enforced by kube-network-policies (group_vars/kubernetes/talos.yml).
+# What they may reach is in the last two, over every pod here but node-exporter.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -33,3 +34,48 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: traefik
+---
+# Out: the internet, every pod in the cluster, and the nodes, for their metrics and the Kubernetes API; the nodes' own
+# firewall names the ports. Not the NAS (EGRESS_DENIED_ADDRESS), whose NFS exports trust the node's address, which a
+# pod's traffic leaves the node with, the Proxmox host (PROXMOX_ADDRESS) or anything else on the LAN
+# (EGRESS_DENIED_RANGE), since Grafana answers the LAN: an alert sent to a device there needs a rule of its own. Rules
+# add up, so the nodes stay open though they are in that range, and so does the one port the next policy names.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-egress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - "${EGRESS_DENIED_ADDRESS}/32"
+              - "${PROXMOX_ADDRESS}/32"
+              - "${EGRESS_DENIED_RANGE}"
+        - ipBlock:
+            cidr: "${CONTROL_PLANE_ADDRESS}/32"
+        - ipBlock:
+            cidr: "${WORKER_ADDRESS}/32"
+---
+# Prometheus alone reaches the Proxmox host, on its node exporter's port (release.yaml, additionalScrapeConfigs).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-host-metrics
+  namespace: monitoring
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: "${PROXMOX_ADDRESS}/32"
+      ports:
+        - {port: 9100, protocol: TCP}

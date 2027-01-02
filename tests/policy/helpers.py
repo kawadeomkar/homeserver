@@ -41,11 +41,13 @@ def mac(number):
 
 
 # What local.yml.example's placeholders need before a run accepts them: a MAC for each node and for Home
-# Assistant's VM, and a repository for Flux. The example's own <mac> and <you> are refused on purpose.
+# Assistant's VM, and a repository for Flux. The example's own <mac> and <you> are refused on purpose. And what
+# roles/talos learns from talosctl as it renders: the pod network, a documentation range here.
 CLUSTER_VARS = {
     "kubernetes_node_macs": {"homeserver-cp-1": mac(1), "homeserver-worker-1": mac(2)},
     "flux_sync_url": "https://example.invalid/homeserver.git",
     "haos_mac": mac(9),
+    "talos_pod_subnets": ["198.51.100.0/24"],
 }
 CLUSTER_ARGS = ("-e", json.dumps(CLUSTER_VARS))
 

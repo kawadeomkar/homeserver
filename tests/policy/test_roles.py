@@ -525,9 +525,6 @@ def test_talos_nodes_resolve_on_the_kubernetes_host(tmp_path, local_yml, nodes):
         "{'nodes': talos_nodes, 'endpoint': talos_endpoint, 'version': talos_version, "
         "'cp': talos_patches_controlplane | join('\\n'), 'patches': talos_patches_common + talos_patches_controlplane}",
         *CLUSTER_ARGS,
-        # What roles/talos learns from talosctl as it renders; a documentation range here.
-        "-e",
-        json.dumps({"talos_pod_subnets": ["198.51.100.0/24"]}),
     )
     assert {n["name"]: (n["role"], len(n["patches"])) for n in found["nodes"]} == nodes
     assert found["endpoint"] == "https://192.0.2.30:6443" and found["version"] == TALOS_VERSION
@@ -539,7 +536,7 @@ def test_talos_nodes_resolve_on_the_kubernetes_host(tmp_path, local_yml, nodes):
     rules = {doc["name"]: doc for doc in docs if doc.get("kind") == "NetworkRuleConfig"}
     assert {"apiVersion": "v1alpha1", "kind": "NetworkDefaultActionConfig", "ingress": "block"} in docs
     nodes_32 = [{"subnet": f"192.0.2.{30 + i}/32"} for i in range(len(nodes))]
-    pods = {"subnet": "198.51.100.0/24"}
+    pods = {"subnet": CLUSTER_VARS["talos_pod_subnets"][0]}
     anywhere = [{"subnet": "0.0.0.0/0"}, {"subnet": "::/0"}]
     assert rules["talos-api"]["ingress"] == rules["kubernetes-api"]["ingress"] == anywhere
     assert rules["kubelet"]["ingress"] == rules["node-metrics"]["ingress"] == [*nodes_32, pods]
@@ -590,6 +587,10 @@ def test_flux_settings_resolve_on_the_kubernetes_host(tmp_path, local_yml, path,
         "INGRESS_ALLOWED_RANGE",
         "EGRESS_DENIED_ADDRESS",
         "PROXMOX_ADDRESS",
+        "CONTROL_PLANE_ADDRESS",
+        "WORKER_ADDRESS",
+        "POD_RANGE",
+        "EGRESS_DENIED_RANGE",
     }
     common |= {"PROMETHEUS_RETENTION", "PROMETHEUS_RETENTION_SIZE"}
     storage = {"NAS_ADDRESS", "NAS_POOL_PERSISTENT", "NAS_POOL_EPHEMERAL", "MEDIA_DATASET"}
@@ -599,6 +600,12 @@ def test_flux_settings_resolve_on_the_kubernetes_host(tmp_path, local_yml, path,
     # The NAS with one, the Proxmox host without: the host no app pod may reach.
     assert settings["EGRESS_DENIED_ADDRESS"] == ("192.0.2.10" if local_yml is None else "192.0.2.20")
     assert settings["PROXMOX_ADDRESS"] == "192.0.2.20"
+    nodes = (yaml.safe_load(local_yml) if local_yml else example())["kubernetes_node_addresses"]
+    assert settings["CONTROL_PLANE_ADDRESS"] == nodes["homeserver-cp-1"]
+    assert settings["WORKER_ADDRESS"] == nodes["homeserver-worker-1"]
+    assert [settings["POD_RANGE"]] == CLUSTER_VARS["talos_pod_subnets"]
+    # No range of the LAN's is given: the setting then repeats the address above, which a policy may.
+    assert settings["EGRESS_DENIED_RANGE"] == settings["EGRESS_DENIED_ADDRESS"] + "/32"
     if media is None:
         assert settings["NAS_ADDRESS"] == "192.0.2.10" and settings["MEDIA_DATASET"] == "/mnt/ephemeral/jellyfin"
         assert (settings["PROMETHEUS_RETENTION"], settings["PROMETHEUS_RETENTION_SIZE"]) == ("15d", "15GB")
@@ -1823,6 +1830,67 @@ def without(settings, *names):
         ),
         pytest.param(
             None,
+            CLUSTER_VARS | {"kubernetes_ingress_allowed_range": "0.0.0.0/0"},
+            ["keep them off 0.0.0.0/0, which is kubernetes_ingress_allowed_range, while kubernetes_egress_denied"],
+            id="ingress-range-everyone-and-no-egress-range",
+        ),
+        *(
+            pytest.param(
+                None,
+                CLUSTER_VARS | {"kubernetes_ingress_allowed_range": given},
+                [f"kubernetes_ingress_allowed_range, {given}, leaves out {left_out}, the Proxmox host or a node"],
+                id=f"ingress-range-{why}-and-no-egress-range",
+            )
+            for why, given, left_out in [
+                ("another-vlan", "198.51.100.0/24", "192.0.2.20, 192.0.2.30, 192.0.2.31"),
+                # The address the tailnet's clients arrive with.
+                ("the-proxmox-host", "192.0.2.20/32", "192.0.2.30, 192.0.2.31"),
+                ("the-nodes", "192.0.2.28/30", "192.0.2.20"),
+            ]
+        ),
+        pytest.param(
+            None,
+            CLUSTER_VARS | {"kubernetes_ingress_allowed_range": "0.0.0.0/0", "kubernetes_egress_denied_range": ""},
+            [],
+            id="egress-range-none",
+        ),
+        pytest.param(
+            None,
+            CLUSTER_VARS
+            | {"kubernetes_ingress_allowed_range": "198.51.100.0/24", "kubernetes_egress_denied_range": "127.0.0.0/8"},
+            [],
+            id="egress-range-of-its-own-as-wide-as-it-may-be",
+        ),
+        pytest.param(
+            None,
+            CLUSTER_VARS | {"kubernetes_ingress_allowed_range": "192.0.2.0/27"},
+            [],
+            id="egress-range-the-clients-with-the-cluster",
+        ),
+        *(
+            pytest.param(
+                None,
+                CLUSTER_VARS | {"kubernetes_egress_denied_range": given},
+                [f"cannot keep them off {given}, which is kubernetes_egress_denied_range: set"],
+                id=f"egress-range-{why}",
+            )
+            for why, given in {
+                "not-its-first-address": "192.0.2.7/24",
+                "zeros-in-front": "192.0.2.000/24",
+                "too-wide": "0.0.0.0/7",
+            }.items()
+        ),
+        *(
+            pytest.param(
+                None,
+                CLUSTER_VARS | {"kubernetes_egress_denied_range": given},
+                ["kubernetes_egress_denied_range must be one IPv4 range in CIDR form"],
+                id=f"egress-range-{why}",
+            )
+            for why, given in {"an-address": "192.0.2.0", "a-name": "lan", "a-list": ["192.0.2.0/24"]}.items()
+        ),
+        pytest.param(
+            None,
             CLUSTER_VARS | {"vault_talos_secrets": "certs: {}\n"},
             ["The vault holds vault_talos_secrets", "secrets.yaml in the cluster's credentials directory"],
             id="talos-bundle-in-the-vault",
@@ -1936,6 +2004,40 @@ def test_kubernetes_settings_are_checked(tmp_path, local_yml, extra, expected):
         assert errors == []
     for text in expected:
         assert any(text in error for error in errors), f"{text!r} not in {errors}"
+    # The clients' range is what the apps are kept off while local.yml names no other, and is refused once.
+    if expected and "kubernetes_ingress_allowed_range" in extra:
+        assert len(errors) == 1, errors
+
+
+@pytest.mark.parametrize(
+    ("given", "denied"),
+    [
+        pytest.param({"kubernetes_ingress_allowed_range": "192.0.2.0/24"}, "192.0.2.0/24", id="the-clients-range"),
+        pytest.param(
+            {"kubernetes_ingress_allowed_range": "192.0.2.0/24", "kubernetes_egress_denied_range": "198.51.100.0/24"},
+            "198.51.100.0/24",
+            id="its-own",
+        ),
+        pytest.param(
+            {"kubernetes_ingress_allowed_range": "192.0.2.0/24", "kubernetes_egress_denied_range": ""},
+            "192.0.2.10/32",
+            id="none",
+        ),
+        pytest.param(
+            {"kubernetes_ingress_allowed_range": "192.0.2.0/24", "kubernetes_egress_denied_range": None},
+            "192.0.2.0/24",
+            id="blank-is-the-clients-range",
+        ),
+    ],
+)
+def test_the_apps_are_kept_off_the_range_traefik_serves(tmp_path, given, denied):
+    """Opening the apps to the LAN also closes the LAN to them, with nothing more to set; local.yml, here a file read
+    after the tracked ones as on a workstation, can name another range or none."""
+    tree = example_tree(tmp_path)
+    local = tree / "group_vars" / "all" / "local.yml"
+    local.write_text(local.read_text() + "\n" + yaml.safe_dump(given))
+    settings = resolve_on(tree, "homeserver-k8s", "flux_bootstrap_settings", *CLUSTER_ARGS)
+    assert settings["EGRESS_DENIED_RANGE"] == denied
 
 
 @pytest.mark.parametrize("playbook", ["site.yml", "truenas.yml", "proxmox.yml"])
