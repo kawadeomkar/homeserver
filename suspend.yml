@@ -42,13 +42,15 @@
         fail_msg: --all stops everything, the cluster's VMs last, so it takes no --only.
         quiet: true
       tags: [always]
-    - name: Refuse NAS settings that come without a NAS address
+    - &nas_settings
+      name: Refuse NAS settings that come without a NAS address
       ansible.builtin.assert:
         that: nas_section_error | length == 0
         fail_msg: "{{ nas_section_error }}"
         quiet: true
       tags: [always]
-    - name: Refuse an incomplete Kubernetes section
+    - &kubernetes_settings
+      name: Refuse an incomplete Kubernetes section
       ansible.builtin.assert:
         that: kubernetes_settings_error | length == 0
         fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
@@ -95,18 +97,8 @@
     # just's --only, as in the apps' play.
     only_names: "{{ (only | default('')).split(',') | map('trim') | select | list }}"
   pre_tasks:
-    - name: Refuse NAS settings that come without a NAS address
-      ansible.builtin.assert:
-        that: nas_section_error | length == 0
-        fail_msg: "{{ nas_section_error }}"
-        quiet: true
-      tags: [always]
-    - name: Refuse an incomplete Kubernetes section
-      ansible.builtin.assert:
-        that: kubernetes_settings_error | length == 0
-        fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
-        quiet: true
-      tags: [always]
+    - *nas_settings
+    - *kubernetes_settings
     - name: Refuse an incomplete Home Assistant section
       ansible.builtin.assert:
         that: haos_settings_error | length == 0

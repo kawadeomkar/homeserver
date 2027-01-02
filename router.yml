@@ -20,25 +20,29 @@
         quiet: true
       tags: [always]
     # Before the inventory check, which reads router_present as a switch.
-    - name: Refuse router settings that make no sense
+    - &router_settings
+      name: Refuse router settings that make no sense
       ansible.builtin.assert:
         that: router_settings_error | length == 0
         fail_msg: "{{ router_settings_error }}"
         quiet: true
       tags: [always]
-    - name: Refuse NAS settings that come without a NAS address
+    - &nas_settings
+      name: Refuse NAS settings that come without a NAS address
       ansible.builtin.assert:
         that: nas_section_error | length == 0
         fail_msg: "{{ nas_section_error }}"
         quiet: true
       tags: [always]
-    - name: Refuse an incomplete Kubernetes section
+    - &kubernetes_settings
+      name: Refuse an incomplete Kubernetes section
       ansible.builtin.assert:
         that: kubernetes_settings_error | length == 0
         fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
         quiet: true
       tags: [always]
-    - name: Refuse an incomplete Home Assistant section
+    - &haos_settings
+      name: Refuse an incomplete Home Assistant section
       ansible.builtin.assert:
         that: haos_settings_error | length == 0
         fail_msg: "{{ haos_settings_error | join(' ') }}"
@@ -57,30 +61,10 @@
   hosts: router
   gather_facts: false
   pre_tasks:
-    - name: Refuse router settings that make no sense
-      ansible.builtin.assert:
-        that: router_settings_error | length == 0
-        fail_msg: "{{ router_settings_error }}"
-        quiet: true
-      tags: [always]
-    - name: Refuse NAS settings that come without a NAS address
-      ansible.builtin.assert:
-        that: nas_section_error | length == 0
-        fail_msg: "{{ nas_section_error }}"
-        quiet: true
-      tags: [always]
-    - name: Refuse an incomplete Kubernetes section
-      ansible.builtin.assert:
-        that: kubernetes_settings_error | length == 0
-        fail_msg: "{{ kubernetes_settings_error | join(' ') }}"
-        quiet: true
-      tags: [always]
-    - name: Refuse an incomplete Home Assistant section
-      ansible.builtin.assert:
-        that: haos_settings_error | length == 0
-        fail_msg: "{{ haos_settings_error | join(' ') }}"
-        quiet: true
-      tags: [always]
+    - *router_settings
+    - *nas_settings
+    - *kubernetes_settings
+    - *haos_settings
     - name: Say why the router is skipped
       ansible.builtin.debug:
         msg: >-
