@@ -102,6 +102,12 @@ spec:
       grafana.ini:
         server:
           root_url: "https://grafana.${DOMAIN}"
+        # No usage reports to Grafana's makers, and no questions to them whether it or a plugin has a newer release:
+        # the chart is bumped here.
+        analytics:
+          reporting_enabled: false
+          check_for_updates: false
+          check_for_plugin_updates: false
     prometheusOperator:
       image:
         sha: 7c88d4e7bae63bd8d0f8da986054337c23b4472fa8d3c6817f5bc4b8407a2d6a

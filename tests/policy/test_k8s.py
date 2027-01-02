@@ -663,6 +663,25 @@ def test_secrets_are_encrypted_for_the_recipients_of_sops_yaml():
     assert found and {path: keys for path, keys in found.items() if keys != wanted} == {}
 
 
+def test_apps_send_no_usage_reports():
+    """Sonarr, Radarr and Prowlarr report their use and their errors unless told not to (AnalyticsEnabled, on by default
+    in each one's ConfigFileProvider.cs, which the environment overrides), and Grafana its use."""
+    told = {
+        env["name"]: env["value"]
+        for _, _, spec in workloads()
+        for container in containers(spec)
+        for env in container.get("env", [])
+        if env["name"].endswith("__LOG__ANALYTICSENABLED")
+    }
+    assert told == dict.fromkeys([f"{app}__LOG__ANALYTICSENABLED" for app in ("SONARR", "RADARR", "PROWLARR")], "false")
+    stack = [obj for _, obj in of_kind("HelmRelease") if obj["metadata"]["name"] == "kube-prometheus-stack"]
+    analytics = [release["spec"]["values"]["grafana"]["grafana.ini"]["analytics"] for release in stack]
+    assert analytics and all(
+        values == dict.fromkeys(["reporting_enabled", "check_for_updates", "check_for_plugin_updates"], False)
+        for values in analytics
+    )
+
+
 def test_linuxserver_tags_are_immutable():
     if not APPS.is_dir():
         pytest.skip("no apps under k8s/apps/ yet")

@@ -53,6 +53,9 @@ spec:
             # here, it holds whatever the app's own settings say (scripts/runbooks/first-run.md).
             - name: PROWLARR__AUTH__REQUIRED
               value: Enabled
+            # No usage or error reports to its makers, whatever its own settings say.
+            - name: PROWLARR__LOG__ANALYTICSENABLED
+              value: "false"
           ports:
             - name: http
               containerPort: 9696
